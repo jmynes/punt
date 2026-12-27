@@ -2,6 +2,7 @@
 
 import { Check, ImageIcon, Loader2, RotateCcw, Save, Trash2, Type, Upload } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { ImageWithFallback } from '@/components/common/image-with-fallback'
 import { PuntLogo } from '@/components/common/punt-logo'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -155,10 +156,11 @@ export function BrandingSettingsForm() {
 
     if (logoMode === 'custom' && settings?.logoUrl) {
       return (
-        <img
+        <ImageWithFallback
           src={withBasePath(settings.logoUrl)}
           alt="Logo"
           className={cn(sizeClasses, roundedClass, 'object-contain')}
+          fallback={<PuntLogo className={cn(sizeClasses, roundedClass)} />}
         />
       )
     }
@@ -180,6 +182,13 @@ export function BrandingSettingsForm() {
     }
     return <PuntLogo className={cn(sizeClasses, roundedClass)} />
   }
+
+  // Shown in the Custom Image tile when no logo is set, or when it fails to load
+  const uploadPlaceholder = (
+    <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-dashed border-zinc-600 bg-zinc-800/50">
+      <Upload className="h-4 w-4 text-zinc-500" />
+    </div>
+  )
 
   return (
     <div className="space-y-6">
@@ -219,7 +228,10 @@ export function BrandingSettingsForm() {
         </CardHeader>
         <CardContent className="space-y-6">
           {/* Live Preview */}
-          <div className="flex items-center gap-4 p-4 rounded-lg bg-zinc-950/50 border border-zinc-800">
+          <div
+            data-testid="branding-logo-preview"
+            className="flex items-center gap-4 p-4 rounded-lg bg-zinc-950/50 border border-zinc-800"
+          >
             {renderLogoPreview('lg')}
             <span className="text-2xl font-semibold text-zinc-100">{appName}</span>
           </div>
@@ -296,15 +308,14 @@ export function BrandingSettingsForm() {
                 </div>
               )}
               {settings?.logoUrl ? (
-                <img
+                <ImageWithFallback
                   src={withBasePath(settings.logoUrl)}
                   alt="Custom logo"
                   className="h-10 w-10 rounded-lg object-contain"
+                  fallback={uploadPlaceholder}
                 />
               ) : (
-                <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-dashed border-zinc-600 bg-zinc-800/50">
-                  <Upload className="h-4 w-4 text-zinc-500" />
-                </div>
+                uploadPlaceholder
               )}
               <div className="text-center">
                 <p className="text-sm font-medium text-zinc-200">Custom Image</p>
