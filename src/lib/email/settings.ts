@@ -2,7 +2,7 @@
  * Email settings helper for fetching email configuration from database.
  */
 
-import { db } from '@/lib/db'
+import { getOrCreateSystemSettingsRow } from '@/lib/system-settings'
 import type { EmailProviderType, EmailSettings } from './types'
 
 // Default email settings
@@ -33,11 +33,7 @@ function isValidProvider(provider: string): provider is EmailProviderType {
  * Returns parsed settings with defaults for missing values.
  */
 export async function getEmailSettings(): Promise<EmailSettings> {
-  const settings = await db.systemSettings.upsert({
-    where: { id: 'system-settings' },
-    update: {},
-    create: { id: 'system-settings' },
-  })
+  const settings = await getOrCreateSystemSettingsRow()
 
   const provider = isValidProvider(settings.emailProvider)
     ? settings.emailProvider

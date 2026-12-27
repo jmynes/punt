@@ -5,6 +5,7 @@ import { useEffect } from 'react'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { getDataProvider } from '@/lib/data-provider'
+import { isDemoMode } from '@/lib/demo'
 import { toCreateTicketInput, toUpdateTicketInput } from '@/lib/ticket-mutations'
 import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
@@ -537,6 +538,8 @@ export function useTicketSprintHistory(projectId: string, ticketId: string | und
   return useQuery<SprintHistoryEntry[]>({
     queryKey: ticketKeys.sprintHistory(projectId, ticketId ?? ''),
     queryFn: async () => {
+      // Demo mode has no database-backed sprint history, so there is nothing to fetch.
+      if (isDemoMode()) return []
       const res = await apiFetch(`/api/projects/${projectId}/tickets/${ticketId}/sprint-history`)
       if (!res.ok) {
         throw new Error('Failed to fetch sprint history')

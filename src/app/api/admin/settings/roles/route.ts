@@ -13,6 +13,7 @@ import {
   ROLE_POSITIONS,
   ROLE_PRESETS,
 } from '@/lib/permissions/presets'
+import { updateSystemSettingsRow } from '@/lib/system-settings'
 
 /** Full role config stored in DB */
 interface RoleConfig {
@@ -250,15 +251,8 @@ export async function PATCH(request: Request) {
     }
 
     // Save to database
-    await db.systemSettings.upsert({
-      where: { id: 'system-settings' },
-      create: {
-        id: 'system-settings',
-        defaultRolePermissions: storageObj as InputJsonValue,
-      },
-      update: {
-        defaultRolePermissions: storageObj as InputJsonValue,
-      },
+    await updateSystemSettingsRow({
+      defaultRolePermissions: storageObj as InputJsonValue,
     })
 
     // Emit SSE event for real-time updates
@@ -298,15 +292,8 @@ export async function POST(request: Request) {
     const defaults = getDefaultSettings()
 
     // Reset to default presets
-    await db.systemSettings.upsert({
-      where: { id: 'system-settings' },
-      create: {
-        id: 'system-settings',
-        defaultRolePermissions: defaults as unknown as InputJsonValue,
-      },
-      update: {
-        defaultRolePermissions: defaults as unknown as InputJsonValue,
-      },
+    await updateSystemSettingsRow({
+      defaultRolePermissions: defaults as unknown as InputJsonValue,
     })
 
     // Emit SSE event for real-time updates

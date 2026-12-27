@@ -3,10 +3,9 @@ import { z } from 'zod'
 import { Prisma } from '@/generated/prisma'
 import { handleApiError, validationError } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
-import { db } from '@/lib/db'
 import { getEmailSettings } from '@/lib/email/settings'
 import { projectEvents } from '@/lib/events'
-import { getSystemSettings } from '@/lib/system-settings'
+import { getSystemSettings, updateSystemSettingsRow } from '@/lib/system-settings'
 
 // URL validation regex - allows http(s) URLs
 const urlRegex = /^https?:\/\/[^\s/$.?#].[^\s]*$/i
@@ -278,15 +277,8 @@ export async function PATCH(request: Request) {
       updateData.defaultSprintEndTime = updates.defaultSprintEndTime
     }
 
-    // Upsert to handle case where settings don't exist yet
-    await db.systemSettings.upsert({
-      where: { id: 'system-settings' },
-      update: updateData,
-      create: {
-        id: 'system-settings',
-        ...updateData,
-      },
-    })
+    // Creates the row first if settings don't exist yet
+    await updateSystemSettingsRow(updateData)
 
     // Emit branding event if any branding field was updated
     const hasBrandingUpdate =
