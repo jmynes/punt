@@ -1,3 +1,10 @@
+import type {
+  ActivityChangeData,
+  ActivityTypeFilter,
+  ActivityValueData,
+  TicketActivityData,
+} from './api-client.js'
+
 /**
  * Parse a ticket key like "PUNT-2" into project key and number
  */
@@ -394,6 +401,169 @@ export function formatSprintList(
 
   lines.push('')
   lines.push(`Total: ${sprints.length} sprint(s)`)
+
+  return lines.join('\n')
+}
+
+/** Longest field value shown in an activity line before it is cut. */
+const ACTIVITY_VALUE_MAX = 120
+/** Longest comment body shown in an activity line before it is cut. */
+const ACTIVITY_COMMENT_MAX = 300
+
+/** Fallback field name for change actions recorded without one. */
+const ACTIVITY_ACTION_FIELDS: Record<string, string> = {
+  moved: 'status',
+  assigned: 'assignee',
+  sprint_changed: 'sprint',
+  labeled: 'labels',
+  resolution_changed: 'resolution',
+  priority_changed: 'priority',
+  type_changed: 'type',
+  parent_changed: 'parentId',
+}
+
+/**
+ * Reduce an activity value to plain display text.
+ * Status and assignee values arrive as JSON metadata (or, for assignees, as a
+ * resolved user object) and are shown by name only, so that ids, colors and
+ * email addresses never reach the output.
+ */
+function describeActivityValue(value: unknown): string {
+  if (value === null || value === undefined || value === '' || value === 'null') return 'none'
+  if (Array.isArray(value)) {
+    return value.length > 0 ? value.map(describeActivityValue).join(', ') : 'none'
+  }
+  if (typeof value === 'object') {
+    const meta = value as Record<string, unknown>
+    if (typeof meta.name === 'string') return meta.name
+    if (typeof meta.ticketKey === 'string') {
+      const link = typeof meta.linkType === 'string' ? `${meta.linkType} ` : ''
+      const resolution = typeof meta.resolution === 'string' ? ` (${meta.resolution})` : ''
+      return `${link}${meta.ticketKey}${resolution}`
+    }
+    return JSON.stringify(value)
+  }
+  if (typeof value !== 'string') return String(value)
+  if (value.startsWith('{') || value.startsWith('[')) {
+    try {
+      return describeActivityValue(JSON.parse(value))
+    } catch {
+      // Not JSON after all: show the text as it is
+    }
+  }
+  return value
+}
+
+/**
+ * Put text on one line, cut it to `maxLength` with a note giving the full
+ * length, and escape it. Returns whether it was cut.
+ */
+function clipActivityText(text: string, maxLength: number): { text: string; clipped: boolean } {
+  const flat = text.replace(/\s*\r?\n\s*/g, ' ').trim()
+  if (flat.length <= maxLength) return { text: escapeMarkdown(flat), clipped: false }
+  return {
+    text: `${escapeMarkdown(flat.substring(0, maxLength))}… [truncated, ${flat.length} chars]`,
+    clipped: true,
+  }
+}
+
+/**
+ * Format one change as "action | field: old → new", leaving out the parts an
+ * entry does not have (e.g. "created" has neither field nor values).
+ */
+function formatActivityChange(change: ActivityChangeData): { text: string; clipped: boolean } {
+  const action = change.action.replace(/_/g, ' ')
+  const field = change.field ?? ACTIVITY_ACTION_FIELDS[change.action] ?? null
+  const hasValues = change.oldValue !== null || change.newValue !== null
+  if (!hasValues) {
+    return { text: field ? `${action} | ${escapeMarkdown(field)}` : action, clipped: false }
+  }
+  const describe = (value: ActivityValueData) =>
+    clipActivityText(describeActivityValue(value), ACTIVITY_VALUE_MAX)
+  const oldValue = describe(change.oldValue)
+  const newValue = describe(change.newValue)
+  const values = `${oldValue.text} → ${newValue.text}`
+  return {
+    text: `${action} | ${field ? `${escapeMarkdown(field)}: ` : ''}${values}`,
+    clipped: oldValue.clipped || newValue.clipped,
+  }
+}
+
+/**
+ * Format a page of a ticket's activity timeline (get_ticket_activity).
+ * The API returns entries newest first; they are listed oldest first so the
+ * history reads in the order it happened. One line per entry:
+ * "timestamp | actor | action | field: old → new", with the changes of a
+ * grouped entry indented beneath it.
+ */
+export function formatTicketActivity(
+  ticketKey: string,
+  activity: TicketActivityData,
+  request: { limit?: number; type?: ActivityTypeFilter } = {},
+): string {
+  const lines: string[] = []
+  let valueClipped = false
+  let commentClipped = false
+
+  if (activity.entries.length === 0) {
+    lines.push(`No activity on **${ticketKey}**`)
+  } else {
+    const count = activity.entries.length
+    lines.push(`## Activity on ${ticketKey}`)
+    lines.push(`_${count} ${count === 1 ? 'entry' : 'entries'}, oldest first. Times are UTC._`)
+    lines.push('')
+
+    for (const entry of [...activity.entries].reverse()) {
+      const actor = formatCommentAuthor({
+        author: entry.user ?? { name: 'System' },
+        isSystemGenerated: entry.type === 'comment' && entry.isSystemGenerated,
+        source: entry.type === 'comment' ? entry.source : null,
+        agent: entry.agent,
+      })
+      const prefix = `- ${formatDateTime(entry.createdAt)} | ${actor} | `
+
+      if (entry.type === 'comment') {
+        const content = clipActivityText(entry.content, ACTIVITY_COMMENT_MAX)
+        commentClipped ||= content.clipped
+        const action = entry.isEdited ? 'commented (edited)' : 'commented'
+        lines.push(`${prefix}${action} | ${content.text} _(comment ${entry.id})_`)
+      } else if (entry.type === 'activity_group') {
+        const changes = entry.changes.length
+        lines.push(`${prefix}${changes} ${changes === 1 ? 'change' : 'changes'}`)
+        for (const change of entry.changes) {
+          const formatted = formatActivityChange(change)
+          valueClipped ||= formatted.clipped
+          lines.push(`  - ${formatted.text}`)
+        }
+      } else {
+        const formatted = formatActivityChange(entry)
+        valueClipped ||= formatted.clipped
+        lines.push(`${prefix}${formatted.text}`)
+      }
+    }
+  }
+
+  const notes: string[] = []
+  if (valueClipped) {
+    notes.push(`Values longer than ${ACTIVITY_VALUE_MAX} characters are truncated.`)
+  }
+  if (commentClipped) {
+    notes.push(
+      `Comments longer than ${ACTIVITY_COMMENT_MAX} characters are truncated; use list_comments for full comment text.`,
+    )
+  }
+  if (activity.hasMore && activity.nextCursor) {
+    const args = [`key "${ticketKey}"`, `cursor "${activity.nextCursor}"`]
+    if (request.limit !== undefined) args.push(`limit ${request.limit}`)
+    if (request.type !== undefined) args.push(`type "${request.type}"`)
+    notes.push(
+      `More entries exist (older than those shown). To fetch them, call get_ticket_activity with ${args.join(', ')}.`,
+    )
+  }
+  if (notes.length > 0) {
+    lines.push('')
+    lines.push(...notes)
+  }
 
   return lines.join('\n')
 }
