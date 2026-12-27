@@ -8,6 +8,7 @@ import {
   listTickets,
   updateTicket,
 } from '../api-client.js'
+import { findLabelByName } from '../label-match.js'
 import { errorResponse, escapeMarkdown, safeTableCell, textResponse } from '../utils.js'
 
 /**
@@ -94,9 +95,7 @@ export function registerLabelTools(server: McpServer) {
         return errorResponse(listResult.error)
       }
 
-      const label = listResult.data?.find((l) =>
-        l.name.toLowerCase().includes(labelName.toLowerCase()),
-      )
+      const label = findLabelByName(listResult.data, labelName)
 
       if (!label) {
         return errorResponse(`Label not found: ${labelName}`)
@@ -145,9 +144,7 @@ export function registerLabelTools(server: McpServer) {
         return errorResponse(listResult.error)
       }
 
-      const label = listResult.data?.find((l) =>
-        l.name.toLowerCase().includes(labelName.toLowerCase()),
-      )
+      const label = findLabelByName(listResult.data, labelName)
 
       if (!label) {
         return errorResponse(`Label not found: ${labelName}`)
@@ -188,9 +185,7 @@ export function registerLabelTools(server: McpServer) {
         return errorResponse(labelsResult.error)
       }
 
-      const label = labelsResult.data?.find((l) =>
-        l.name.toLowerCase().includes(labelName.toLowerCase()),
-      )
+      const label = findLabelByName(labelsResult.data, labelName)
 
       if (!label) {
         return errorResponse(`Label not found: ${labelName}`)
@@ -257,9 +252,7 @@ export function registerLabelTools(server: McpServer) {
       }
 
       // Find the label on the ticket
-      const label = ticket.labels.find((l) =>
-        l.name.toLowerCase().includes(labelName.toLowerCase()),
-      )
+      const label = findLabelByName(ticket.labels, labelName)
 
       if (!label) {
         return errorResponse(

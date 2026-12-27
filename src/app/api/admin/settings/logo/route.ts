@@ -8,6 +8,7 @@ import { projectEvents } from '@/lib/events'
 import { FilesystemStorage } from '@/lib/file-storage'
 import { processLogoImage } from '@/lib/image-processing'
 import { logger } from '@/lib/logger'
+import { updateSystemSettingsRow } from '@/lib/system-settings'
 
 const fileStorage = new FilesystemStorage()
 
@@ -95,18 +96,7 @@ export async function POST(request: Request) {
     const logoUrl = `/uploads/branding/${filename}`
 
     // Update system settings with new logo URL
-    await db.systemSettings.upsert({
-      where: { id: 'system-settings' },
-      update: {
-        logoUrl,
-        updatedBy: user.id,
-      },
-      create: {
-        id: 'system-settings',
-        logoUrl,
-        updatedBy: user.id,
-      },
-    })
+    await updateSystemSettingsRow({ logoUrl, updatedBy: user.id })
 
     // Delete old logo file if exists
     if (currentSettings?.logoUrl?.startsWith('/uploads/branding/')) {
@@ -156,18 +146,7 @@ export async function DELETE(request: Request) {
     })
 
     // Clear logo URL in database
-    await db.systemSettings.upsert({
-      where: { id: 'system-settings' },
-      update: {
-        logoUrl: null,
-        updatedBy: user.id,
-      },
-      create: {
-        id: 'system-settings',
-        logoUrl: null,
-        updatedBy: user.id,
-      },
-    })
+    await updateSystemSettingsRow({ logoUrl: null, updatedBy: user.id })
 
     // Delete logo file if exists
     if (currentSettings?.logoUrl?.startsWith('/uploads/branding/')) {
