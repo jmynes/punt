@@ -271,6 +271,7 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 | `src/lib/api-utils.ts` | API response helpers (`handleApiError`, `validationError`, `notFoundError`) |
 | `src/lib/base-path.ts` | Subpath deployment support: `withBasePath()`, `apiFetch()`, `assetUrl()` |
 | `src/lib/prisma-selects.ts` | Shared select clauses, `transformTicket()` |
+| `src/lib/serve-upload.ts` | Request-time serving of `public/uploads` (used by `src/app/uploads/[...path]/route.ts`; `next start` only serves files present at startup) |
 | `src/lib/sprint-utils.ts` | `generateNextSprintName()`, `isCompletedColumn()` |
 | `src/lib/system-settings.ts` | Upload config, branding settings |
 | `src/lib/permissions/` | RBAC with 14 permissions across 7 categories |
