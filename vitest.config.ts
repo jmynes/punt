@@ -54,6 +54,9 @@ export default defineConfig({
         'node_modules/',
         'src/__tests__/',
         'src/generated/',
+        // The MCP server is a separate package; a root test that imports one of
+        // its helpers must not pull the whole package into the app's coverage.
+        'mcp/',
         '**/*.d.ts',
         '**/*.config.{js,ts}',
         '**/types/**',

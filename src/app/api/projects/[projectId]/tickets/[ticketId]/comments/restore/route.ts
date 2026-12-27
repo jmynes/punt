@@ -17,6 +17,9 @@ const restoreCommentsSchema = z.object({
       authorId: z.string().min(1, 'Author ID is required'),
       isSystemGenerated: z.boolean().optional().default(false),
       source: z.string().nullable().optional(),
+      // Original agent attribution, preserved across delete + undo
+      agentId: z.string().nullable().optional(),
+      agentName: z.string().nullable().optional(),
       createdAt: z.string().nullable().optional(), // ISO date string for preserving original timestamp
     }),
   ),
@@ -82,6 +85,8 @@ export async function POST(
             authorId: commentData.authorId,
             isSystemGenerated: commentData.isSystemGenerated,
             source: commentData.source,
+            agentId: commentData.agentId ?? null,
+            agentName: commentData.agentName ?? null,
             ticketId,
             // Note: createdAt will be set to now() by Prisma default
             // We could optionally preserve original timestamp if needed

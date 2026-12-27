@@ -89,11 +89,13 @@ export async function PATCH(
     const newInverseLabel = LINK_TYPE_LABELS[INVERSE_LINK_TYPES[dbLinkType]].toLowerCase()
 
     logTicketActivity(link.fromTicketId, user.id, 'updated', {
+      agent: user,
       field: 'link',
       oldValue: JSON.stringify({ ticketKey: toKey, ticketId: link.toTicketId, linkType: oldLabel }),
       newValue: JSON.stringify({ ticketKey: toKey, ticketId: link.toTicketId, linkType: newLabel }),
     })
     logTicketActivity(link.toTicketId, user.id, 'updated', {
+      agent: user,
       field: 'link',
       oldValue: JSON.stringify({
         ticketKey: fromKey,
@@ -193,6 +195,7 @@ export async function DELETE(
     // Log activity on both tickets (fire-and-forget)
     // On fromTicket: "Link to <toKey> (<linkType>) removed"
     logTicketActivity(link.fromTicketId, user.id, 'unlinked', {
+      agent: user,
       field: 'link',
       oldValue: JSON.stringify({
         ticketKey: toKey,
@@ -202,6 +205,7 @@ export async function DELETE(
     })
     // On toTicket: "Link to <fromKey> (<inverseLinkType>) removed"
     logTicketActivity(link.toTicketId, user.id, 'unlinked', {
+      agent: user,
       field: 'link',
       oldValue: JSON.stringify({
         ticketKey: fromKey,

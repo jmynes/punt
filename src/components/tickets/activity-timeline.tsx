@@ -26,6 +26,7 @@ import {
   Undo2,
   User,
 } from 'lucide-react'
+import { AgentVia } from '@/components/common/agent-via'
 import { ResolutionBadge } from '@/components/common/resolution-badge'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
@@ -218,7 +219,10 @@ function ActivityRow({
   agentAttribution?: AgentAttribution | null
 }) {
   const iconColor = getActionIconColor(entry.action)
-  const showAgent = entry.action === 'created' && agentAttribution
+  // Prefer the agent recorded on the entry. Entries written before agent
+  // attribution existed only have the ticket-level "created by agent" data.
+  const fallbackAgent = entry.action === 'created' ? agentAttribution : null
+  const agent = entry.agent ?? fallbackAgent
 
   return (
     <div className="flex gap-2.5 py-1.5 group">
@@ -234,14 +238,14 @@ function ActivityRow({
       <div className="flex-1 min-w-0">
         <p className="text-sm text-zinc-300 leading-snug">
           <UserName user={entry.user} />
-          {showAgent && (
-            <span className="text-purple-400">
+          {agent && (
+            <>
               {' '}
-              <Bot className="inline h-3.5 w-3.5 align-text-bottom" /> via {agentAttribution.name}
-              {agentAttribution.ownerName && (
-                <span className="text-zinc-500"> ({agentAttribution.ownerName}'s agent)</span>
-              )}
-            </span>
+              <AgentVia
+                agent={agent}
+                ownerName={entry.agent ? undefined : fallbackAgent?.ownerName}
+              />
+            </>
           )}{' '}
           <ActionDescription
             action={entry.action}
@@ -318,7 +322,7 @@ function ActivityGroupRow({ entry }: { entry: ActivityGroupEntry }) {
         </div>
         <div className="flex-1 min-w-0">
           <p className="text-sm text-zinc-300 leading-snug">
-            <UserName user={entry.user} />{' '}
+            <UserName user={entry.user} /> <AgentSuffix agent={entry.agent} />
             {isMarked ? (
               <span>
                 {showResolution ? (
@@ -384,7 +388,8 @@ function ActivityGroupRow({ entry }: { entry: ActivityGroupEntry }) {
       </div>
       <div className="flex-1 min-w-0">
         <p className="text-sm text-zinc-300 leading-snug">
-          <UserName user={entry.user} /> made {entry.changes.length} changes
+          <UserName user={entry.user} /> <AgentSuffix agent={entry.agent} />
+          made {entry.changes.length} changes
         </p>
         <div className="mt-1 space-y-0.5">
           {entry.changes.map((change, i) => (
@@ -422,9 +427,10 @@ function CommentRow({ entry }: { entry: CommentEntry }) {
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2">
           <span className="text-sm font-medium text-zinc-200">{entry.user?.name ?? 'Unknown'}</span>
+          <AgentVia agent={entry.agent} className="text-xs" />
           <span className="text-xs text-zinc-500">commented</span>
           {entry.isEdited && <span className="text-xs text-zinc-600">(edited)</span>}
-          {entry.isSystemGenerated && (
+          {entry.isSystemGenerated && !entry.agent && (
             <span className="inline-flex items-center gap-1 text-xs text-amber-500/70">
               <Bot className="h-3 w-3" />
               {entry.source ?? 'system'}
@@ -469,6 +475,16 @@ function ActivityAvatar({
         {getInitials(user.name)}
       </AvatarFallback>
     </Avatar>
+  )
+}
+
+/** "via <agent>" followed by a space, for use mid-sentence. Nothing when no agent. */
+function AgentSuffix({ agent }: { agent: { name: string } | null | undefined }) {
+  if (!agent) return null
+  return (
+    <>
+      <AgentVia agent={agent} />{' '}
+    </>
   )
 }
 

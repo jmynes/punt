@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { type AgentSummary, loadLiveAgentNames, toAgentSummary } from '@/lib/agent-attribution'
 import { handleApiError, notFoundError } from '@/lib/api-utils'
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
@@ -67,6 +68,8 @@ export async function GET(
               newValue: true,
               groupId: true,
               createdAt: true,
+              agentId: true,
+              agentName: true,
               user: { select: USER_SELECT_SUMMARY },
             },
             orderBy: { createdAt: 'desc' },
@@ -87,6 +90,8 @@ export async function GET(
               updatedAt: true,
               isSystemGenerated: true,
               source: true,
+              agentId: true,
+              agentName: true,
               author: { select: USER_SELECT_SUMMARY },
             },
             orderBy: { createdAt: 'desc' },
@@ -121,8 +126,16 @@ export async function GET(
         : []
     const userMap = new Map(resolvedUsers.map((u) => [u.id, u]))
 
+    // Resolve the agents that performed any of these entries
+    const liveAgentNames = await loadLiveAgentNames([...activities, ...comments])
+
     // Group activities by groupId for batched changes
-    const groupedActivities = groupActivitiesByGroupId(activities)
+    const groupedActivities = groupActivitiesByGroupId(
+      activities.map(({ agentId, agentName, ...activity }) => ({
+        ...activity,
+        agent: toAgentSummary({ agentId, agentName }, liveAgentNames),
+      })),
+    )
 
     // Helper to resolve user ID to user object for assignee changes
     const resolveAssigneeValue = (
@@ -149,6 +162,7 @@ export async function GET(
           type: 'activity_group',
           id: activity.groupId,
           user: activity.user,
+          agent: activity.agent,
           changes: activity.changes.map((change) => ({
             ...change,
             oldValue: resolveAssigneeValue(change.oldValue, change.action, change.field),
@@ -162,6 +176,7 @@ export async function GET(
           type: 'activity',
           id: activity.id,
           user: activity.user,
+          agent: activity.agent,
           action: activity.action,
           field: activity.field,
           oldValue: resolveAssigneeValue(activity.oldValue, activity.action, activity.field),
@@ -176,6 +191,7 @@ export async function GET(
         type: 'comment',
         id: comment.id,
         user: comment.author,
+        agent: toAgentSummary(comment, liveAgentNames),
         content: comment.content,
         isSystemGenerated: comment.isSystemGenerated,
         source: comment.source,
@@ -234,6 +250,7 @@ type UserInfo = {
 interface GroupedActivity {
   groupId: string
   user: UserInfo
+  agent: AgentSummary | null
   changes: ActivityChange[]
   createdAt: Date
 }
@@ -245,6 +262,7 @@ interface SingleActivity {
   oldValue: string | null
   newValue: string | null
   user: UserInfo
+  agent: AgentSummary | null
   createdAt: Date
 }
 
@@ -262,6 +280,7 @@ function groupActivitiesByGroupId(
     groupId: string | null
     createdAt: Date
     user: UserInfo
+    agent: AgentSummary | null
   }[],
 ): (SingleActivity | GroupedActivity)[] {
   const grouped = new Map<string, typeof activities>()
@@ -286,6 +305,7 @@ function groupActivitiesByGroupId(
     result.push({
       groupId,
       user: groupActivities[0].user,
+      agent: groupActivities[0].agent,
       changes: groupActivities.map((a) => ({
         action: a.action,
         field: a.field,

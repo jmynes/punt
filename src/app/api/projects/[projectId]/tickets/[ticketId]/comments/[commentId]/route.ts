@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { loadLiveAgentNames, withAgentSummary } from '@/lib/agent-attribution'
 import { badRequestError, handleApiError, notFoundError, validationError } from '@/lib/api-utils'
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
@@ -40,7 +41,7 @@ export async function GET(
       return notFoundError('Comment')
     }
 
-    return NextResponse.json(comment)
+    return NextResponse.json(withAgentSummary(comment, await loadLiveAgentNames([comment])))
   } catch (error) {
     return handleApiError(error, 'fetch comment')
   }
@@ -107,7 +108,7 @@ export async function PATCH(
       timestamp: Date.now(),
     })
 
-    return NextResponse.json(comment)
+    return NextResponse.json(withAgentSummary(comment, await loadLiveAgentNames([comment])))
   } catch (error) {
     return handleApiError(error, 'update comment')
   }

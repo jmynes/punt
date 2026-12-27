@@ -17,6 +17,9 @@ const restoreActivitiesSchema = z.object({
       newValue: z.string().nullable().optional(),
       groupId: z.string().nullable().optional(),
       userId: z.string().nullable().optional(),
+      // Original agent attribution, preserved across delete + undo
+      agentId: z.string().nullable().optional(),
+      agentName: z.string().nullable().optional(),
       createdAt: z.string().min(1, 'CreatedAt is required'), // ISO date string
     }),
   ),
@@ -93,6 +96,8 @@ export async function POST(
               activityData.userId && existingUserIds.has(activityData.userId)
                 ? activityData.userId
                 : null,
+            agentId: activityData.agentId ?? null,
+            agentName: activityData.agentName ?? null,
             // Preserve original timestamp
             createdAt: new Date(activityData.createdAt),
           },

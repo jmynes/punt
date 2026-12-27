@@ -15,6 +15,8 @@ export interface CommentInfo {
   updatedAt: string
   isSystemGenerated: boolean
   source: string | null
+  /** Set when the author's agent wrote this comment through an MCP API key. */
+  agent?: { id: string | null; name: string } | null
   ticketId: string
   authorId: string
   author: UserSummary

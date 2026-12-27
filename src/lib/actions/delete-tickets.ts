@@ -57,12 +57,15 @@ async function fetchCommentsForTicket(
         author: { id: string }
         isSystemGenerated: boolean
         source: string | null
+        agent?: { id: string | null; name: string } | null
         createdAt: string
       }) => ({
         content: c.content,
         authorId: c.author.id, // author is an object, not authorId
         isSystemGenerated: c.isSystemGenerated ?? false,
         source: c.source ?? null,
+        agentId: c.agent?.id ?? null,
+        agentName: c.agent?.name ?? null,
         createdAt: c.createdAt,
       }),
     )
@@ -124,6 +127,8 @@ async function fetchActivitiesForTicket(
             typeof entry.newValue === 'object' ? (entry.newValue?.id ?? null) : entry.newValue,
           groupId: null,
           userId: entry.user?.id ?? null,
+          agentId: entry.agent?.id ?? null,
+          agentName: entry.agent?.name ?? null,
           createdAt: entry.createdAt,
         })
       } else if (entry.type === 'activity_group') {
@@ -138,6 +143,8 @@ async function fetchActivitiesForTicket(
               typeof change.newValue === 'object' ? (change.newValue?.id ?? null) : change.newValue,
             groupId: entry.id, // The group ID
             userId: entry.user?.id ?? null,
+            agentId: entry.agent?.id ?? null,
+            agentName: entry.agent?.name ?? null,
             createdAt: entry.createdAt,
           })
         }

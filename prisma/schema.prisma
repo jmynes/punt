@@ -515,6 +515,11 @@ model TicketActivity {
   oldValue  String?  // previous value (stringified)
   newValue  String?  // new value (stringified)
   groupId   String?  // groups related changes (e.g., drag-move updates column + order)
+  // Agent attribution: set when the change arrived through an agent's MCP API key.
+  // Plain snapshots, not a relation: Agent rows are deleted on key rotation and
+  // the history must survive that. `userId` is still the accountable owner.
+  agentId   String?
+  agentName String?
   createdAt DateTime @default(now())
 
   @@index([ticketId, createdAt])
@@ -544,6 +549,11 @@ model Comment {
   // Track system-generated comments (e.g., MCP context logs)
   isSystemGenerated Boolean @default(false)
   source            String? // Optional source identifier (e.g., "mcp", "automation")
+
+  // Agent attribution: set when the comment was written through an agent's MCP API key.
+  // Plain snapshots (see TicketActivity); `authorId` is still the accountable owner.
+  agentId   String?
+  agentName String?
 
   ticketId String
   ticket   Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)

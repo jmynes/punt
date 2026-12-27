@@ -26,6 +26,7 @@ import { resolveUser } from '../resolve-user.js'
 import {
   errorResponse,
   escapeMarkdown,
+  formatCommentAuthor,
   formatDate,
   formatTicket,
   formatTicketList,
@@ -1428,8 +1429,7 @@ function formatCommentList(ticketKey: string, comments: CommentData[]): string {
 
   for (const comment of comments) {
     const date = formatDate(comment.createdAt)
-    const systemTag = comment.isSystemGenerated ? ` _(${comment.source || 'system'})_` : ''
-    lines.push(`### ${escapeMarkdown(comment.author.name)}${systemTag} - ${date}`)
+    lines.push(`### ${formatCommentAuthor(comment)} - ${date}`)
     lines.push(`_ID: ${comment.id}_`)
     lines.push('')
     lines.push(escapeMarkdown(comment.content))

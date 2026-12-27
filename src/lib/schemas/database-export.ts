@@ -264,6 +264,11 @@ export const CommentSchema = z.object({
   updatedAt: z.string().datetime(),
   ticketId: z.string(),
   authorId: z.string(),
+  // Optional so backups written before these fields were exported still import
+  isSystemGenerated: z.boolean().optional(),
+  source: z.string().nullable().optional(),
+  agentId: z.string().nullable().optional(),
+  agentName: z.string().nullable().optional(),
 })
 
 export const TicketEditSchema = z.object({
@@ -285,6 +290,9 @@ export const TicketActivitySchema = z.object({
   oldValue: z.string().nullable(),
   newValue: z.string().nullable(),
   groupId: z.string().nullable(),
+  // Optional so backups written before agent attribution existed still import
+  agentId: z.string().nullable().optional(),
+  agentName: z.string().nullable().optional(),
   createdAt: z.string().datetime(),
 })
 

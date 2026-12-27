@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { loadLiveAgentNames, withAgentSummary } from '@/lib/agent-attribution'
 import { handleApiError, notFoundError, validationError } from '@/lib/api-utils'
+import { agentColumns } from '@/lib/audit'
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
@@ -48,7 +50,9 @@ export async function GET(
       orderBy: { createdAt: 'asc' },
     })
 
-    return NextResponse.json(comments)
+    const liveAgentNames = await loadLiveAgentNames(comments)
+
+    return NextResponse.json(comments.map((c) => withAgentSummary(c, liveAgentNames)))
   } catch (error) {
     return handleApiError(error, 'fetch comments')
   }
@@ -96,6 +100,8 @@ export async function POST(
         source,
         ticketId,
         authorId: user.id,
+        // Taken from the authenticated request only, never from the body
+        ...agentColumns(user),
       },
       include: {
         author: {
@@ -115,7 +121,7 @@ export async function POST(
       timestamp: Date.now(),
     })
 
-    return NextResponse.json(comment, { status: 201 })
+    return NextResponse.json(withAgentSummary(comment), { status: 201 })
   } catch (error) {
     return handleApiError(error, 'create comment')
   }
