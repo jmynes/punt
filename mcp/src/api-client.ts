@@ -538,6 +538,81 @@ export async function listRoles(projectKey: string) {
 }
 
 // ============================================================================
+// Ticket Activity API
+// ============================================================================
+
+/** A user as embedded in activity entries. */
+export interface ActivityUserData {
+  id: string
+  username: string
+  name: string
+  email?: string | null
+  avatar?: string | null
+  avatarColor?: string | null
+}
+
+/** A change value: a plain or JSON-encoded string, a resolved user (assignee), or null. */
+export type ActivityValueData = string | ActivityUserData | null
+
+export interface ActivityChangeData {
+  action: string
+  field: string | null
+  oldValue: ActivityValueData
+  newValue: ActivityValueData
+}
+
+interface ActivityEntryBase {
+  id: string
+  user: ActivityUserData | null
+  /** Set when the entry was made through an agent's API key. */
+  agent?: { id: string | null; name: string } | null
+  createdAt: string
+}
+
+export type ActivityEntryData =
+  | (ActivityEntryBase & ActivityChangeData & { type: 'activity' })
+  | (ActivityEntryBase & { type: 'activity_group'; changes: ActivityChangeData[] })
+  | (ActivityEntryBase & {
+      type: 'comment'
+      content: string
+      isSystemGenerated: boolean
+      source: string | null
+      isEdited: boolean
+    })
+
+export interface TicketActivityData {
+  /** Newest first. */
+  entries: ActivityEntryData[]
+  /** Pass as `cursor` to fetch the next (older) page; null when there is none. */
+  nextCursor: string | null
+  hasMore: boolean
+}
+
+export type ActivityTypeFilter = 'all' | 'activity' | 'comment'
+
+export interface TicketActivityOptions {
+  limit?: number
+  type?: ActivityTypeFilter
+  cursor?: string
+}
+
+export async function getTicketActivity(
+  projectKey: string,
+  ticketId: string,
+  options: TicketActivityOptions = {},
+) {
+  const params = new URLSearchParams()
+  if (options.limit !== undefined) params.set('limit', String(options.limit))
+  if (options.type !== undefined) params.set('type', options.type)
+  if (options.cursor !== undefined) params.set('cursor', options.cursor)
+  const query = params.toString()
+  return apiRequest<TicketActivityData>(
+    'GET',
+    `/api/projects/${projectKey}/tickets/${ticketId}/activity${query ? `?${query}` : ''}`,
+  )
+}
+
+// ============================================================================
 // Comments API
 // ============================================================================
 

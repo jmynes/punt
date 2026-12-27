@@ -289,7 +289,7 @@ PUNT includes an MCP server for conversational ticket management. See `mcp/READM
 **Key points:**
 - Calls API endpoints (not direct Prisma) for real-time SSE updates
 - Per-user API keys via **Profile > MCP API Key** in web UI
-- 44 tools across tickets, projects, sprints, members, labels, columns, repository
+- 52 tools across tickets, activity, comments, links, projects, sprints, members, labels, columns, attachments, repository, account
 
 **Querying conventions:**
 - All tickets in scope by default (not just To Do/backlog)

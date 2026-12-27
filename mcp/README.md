@@ -27,19 +27,24 @@ pnpm --dir mcp exec tsx src/index.ts
 3. The MCP server sends the key via `X-MCP-API-Key` header
 4. API routes validate the key via `getMcpUser()` in `auth-helpers.ts`
 
-## Available Tools (44 total)
+## Available Tools (52 total)
 
 | Category | Tools |
 |----------|-------|
-| Tickets | `get_ticket`, `list_tickets`, `create_ticket`, `update_ticket`, `move_ticket`, `delete_ticket`, `search_tickets` |
+| Tickets | `get_ticket`, `list_tickets`, `create_ticket`, `update_ticket`, `move_ticket`, `delete_ticket`, `search_tickets`, `move_ticket_to_project` |
+| Activity | `get_ticket_activity` |
 | Comments | `list_comments`, `add_comment`, `update_comment`, `delete_comment` |
 | Ticket Links | `list_ticket_links`, `add_ticket_link`, `remove_ticket_link` |
 | Projects | `list_projects`, `get_project`, `create_project`, `update_project`, `delete_project` |
 | Sprints | `list_sprints`, `get_sprint`, `create_sprint`, `update_sprint`, `start_sprint`, `complete_sprint`, `delete_sprint` |
-| Members | `list_members`, `add_member`, `remove_member`, `change_member_role`, `list_users` |
+| Members | `list_members`, `add_member`, `remove_member`, `change_member_role`, `list_users`, `get_user` |
 | Labels | `list_labels`, `create_label`, `update_label`, `delete_label`, `add_label_to_ticket`, `remove_label_from_ticket` |
 | Columns | `list_columns`, `create_column`, `rename_column`, `reorder_column`, `delete_column` |
+| Attachments | `get_upload_config`, `list_attachments`, `add_attachment`, `delete_attachment` |
 | Repository | `get_repo_context`, `get_branch_name` |
+| Account | `whoami` |
+
+`get_ticket_activity` returns a ticket's history (field changes and comments) one page at a time, listed oldest first. Optional `limit` (default 30, max 100), `type` (`all`, `activity`, `comment`) and `cursor`; when older entries exist the result names the cursor to pass. Sprint history is not included.
 
 ## Querying Conventions
 

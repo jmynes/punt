@@ -8,6 +8,7 @@ import {
   deleteComment,
   deleteTicket,
   deleteTicketLink,
+  getTicketActivity,
   listColumns,
   listComments,
   listLabels,
@@ -29,6 +30,7 @@ import {
   formatCommentAuthor,
   formatDate,
   formatTicket,
+  formatTicketActivity,
   formatTicketList,
   parseTicketKey,
   textResponse,
@@ -1023,6 +1025,58 @@ export function registerTicketTools(server: McpServer) {
       }
 
       return textResponse(formatCommentList(key, comments))
+    },
+  )
+
+  // get_ticket_activity - Read a ticket's activity timeline (field changes and comments)
+  server.tool(
+    'get_ticket_activity',
+    'Get the activity history of a ticket: who changed which field, when, from what to what, plus comments. Returns one page, listed oldest first; pass the cursor from the result to fetch older entries.',
+    {
+      key: z.string().describe('Ticket key (e.g., PUNT-2)'),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(100)
+        .optional()
+        .describe('Max entries to return, taken from the newest (default: 30, max: 100)'),
+      type: z
+        .enum(['all', 'activity', 'comment'])
+        .optional()
+        .describe('Entry types to include: field changes, comments, or both (default: all)'),
+      cursor: z
+        .string()
+        .optional()
+        .describe('Cursor from a previous result (ISO timestamp); returns entries older than it'),
+    },
+    async ({ key, limit, type, cursor }) => {
+      const parsed = parseTicketKey(key)
+      if (!parsed) {
+        return errorResponse(`Invalid ticket key format: ${key}`)
+      }
+      if (cursor !== undefined && Number.isNaN(Date.parse(cursor))) {
+        return errorResponse(`Invalid cursor: ${cursor}. Pass the cursor from a previous result.`)
+      }
+
+      // Get the ticket to find its ID
+      const ticketsResult = await listTickets(parsed.projectKey)
+      if (ticketsResult.error) {
+        return errorResponse(ticketsResult.error)
+      }
+
+      const ticket = ticketsResult.data?.find((t) => t.number === parsed.number)
+      if (!ticket) {
+        return errorResponse(`Ticket not found: ${key}`)
+      }
+
+      const result = await getTicketActivity(parsed.projectKey, ticket.id, { limit, type, cursor })
+      if (result.error) {
+        return errorResponse(result.error)
+      }
+
+      const ticketKey = `${parsed.projectKey}-${parsed.number}`
+      return textResponse(formatTicketActivity(ticketKey, unwrapData(result), { limit, type }))
     },
   )
 
