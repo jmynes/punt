@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { withBasePath } from '@/lib/base-path'
 import type { BrandingSettings } from '@/lib/branding'
 import { cn } from '@/lib/utils'
+import { ImageWithFallback } from './image-with-fallback'
 import { PuntLogo } from './punt-logo'
 
 interface BrandingLogoProps {
@@ -28,15 +29,18 @@ export function BrandingLogo({ branding, size }: BrandingLogoProps) {
     return <div className={cn(sizeClasses, 'shrink-0')} />
   }
 
+  const defaultLogo = <PuntLogo className={cn(sizeClasses, 'shrink-0', roundedClass)} />
+
   if (branding.logoMode === 'custom' && branding.logoUrl) {
     return (
       <div className={cn(sizeClasses, 'shrink-0')}>
-        <img
+        <ImageWithFallback
           src={withBasePath(branding.logoUrl)}
           alt={branding.appName}
           width={px}
           height={px}
           onLoad={() => setImgLoaded(true)}
+          fallback={defaultLogo}
           className={cn(sizeClasses, roundedClass, 'object-contain', !imgLoaded && 'invisible')}
         />
       </div>
@@ -61,5 +65,5 @@ export function BrandingLogo({ branding, size }: BrandingLogoProps) {
   }
 
   // Default mode
-  return <PuntLogo className={cn(sizeClasses, 'shrink-0', roundedClass)} />
+  return defaultLogo
 }
