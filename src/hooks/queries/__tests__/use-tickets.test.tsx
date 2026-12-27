@@ -182,6 +182,20 @@ describe('query hooks', () => {
     const { result } = renderHook(() => useTicketSprintHistory(P, 't1'), { wrapper })
     await waitFor(() => expect(result.current.isError).toBe(true))
   })
+
+  it('useTicketSprintHistory returns an empty history without any request in demo mode', async () => {
+    vi.stubEnv('NEXT_PUBLIC_DEMO_MODE', 'true')
+    try {
+      mockApiFetch.mockResolvedValue(new Response('x', { status: 500 }))
+      const { result } = renderHook(() => useTicketSprintHistory(P, 't1'), { wrapper })
+      await waitFor(() => expect(result.current.isFetching).toBe(false))
+      expect(result.current.isError).toBe(false)
+      expect(result.current.data).toEqual([])
+      expect(mockApiFetch).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
 })
 
 describe('ticket mutations', () => {
