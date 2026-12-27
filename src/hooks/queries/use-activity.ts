@@ -1,6 +1,8 @@
 'use client'
 
 import { useInfiniteQuery } from '@tanstack/react-query'
+import { apiFetch } from '@/lib/base-path'
+import { isDemoMode } from '@/lib/demo'
 import type { UserSummary } from '@/types'
 
 /** Activity value can be a string, user object (for assignee), or null */
@@ -82,11 +84,15 @@ export function useTicketActivity(projectId: string, ticketId: string) {
   return useInfiniteQuery<ActivityResponse>({
     queryKey: activityKeys.forTicket(projectId, ticketId),
     queryFn: async ({ pageParam }) => {
+      // Demo mode has no database-backed activity log, so there is nothing to fetch.
+      if (isDemoMode()) {
+        return { entries: [], nextCursor: null, hasMore: false }
+      }
       const params = new URLSearchParams({ limit: '30' })
       if (pageParam) {
         params.set('cursor', pageParam as string)
       }
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/projects/${projectId}/tickets/${ticketId}/activity?${params.toString()}`,
       )
       if (!res.ok) {
