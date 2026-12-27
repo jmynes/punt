@@ -39,6 +39,7 @@ import type {
   SprintWithMetrics,
   TicketWithRelations,
 } from '@/types'
+import { SprintName } from './sprint-name'
 
 interface SprintSectionProps {
   sprint: SprintWithMetrics | null // null = backlog
@@ -322,10 +323,12 @@ export function SprintSection({
         >
           <div className="flex flex-wrap items-center gap-3">
             {/* Identity row: checkbox + chevron + icon + name + dates + time + goal.
-                grow + shrink-0 = takes remaining space but won't compress.
-                When stats don't fit, flex-wrap moves them to next row and
-                identity stretches to full width with justify-between. */}
-            <div className="flex items-center gap-3 grow shrink-0 justify-between">
+                grow = takes remaining space. When stats don't fit, flex-wrap
+                moves them to next row (wrapping is decided on unshrunk widths)
+                and identity stretches to full width with justify-between.
+                min-w-0 lets a long sprint name truncate once the row is alone
+                on its line and still too wide (phones). */}
+            <div className="flex items-center gap-3 grow min-w-0 justify-between">
               {/* Chevron + icon + name grouped together */}
               <div className="flex items-center gap-3 min-w-0">
                 {/* Expand/Collapse chevron (only when collapsible) */}
@@ -379,7 +382,7 @@ export function SprintSection({
                       isBacklog ? 'text-zinc-400' : 'text-zinc-100',
                     )}
                   >
-                    {isBacklog ? 'Backlog' : sprint.name}
+                    {isBacklog ? 'Backlog' : <SprintName sprint={sprint} />}
                   </h3>
 
                   {/* Status badge */}

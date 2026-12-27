@@ -364,7 +364,7 @@ Create a new sprint.
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `projectKey` | string | Yes | Project key |
-| `name` | string | Yes | Sprint name |
+| `name` | string | No | Sprint name. Omit to use the default "Sprint N", where N is the sprint's number |
 | `goal` | string | No | Sprint goal |
 | `startDate` | string | No | Start date (ISO format) |
 | `endDate` | string | No | End date (ISO format) |

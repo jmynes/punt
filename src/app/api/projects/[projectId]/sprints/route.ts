@@ -11,9 +11,12 @@ import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
 import { SPRINT_SELECT_FULL } from '@/lib/prisma-selects'
+import { allocateSprintNumber } from '@/lib/sprint-number'
+import { resolveSprintName } from '@/lib/sprint-utils'
 
 const createSprintSchema = z.object({
-  name: z.string().min(1, 'Name is required').max(100),
+  // Blank or omitted means "use the default name" (Sprint N)
+  name: z.string().trim().max(100).optional().nullable(),
   goal: z.string().max(500).optional().nullable(),
   startDate: z.coerce.date().optional().nullable(),
   endDate: z.coerce.date().optional().nullable(),
@@ -92,18 +95,22 @@ export async function POST(
 
     const { name, goal, startDate, endDate, budget } = result.data
 
-    // Create the sprint with planning status
-    const sprint = await db.sprint.create({
-      data: {
-        name,
-        goal,
-        startDate,
-        endDate,
-        budget,
-        status: 'planning',
-        projectId,
-      },
-      select: SPRINT_SELECT_FULL,
+    // Create the sprint with planning status and the project's next number
+    const sprint = await db.$transaction(async (tx) => {
+      const number = await allocateSprintNumber(tx, projectId)
+      return tx.sprint.create({
+        data: {
+          name: resolveSprintName(name, number),
+          number,
+          goal,
+          startDate,
+          endDate,
+          budget,
+          status: 'planning',
+          projectId,
+        },
+        select: SPRINT_SELECT_FULL,
+      })
     })
 
     // Emit sprint created event

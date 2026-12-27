@@ -11,9 +11,12 @@ import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
 import { SPRINT_SELECT_FULL } from '@/lib/prisma-selects'
+import { backfillSprintNumbers } from '@/lib/sprint-number'
+import { resolveSprintName } from '@/lib/sprint-utils'
 
 const updateSprintSchema = z.object({
-  name: z.string().min(1).max(100).optional(),
+  // Blank resets the name to the default (Sprint N); omitted leaves it unchanged
+  name: z.string().trim().max(100).optional(),
   goal: z.string().max(500).optional().nullable(),
   startDate: z.coerce.date().optional().nullable(),
   endDate: z.coerce.date().optional().nullable(),
@@ -88,16 +91,31 @@ export async function PATCH(request: Request, { params }: RouteParams) {
       return badRequestError('Cannot modify dates of a completed sprint')
     }
 
-    const sprint = await db.sprint.update({
-      where: { id: sprintId },
-      data: {
-        ...(name !== undefined && { name }),
-        ...(goal !== undefined && { goal }),
-        ...(startDate !== undefined && { startDate }),
-        ...(endDate !== undefined && { endDate }),
-        ...(budget !== undefined && { budget }),
-      },
-      select: SPRINT_SELECT_FULL,
+    const sprint = await db.$transaction(async (tx) => {
+      let resolvedName = name
+      if (name === '') {
+        // Cleared name: fall back to "Sprint N". A sprint from before
+        // numbering existed gets its number now.
+        await backfillSprintNumbers(tx, projectId)
+        const { number } = await tx.sprint.findUniqueOrThrow({
+          where: { id: sprintId },
+          select: { number: true },
+        })
+        if (number === null) throw new Error('Sprint has no number after backfill')
+        resolvedName = resolveSprintName(name, number)
+      }
+
+      return tx.sprint.update({
+        where: { id: sprintId },
+        data: {
+          ...(resolvedName !== undefined && { name: resolvedName }),
+          ...(goal !== undefined && { goal }),
+          ...(startDate !== undefined && { startDate }),
+          ...(endDate !== undefined && { endDate }),
+          ...(budget !== undefined && { budget }),
+        },
+        select: SPRINT_SELECT_FULL,
+      })
     })
 
     // Emit sprint updated event

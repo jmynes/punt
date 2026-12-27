@@ -59,7 +59,7 @@ POST /api/projects/[projectId]/sprints
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `name` | string | No | Sprint name (auto-generated if not provided) |
+| `name` | string | No | Sprint name. If omitted or blank, the sprint is named "Sprint N", where N is its permanent per-project number |
 | `goal` | string | No | Sprint objective |
 | `startDate` | string | No | Start date (ISO format) |
 | `endDate` | string | No | End date (ISO format) |

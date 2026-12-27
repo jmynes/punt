@@ -221,6 +221,13 @@ export class APIDataProvider implements DataProvider {
     }
   }
 
+  async getNextSprintNumber(projectId: string): Promise<number> {
+    const { number } = await this.fetchJson<{ number: number }>(
+      `/api/projects/${projectId}/sprints/next-number`,
+    )
+    return number
+  }
+
   async createSprint(projectId: string, data: CreateSprintInput): Promise<SprintSummary> {
     return this.fetchJson(`/api/projects/${projectId}/sprints`, {
       method: 'POST',

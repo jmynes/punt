@@ -27,6 +27,7 @@ import {
 import { cn } from '@/lib/utils'
 import { useUIStore } from '@/stores/ui-store'
 import type { SprintStatus, SprintWithMetrics } from '@/types'
+import { SprintName } from './sprint-name'
 
 interface SprintCardProps {
   sprint: SprintWithMetrics
@@ -69,7 +70,9 @@ export function SprintCard({ sprint, projectId, ticketCount = 0, onDelete }: Spr
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <Target className="h-4 w-4 text-blue-400" />
-            <h3 className="font-semibold text-zinc-100">{sprint.name}</h3>
+            <h3 className="min-w-0 font-semibold text-zinc-100">
+              <SprintName sprint={sprint} />
+            </h3>
             <span
               className={cn(
                 'text-xs px-2 py-0.5 rounded-full',

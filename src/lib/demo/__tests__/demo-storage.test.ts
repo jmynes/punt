@@ -217,6 +217,105 @@ describe('sprints', () => {
   })
 })
 
+describe('sprint numbers', () => {
+  function freshProject() {
+    return demoStorage.createProject({ name: 'Numbers', key: 'NUM', color: '#000000' })
+  }
+
+  it('numbers sprints 1, 2, 3 in a new project', () => {
+    const project = freshProject()
+
+    const numbers = ['a', 'b', 'c'].map(
+      (name) => demoStorage.createSprint(project.id, { name }).number,
+    )
+
+    expect(numbers).toEqual([1, 2, 3])
+  })
+
+  it.each([[''], ['   '], [undefined], [null]])(
+    'names a sprint created with name %j "Sprint N"',
+    (name) => {
+      const project = freshProject()
+      demoStorage.createSprint(project.id, { name: 'Jira Inspiration' })
+
+      const sprint = demoStorage.createSprint(project.id, { name })
+
+      expect(sprint.name).toBe('Sprint 2')
+      expect(sprint.number).toBe(2)
+    },
+  )
+
+  it('reports the number the next sprint will get without reserving it', () => {
+    const project = freshProject()
+    demoStorage.createSprint(project.id, { name: 'a' })
+    const b = demoStorage.createSprint(project.id, { name: 'b' })
+    demoStorage.deleteSprint(project.id, b.id)
+
+    expect(demoStorage.getNextSprintNumber(project.id)).toBe(3)
+    expect(demoStorage.getNextSprintNumber(project.id)).toBe(3)
+    expect(demoStorage.createSprint(project.id, {}).number).toBe(3)
+  })
+
+  it('trims a custom name', () => {
+    const project = freshProject()
+
+    expect(demoStorage.createSprint(project.id, { name: '  Refinement ' }).name).toBe('Refinement')
+  })
+
+  it('never reuses the number of a deleted sprint', () => {
+    const project = freshProject()
+    demoStorage.createSprint(project.id, { name: 'a' })
+    const b = demoStorage.createSprint(project.id, { name: 'b' })
+    demoStorage.deleteSprint(project.id, b.id)
+
+    expect(demoStorage.createSprint(project.id, { name: 'c' }).number).toBe(3)
+  })
+
+  it('numbers the seeded demo sprints in order and continues after them', () => {
+    const seeded = demoStorage.getSprints(PROJECT_ID)
+
+    expect(seeded.length).toBeGreaterThan(0)
+    expect(seeded.map((s) => s.number)).toEqual(seeded.map((_, i) => i + 1))
+    expect(demoStorage.createSprint(PROJECT_ID, {}).number).toBe(seeded.length + 1)
+  })
+
+  it('numbers sprints stored before numbering existed, keeping their order', () => {
+    const project = freshProject()
+    localStorage.setItem(
+      `punt-demo-sprints-${project.id}`,
+      JSON.stringify([
+        { id: 'old-1', name: 'Old 1', status: 'completed', startDate: null, endDate: null },
+        { id: 'old-2', name: 'Old 2', status: 'planning', startDate: null, endDate: null },
+      ]),
+    )
+
+    expect(demoStorage.getSprints(project.id).map((s) => [s.id, s.number])).toEqual([
+      ['old-1', 1],
+      ['old-2', 2],
+    ])
+    expect(demoStorage.createSprint(project.id, {}).name).toBe('Sprint 3')
+  })
+
+  it('resets a cleared name to "Sprint N" on update and keeps the number', () => {
+    const project = freshProject()
+    const sprint = demoStorage.createSprint(project.id, { name: 'Jira Inspiration' })
+
+    const updated = demoStorage.updateSprint(project.id, sprint.id, { name: '  ' })
+
+    expect(updated?.name).toBe('Sprint 1')
+    expect(updated?.number).toBe(1)
+  })
+
+  it('does not let an update change the number', () => {
+    const project = freshProject()
+    const sprint = demoStorage.createSprint(project.id, { name: 'a' })
+
+    const updated = demoStorage.updateSprint(project.id, sprint.id, { name: 'b', number: 99 })
+
+    expect(updated?.number).toBe(1)
+  })
+})
+
 describe('members and roles', () => {
   it('getRoles computes member counts dynamically', () => {
     const roles = demoStorage.getRoles(PROJECT_ID)

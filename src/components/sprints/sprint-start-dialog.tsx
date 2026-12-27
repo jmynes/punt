@@ -23,12 +23,9 @@ import {
   useUpdateSprint,
 } from '@/hooks/queries/use-sprints'
 import { useCtrlSave } from '@/hooks/use-ctrl-save'
+import { defaultSprintName, getEditableSprintName, getSprintStartWindow } from '@/lib/sprint-utils'
 import { useUIStore } from '@/stores/ui-store'
-
-function parseTimeToHoursMinutes(time: string): { hours: number; minutes: number } {
-  const [h, m] = time.split(':').map(Number)
-  return { hours: h, minutes: m }
-}
+import { SprintName } from './sprint-name'
 
 interface SprintStartDialogProps {
   projectId: string
@@ -51,37 +48,24 @@ export function SprintStartDialog({ projectId }: SprintStartDialogProps) {
   // Initialize form fields when sprint loads or dialog opens
   useEffect(() => {
     if (sprint && sprintStartOpen) {
-      const defaultStartTime = settings?.defaultStartTime ?? '09:00'
-      const defaultEndTime = settings?.defaultEndTime ?? '17:00'
-
-      // Populate editable fields
-      setName(sprint.name)
+      // Populate editable fields. The name is empty when the sprint still has
+      // its default name, which then shows as the placeholder.
+      setName(getEditableSprintName(sprint))
       setGoal(sprint.goal || '')
       setBudget(sprint.budget?.toString() || '')
 
-      const start = sprint.startDate ? new Date(sprint.startDate) : new Date()
-      // If time is midnight and not intentional, apply default
-      if (start.getHours() === 0 && start.getMinutes() === 0) {
-        const { hours, minutes } = parseTimeToHoursMinutes(defaultStartTime)
-        start.setHours(hours, minutes, 0, 0)
-      }
+      // Planned dates, rolled forward to the interval containing today if the
+      // sprint is being started after they have already passed.
+      const { start, end } = getSprintStartWindow({
+        startDate: sprint.startDate,
+        endDate: sprint.endDate,
+        durationDays: settings?.defaultSprintDuration ?? 14,
+        defaultStartTime: settings?.defaultStartTime ?? '09:00',
+        defaultEndTime: settings?.defaultEndTime ?? '17:00',
+        now: new Date(),
+      })
       setStartDateTime(start)
-
-      if (sprint.endDate) {
-        const end = new Date(sprint.endDate)
-        if (end.getHours() === 0 && end.getMinutes() === 0) {
-          const { hours, minutes } = parseTimeToHoursMinutes(defaultEndTime)
-          end.setHours(hours, minutes, 0, 0)
-        }
-        setEndDateTime(end)
-      } else {
-        const duration = settings?.defaultSprintDuration ?? 14
-        const end = new Date(start)
-        end.setDate(end.getDate() + duration)
-        const { hours, minutes } = parseTimeToHoursMinutes(defaultEndTime)
-        end.setHours(hours, minutes, 0, 0)
-        setEndDateTime(end)
-      }
+      setEndDateTime(end)
     }
   }, [
     sprint,
@@ -90,6 +74,9 @@ export function SprintStartDialog({ projectId }: SprintStartDialogProps) {
     settings?.defaultStartTime,
     settings?.defaultEndTime,
   ])
+
+  // The name is optional: left blank, the sprint is named after its number
+  const defaultName = sprint?.number != null ? defaultSprintName(sprint.number) : null
 
   const handleClose = useCallback(() => {
     closeSprintStart()
@@ -105,12 +92,12 @@ export function SprintStartDialog({ projectId }: SprintStartDialogProps) {
   // Check if sprint details have changed
   const hasDetailChanges =
     sprint &&
-    (name !== sprint.name ||
+    (name.trim() !== getEditableSprintName(sprint) ||
       goal !== (sprint.goal || '') ||
       budget !== (sprint.budget?.toString() || ''))
 
   const handleSubmit = useCallback(async () => {
-    if (!sprintStartId || !name.trim()) return
+    if (!sprintStartId) return
 
     const budgetValue = budget.trim()
     const parsedBudget = budgetValue ? Number.parseInt(budgetValue, 10) : null
@@ -180,8 +167,7 @@ export function SprintStartDialog({ projectId }: SprintStartDialogProps) {
       !!sprintStartId &&
       !hasActiveSprint &&
       !startSprint.isPending &&
-      !updateSprint.isPending &&
-      !!name.trim(),
+      !updateSprint.isPending,
   })
 
   if (!sprintStartId) return null
@@ -191,7 +177,7 @@ export function SprintStartDialog({ projectId }: SprintStartDialogProps) {
       <DialogContent className="sm:max-w-md bg-zinc-950 border-zinc-800">
         <DialogHeader>
           <DialogTitle className="text-xl text-zinc-100">
-            Start Sprint: {sprint?.name ?? 'Sprint'}
+            Start Sprint: {sprint ? <SprintName sprint={sprint} /> : 'Sprint'}
           </DialogTitle>
           <DialogDescription className="text-zinc-500">
             Confirm the sprint dates and start the sprint.
@@ -201,12 +187,7 @@ export function SprintStartDialog({ projectId }: SprintStartDialogProps) {
         <form
           onSubmit={(e) => {
             e.preventDefault()
-            if (
-              !startSprint.isPending &&
-              !updateSprint.isPending &&
-              !hasActiveSprint &&
-              name.trim()
-            )
+            if (!startSprint.isPending && !updateSprint.isPending && !hasActiveSprint)
               handleSubmit()
           }}
         >
@@ -231,10 +212,14 @@ export function SprintStartDialog({ projectId }: SprintStartDialogProps) {
               <Input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Sprint name"
+                placeholder={defaultName ?? 'Sprint name'}
+                maxLength={100}
                 disabled={startSprint.isPending || updateSprint.isPending || hasActiveSprint}
-                className="bg-zinc-900 border-zinc-700 text-zinc-100"
+                className="bg-zinc-900 border-zinc-700 text-zinc-100 placeholder:text-zinc-600"
               />
+              <p className="text-xs text-zinc-500">
+                Optional. Leave blank to use {defaultName ?? 'the sprint number'}.
+              </p>
             </div>
 
             {/* Sprint Goal */}
@@ -313,9 +298,7 @@ export function SprintStartDialog({ projectId }: SprintStartDialogProps) {
             </Button>
             <Button
               type="submit"
-              disabled={
-                startSprint.isPending || updateSprint.isPending || hasActiveSprint || !name.trim()
-              }
+              disabled={startSprint.isPending || updateSprint.isPending || hasActiveSprint}
               className="bg-green-600 hover:bg-green-700 text-white"
             >
               {updateSprint.isPending ? (

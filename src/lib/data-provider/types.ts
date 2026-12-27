@@ -98,7 +98,8 @@ export interface UpdateLabelInput {
 }
 
 export interface CreateSprintInput {
-  name: string
+  /** Blank or omitted: the sprint is named "Sprint N" */
+  name?: string | null
   goal?: string
   startDate?: Date
   endDate?: Date
@@ -276,6 +277,8 @@ export interface DataProvider {
   // Sprints
   getSprints(projectId: string): Promise<SprintSummary[]>
   getActiveSprint(projectId: string): Promise<SprintSummary | null>
+  /** The number the next sprint created in the project will get (not reserved) */
+  getNextSprintNumber(projectId: string): Promise<number>
   createSprint(projectId: string, data: CreateSprintInput): Promise<SprintSummary>
   updateSprint(projectId: string, sprintId: string, data: UpdateSprintInput): Promise<SprintSummary>
   deleteSprint(projectId: string, sprintId: string): Promise<void>

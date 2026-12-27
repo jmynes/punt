@@ -151,6 +151,8 @@ export interface LabelSummary {
 export interface SprintSummary {
   id: string
   name: string
+  /** Permanent per-project sprint number; null/absent for sprints not yet numbered */
+  number?: number | null
   status: SprintStatus
   startDate: Date | null
   endDate: Date | null

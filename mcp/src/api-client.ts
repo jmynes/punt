@@ -349,6 +349,8 @@ export async function deleteColumn(
 export interface SprintData {
   id: string
   name: string
+  /** Permanent per-project sprint number */
+  number?: number | null
   status: string
   goal: string | null
   startDate: string | null
@@ -366,7 +368,8 @@ export async function getSprint(projectKey: string, sprintId: string) {
 }
 
 export interface CreateSprintInput {
-  name: string
+  /** Omit or leave blank to get the default name "Sprint N" */
+  name?: string | null
   goal?: string | null
   startDate?: string | null
   endDate?: string | null

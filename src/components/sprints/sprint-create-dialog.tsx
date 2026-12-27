@@ -15,8 +15,13 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { useCreateSprint, useSprintSettings } from '@/hooks/queries/use-sprints'
+import {
+  useCreateSprint,
+  useNextSprintNumber,
+  useSprintSettings,
+} from '@/hooks/queries/use-sprints'
 import { useCtrlSave } from '@/hooks/use-ctrl-save'
+import { defaultSprintName } from '@/lib/sprint-utils'
 import { useUIStore } from '@/stores/ui-store'
 
 interface FormData {
@@ -48,6 +53,9 @@ export function SprintCreateDialog({ projectId }: SprintCreateDialogProps) {
   const { sprintCreateOpen, setSprintCreateOpen } = useUIStore()
   const createSprint = useCreateSprint(projectId)
   const { data: settings } = useSprintSettings(projectId)
+  // The name is optional: left blank, the sprint is named after its number
+  const { data: nextSprintNumber } = useNextSprintNumber(projectId, sprintCreateOpen)
+  const defaultName = nextSprintNumber ? defaultSprintName(nextSprintNumber) : null
   const [formData, setFormData] = useState<FormData>(DEFAULT_FORM)
 
   // Apply settings-based defaults when dialog opens
@@ -93,8 +101,6 @@ export function SprintCreateDialog({ projectId }: SprintCreateDialogProps) {
   }, [setSprintCreateOpen])
 
   const handleSubmit = useCallback(async () => {
-    if (!formData.name.trim()) return
-
     const budgetValue = formData.budget.trim()
     const budget = budgetValue ? Number.parseInt(budgetValue, 10) : null
 
@@ -114,11 +120,9 @@ export function SprintCreateDialog({ projectId }: SprintCreateDialogProps) {
     )
   }, [formData, createSprint, handleClose])
 
-  const isValid = formData.name.trim().length > 0
-
   useCtrlSave({
     onSave: handleSubmit,
-    enabled: sprintCreateOpen && isValid && !createSprint.isPending,
+    enabled: sprintCreateOpen && !createSprint.isPending,
   })
 
   return (
@@ -127,7 +131,7 @@ export function SprintCreateDialog({ projectId }: SprintCreateDialogProps) {
         <form
           onSubmit={(e) => {
             e.preventDefault()
-            if (isValid && !createSprint.isPending) handleSubmit()
+            if (!createSprint.isPending) handleSubmit()
           }}
         >
           <DialogHeader>
@@ -141,17 +145,21 @@ export function SprintCreateDialog({ projectId }: SprintCreateDialogProps) {
             {/* Sprint Name */}
             <div className="space-y-2">
               <Label htmlFor="sprint-name" className="text-zinc-300">
-                Sprint Name <span className="text-red-500">*</span>
+                Sprint Name
               </Label>
               <Input
                 id="sprint-name"
                 value={formData.name}
                 onChange={(e) => setFormData((prev) => ({ ...prev, name: e.target.value }))}
-                placeholder="Sprint 1"
+                placeholder={defaultName ?? 'Sprint name'}
+                maxLength={100}
                 className="bg-zinc-900 border-zinc-700 text-zinc-100 placeholder:text-zinc-600"
                 disabled={createSprint.isPending}
                 autoFocus
               />
+              <p className="text-xs text-zinc-500">
+                Optional. Leave blank to use {defaultName ?? 'the sprint number'}.
+              </p>
             </div>
 
             {/* Sprint Goal */}
@@ -228,7 +236,7 @@ export function SprintCreateDialog({ projectId }: SprintCreateDialogProps) {
             >
               Cancel
             </Button>
-            <Button type="submit" variant="primary" disabled={!isValid || createSprint.isPending}>
+            <Button type="submit" variant="primary" disabled={createSprint.isPending}>
               {createSprint.isPending ? (
                 <>
                   <Loader2 className="h-4 w-4 mr-2 animate-spin" />
