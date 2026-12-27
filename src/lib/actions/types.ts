@@ -14,6 +14,8 @@ export interface CommentForRestore {
   authorId: string
   isSystemGenerated: boolean
   source: string | null
+  agentId?: string | null
+  agentName?: string | null
   createdAt: string // ISO date string
 }
 
@@ -37,6 +39,8 @@ export interface ActivityForRestore {
   newValue: string | null
   groupId: string | null
   userId: string | null
+  agentId?: string | null
+  agentName?: string | null
   createdAt: string // ISO date string
 }
 

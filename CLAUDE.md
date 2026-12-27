@@ -196,6 +196,7 @@ SessionProvider (NextAuth)
 - **File storage abstraction**: `FileStorage` interface (`src/lib/file-storage.ts`) with `FilesystemStorage` (production) and `InMemoryStorage` (testing). Storage instance managed via `src/lib/upload-storage.ts` with `getFileStorage()`/`setFileStorage()` for test injection.
 - **Upload security**: SVG files blocked (XSS risk via embedded scripts). Allowed types: JPEG, PNG, GIF, WebP, MP4, WebM, OGG, QuickTime, PDF, Word, Excel, TXT, CSV.
 - **Sprint numbers and names**: Every sprint gets a permanent per-project `number` from `Project.nextSprintNumber` (never reused). A blank name is stored as "Sprint N"; custom-named sprints show a muted "#N" via `SprintName`. Existing databases are numbered by `pnpm db:push` (runs `prisma/backfill-sprint-numbers.ts`).
+- **Agent attribution**: Writes made with an agent's MCP API key record the agent as well as the owning user. `TicketActivity` and `Comment` carry `agentId`/`agentName` snapshot columns (not a relation: Agent rows are deleted on key rotation). Pass the `requireAuth()` user as the `agent` argument to the `src/lib/audit.ts` helpers; never take the agent from a request body. API responses expose `agent: { id, name } | null`; the UI shows "via <agent>" (`AgentVia`).
 - **Sprint carryover**: Incomplete tickets can be moved to next sprint, backlog, or kept in completed sprint. Carryover tracking via isCarriedOver, carriedFromSprintId, carriedOverCount fields.
 
 ### PQL (Punt Query Language)
@@ -273,6 +274,7 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 | `src/lib/base-path.ts` | Subpath deployment support: `withBasePath()`, `apiFetch()`, `assetUrl()` |
 | `src/lib/prisma-selects.ts` | Shared select clauses, `transformTicket()` |
 | `src/lib/serve-upload.ts` | Request-time serving of `public/uploads` (used by `src/app/uploads/[...path]/route.ts`; `next start` only serves files present at startup) |
+| `src/lib/agent-attribution.ts` | `toAgentSummary()`, `withAgentSummary()`, `loadLiveAgentNames()` for activity/comment responses |
 | `src/lib/sprint-utils.ts` | `resolveSprintName()`, `getSprintNumberLabel()`, `alignSprintWindow()`, `isCompletedColumn()` |
 | `src/lib/sprint-number.ts` | Permanent per-project sprint numbers: `allocateSprintNumber()`, `backfillSprintNumbers()` |
 | `src/lib/system-settings.ts` | Upload config, branding settings |

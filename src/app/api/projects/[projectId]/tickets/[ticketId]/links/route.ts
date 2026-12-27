@@ -198,6 +198,7 @@ export async function POST(
 
     // On source ticket: "linked as <linkType> <targetKey>"
     logTicketActivity(ticketId, user.id, 'linked', {
+      agent: user,
       field: 'link',
       newValue: JSON.stringify({
         ticketKey: targetKey,
@@ -207,6 +208,7 @@ export async function POST(
     })
     // On target ticket: "linked as <inverseLinkType> <sourceKey>"
     logTicketActivity(targetTicketId, user.id, 'linked', {
+      agent: user,
       field: 'link',
       newValue: JSON.stringify({ ticketKey: sourceKey, ticketId, linkType: inverseLinkLabel }),
     })

@@ -30,6 +30,28 @@ export function escapeMarkdown(text: string): string {
 }
 
 /**
+ * Format who wrote a comment for display in a heading.
+ * A comment written through an agent's API key names the agent as well as the
+ * accountable user. System comments recorded before agent attribution existed
+ * fall back to their source tag (e.g. "mcp").
+ */
+export function formatCommentAuthor(comment: {
+  author: { name: string }
+  isSystemGenerated: boolean
+  source: string | null
+  agent?: { id: string | null; name: string } | null
+}): string {
+  const author = escapeMarkdown(comment.author.name)
+  if (comment.agent) {
+    return `${author} via agent ${escapeMarkdown(comment.agent.name)}`
+  }
+  if (comment.isSystemGenerated) {
+    return `${author} _(${comment.source || 'system'})_`
+  }
+  return author
+}
+
+/**
  * Escape text for use in markdown table cells.
  * Pipes must be escaped to not break table structure.
  * Newlines are replaced with spaces to keep content on one line.

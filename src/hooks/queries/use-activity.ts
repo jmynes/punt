@@ -6,6 +6,12 @@ import type { UserSummary } from '@/types'
 /** Activity value can be a string, user object (for assignee), or null */
 export type ActivityValue = string | UserSummary | null
 
+/** The agent that performed an entry, when it arrived through an agent's MCP API key. */
+export interface ActivityAgent {
+  id: string | null
+  name: string
+}
+
 /** A single field change within an activity or group. */
 export interface ActivityChange {
   action: string
@@ -19,6 +25,8 @@ export interface ActivityEntry {
   type: 'activity'
   id: string
   user: UserSummary | null
+  /** Set when the user's agent performed this, rather than the user by hand. */
+  agent?: ActivityAgent | null
   action: string
   field: string | null
   oldValue: ActivityValue
@@ -31,6 +39,8 @@ export interface ActivityGroupEntry {
   type: 'activity_group'
   id: string
   user: UserSummary | null
+  /** Set when the user's agent performed this, rather than the user by hand. */
+  agent?: ActivityAgent | null
   changes: ActivityChange[]
   createdAt: string
 }
@@ -40,6 +50,8 @@ export interface CommentEntry {
   type: 'comment'
   id: string
   user: UserSummary | null
+  /** Set when the user's agent performed this, rather than the user by hand. */
+  agent?: ActivityAgent | null
   content: string
   isSystemGenerated: boolean
   source: string | null

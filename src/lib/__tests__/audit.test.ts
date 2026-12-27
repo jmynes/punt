@@ -130,3 +130,84 @@ describe('logBatchChanges', () => {
     expect(result).toEqual({ activityIds: [], groupId: null })
   })
 })
+
+describe('agent attribution', () => {
+  const agent = { agentId: 'agent-1', agentName: 'Claude' }
+
+  it('records no agent when the action was not performed by an agent', async () => {
+    await logTicketActivity('t1', 'u1', 'updated', { field: 'title' })
+    expect(mockCreate.mock.calls[0]?.[0].data).toMatchObject({ agentId: null, agentName: null })
+  })
+
+  it('records the agent on a single activity', async () => {
+    await logTicketActivity('t1', 'u1', 'linked', { field: 'link', agent })
+    expect(mockCreate.mock.calls[0]?.[0].data).toMatchObject({
+      userId: 'u1',
+      agentId: 'agent-1',
+      agentName: 'Claude',
+    })
+  })
+
+  it('records the agent on ticket creation', async () => {
+    await logTicketCreated('t1', 'u1', agent)
+    expect(mockCreate.mock.calls[0]?.[0].data).toMatchObject({
+      action: 'created',
+      agentId: 'agent-1',
+      agentName: 'Claude',
+    })
+  })
+
+  it('records the agent on ticket deletion', async () => {
+    await logTicketDeleted('t1', 'u1', agent)
+    expect(mockCreate.mock.calls[0]?.[0].data).toMatchObject({
+      action: 'deleted',
+      agentId: 'agent-1',
+    })
+  })
+
+  it('records the agent on a single field change', async () => {
+    await logTicketFieldChange('t1', 'u1', 'title', 'A', 'B', agent)
+    expect(mockCreate.mock.calls[0]?.[0].data).toMatchObject({
+      field: 'title',
+      agentId: 'agent-1',
+      agentName: 'Claude',
+    })
+  })
+
+  it('records the agent on a batch that collapses to one change', async () => {
+    await logBatchChanges(
+      't1',
+      'u1',
+      [{ field: 'description', oldValue: 'a', newValue: 'b' }],
+      undefined,
+      agent,
+    )
+    expect(mockCreate.mock.calls[0]?.[0].data).toMatchObject({ agentId: 'agent-1' })
+  })
+
+  it('records the agent on every row of a grouped batch', async () => {
+    await logBatchChanges(
+      't1',
+      'u1',
+      [
+        { field: 'title', oldValue: 'a', newValue: 'b' },
+        { field: 'priority', oldValue: 'low', newValue: 'high' },
+      ],
+      undefined,
+      agent,
+    )
+    const rows = mockCreateMany.mock.calls[0]?.[0]?.data as Array<Record<string, unknown>>
+    expect(rows).toHaveLength(2)
+    for (const row of rows) {
+      expect(row).toMatchObject({ agentId: 'agent-1', agentName: 'Claude' })
+    }
+  })
+
+  it('accepts an authenticated user object and ignores its other fields', async () => {
+    const authenticatedUser = { id: 'u1', agentId: 'agent-1', agentName: 'Claude' }
+    await logTicketCreated('t1', 'u1', authenticatedUser)
+    const data = mockCreate.mock.calls[0]?.[0].data as Record<string, unknown>
+    expect(data.agentId).toBe('agent-1')
+    expect(data).not.toHaveProperty('id')
+  })
+})

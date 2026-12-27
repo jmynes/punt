@@ -548,6 +548,8 @@ export interface CommentData {
   updatedAt: string
   isSystemGenerated: boolean
   source: string | null
+  /** Set when the comment was written through an agent's API key. */
+  agent?: { id: string | null; name: string } | null
   author: {
     id: string
     name: string

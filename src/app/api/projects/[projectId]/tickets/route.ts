@@ -264,8 +264,7 @@ export async function POST(
     })
 
     // Log ticket creation in audit trail
-    // TODO: Pass agent context (user.agentId) to audit logging when the schema supports it
-    const activityId = await logTicketCreated(ticket.id, user.id)
+    const activityId = await logTicketCreated(ticket.id, user.id, user)
 
     // Emit real-time event for other clients
     // Include tabId from header so the originating tab can skip the event
@@ -446,6 +445,7 @@ export async function PATCH(
         user.id,
         [{ field: 'status', oldValue: oldColumnMeta, newValue: newColumnMeta }],
         ticketGroupId,
+        user,
       )
 
       activityGroups[ticket.id] = ticketGroupId

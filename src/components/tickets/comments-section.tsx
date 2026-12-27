@@ -3,6 +3,7 @@
 import { formatDistanceToNow } from 'date-fns'
 import { Bot, Check, Pencil, Trash2, X } from 'lucide-react'
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import { AgentVia } from '@/components/common/agent-via'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -210,13 +211,14 @@ export const CommentsSection = forwardRef<CommentsSectionRef, CommentsSectionPro
                 <div className="group relative flex-1 min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-medium text-zinc-200">{comment.author.name}</span>
+                    <AgentVia agent={comment.agent} className="text-xs" />
                     <span className="text-xs text-zinc-500">
                       {formatDistanceToNow(new Date(comment.createdAt), { addSuffix: true })}
                     </span>
                     {comment.updatedAt !== comment.createdAt && (
                       <span className="text-xs text-zinc-600">(edited)</span>
                     )}
-                    {comment.isSystemGenerated && (
+                    {comment.isSystemGenerated && !comment.agent && (
                       <span className="inline-flex items-center gap-1 text-xs text-amber-500/70">
                         <Bot className="h-3 w-3" />
                         {comment.source || 'system'}

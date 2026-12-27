@@ -412,6 +412,7 @@ export async function PATCH(
         user.id,
         resolvedChanges,
         activityGroupId ?? undefined,
+        user,
       )
       activityIds = result.activityIds
     }
@@ -451,6 +452,7 @@ export async function PATCH(
           // Blocker resolved
           for (const blockedId of blockedTicketIds) {
             logTicketActivity(blockedId, user.id, 'blocker_resolved', {
+              agent: user,
               field: 'blocker',
               newValue: JSON.stringify({
                 ticketKey,
@@ -488,6 +490,7 @@ export async function PATCH(
               })
               if (unresolvedBlockers === 0) {
                 logTicketActivity(blockedId, user.id, 'unblocked', {
+                  agent: user,
                   field: 'blocker',
                 })
               }
@@ -497,6 +500,7 @@ export async function PATCH(
           // Blocker reopened (resolution cleared)
           for (const blockedId of blockedTicketIds) {
             logTicketActivity(blockedId, user.id, 'blocker_reopened', {
+              agent: user,
               field: 'blocker',
               newValue: JSON.stringify({ ticketKey, ticketId }),
             })
@@ -588,6 +592,7 @@ export async function DELETE(
     // Log blocker_deleted on all previously blocked tickets (fire-and-forget)
     for (const blockedId of blockedTicketIds) {
       logTicketActivity(blockedId, user.id, 'blocker_deleted', {
+        agent: user,
         field: 'blocker',
         oldValue: JSON.stringify({ ticketKey, ticketId }),
       })
@@ -612,6 +617,7 @@ export async function DELETE(
       if (allRemainingBlockerIds.length === 0) {
         // No more blockers at all
         logTicketActivity(blockedId, user.id, 'unblocked', {
+          agent: user,
           field: 'blocker',
         })
       } else {
@@ -624,6 +630,7 @@ export async function DELETE(
         })
         if (unresolvedBlockers === 0) {
           logTicketActivity(blockedId, user.id, 'unblocked', {
+            agent: user,
             field: 'blocker',
           })
         }

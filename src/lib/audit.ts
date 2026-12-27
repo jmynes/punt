@@ -13,6 +13,25 @@ export interface FieldChange {
   newValue: unknown
 }
 
+/**
+ * The agent that performed an action, when the request was authenticated with an
+ * agent's MCP API key. Structurally compatible with `AuthenticatedUser`, so routes
+ * can pass the result of `requireAuth()` directly.
+ */
+export interface AgentContext {
+  agentId?: string | null
+  agentName?: string | null
+}
+
+/** Columns that record the acting agent (null for actions taken in the web UI). */
+export function agentColumns(agent?: AgentContext | null): {
+  agentId: string | null
+  agentName: string | null
+} {
+  const agentId = agent?.agentId ?? null
+  return { agentId, agentName: agentId ? (agent?.agentName ?? null) : null }
+}
+
 /** Result from logging activity entries. */
 export interface ActivityLogResult {
   activityIds: string[]
@@ -58,6 +77,7 @@ export async function logTicketActivity(
     oldValue?: unknown
     newValue?: unknown
     groupId?: string
+    agent?: AgentContext | null
   },
 ): Promise<string | null> {
   try {
@@ -70,6 +90,7 @@ export async function logTicketActivity(
         oldValue: stringifyValue(options?.oldValue),
         newValue: stringifyValue(options?.newValue),
         groupId: options?.groupId ?? null,
+        ...agentColumns(options?.agent),
       },
       select: { id: true },
     })
@@ -85,8 +106,12 @@ export async function logTicketActivity(
  * Log ticket creation.
  * @returns The created activity entry ID, or null if logging failed.
  */
-export async function logTicketCreated(ticketId: string, userId: string): Promise<string | null> {
-  return logTicketActivity(ticketId, userId, 'created')
+export async function logTicketCreated(
+  ticketId: string,
+  userId: string,
+  agent?: AgentContext | null,
+): Promise<string | null> {
+  return logTicketActivity(ticketId, userId, 'created', { agent })
 }
 
 /**
@@ -99,9 +124,10 @@ export async function logTicketFieldChange(
   field: string,
   oldValue: unknown,
   newValue: unknown,
+  agent?: AgentContext | null,
 ): Promise<string | null> {
   const action = getActionForField(field)
-  return logTicketActivity(ticketId, userId, action, { field, oldValue, newValue })
+  return logTicketActivity(ticketId, userId, action, { field, oldValue, newValue, agent })
 }
 
 /**
@@ -112,6 +138,7 @@ export async function logTicketFieldChange(
  * @param userId - The user making the change
  * @param changes - Array of field changes to log
  * @param preGeneratedGroupId - Optional pre-generated group ID (useful when you need the ID before logging completes)
+ * @param agent - The acting agent, when the request came through an agent's API key
  * @returns Activity log result with IDs for undo support
  */
 export async function logBatchChanges(
@@ -119,6 +146,7 @@ export async function logBatchChanges(
   userId: string,
   changes: FieldChange[],
   preGeneratedGroupId?: string,
+  agent?: AgentContext | null,
 ): Promise<ActivityLogResult> {
   // Filter out irrelevant changes (like order changes during moves)
   const significantChanges = changes.filter((c) => !isInternalField(c.field))
@@ -136,6 +164,7 @@ export async function logBatchChanges(
       change.field,
       change.oldValue,
       change.newValue,
+      agent,
     )
     return {
       activityIds: activityId ? [activityId] : [],
@@ -157,6 +186,7 @@ export async function logBatchChanges(
         oldValue: stringifyValue(change.oldValue),
         newValue: stringifyValue(change.newValue),
         groupId,
+        ...agentColumns(agent),
       })),
     })
     // Note: createMany doesn't return IDs, but we can delete by groupId
@@ -171,8 +201,12 @@ export async function logBatchChanges(
  * Log ticket deletion.
  * @returns The created activity entry ID, or null if logging failed.
  */
-export async function logTicketDeleted(ticketId: string, userId: string): Promise<string | null> {
-  return logTicketActivity(ticketId, userId, 'deleted')
+export async function logTicketDeleted(
+  ticketId: string,
+  userId: string,
+  agent?: AgentContext | null,
+): Promise<string | null> {
+  return logTicketActivity(ticketId, userId, 'deleted', { agent })
 }
 
 /**
