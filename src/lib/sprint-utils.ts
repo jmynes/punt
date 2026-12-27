@@ -38,24 +38,130 @@ export function getCompletedTickets(
 }
 
 /**
- * Generate the next sprint name by incrementing the number.
- * Examples:
- * - "Sprint 1" -> "Sprint 2"
- * - "Sprint 10" -> "Sprint 11"
- * - "January Sprint" -> "January Sprint 2"
+ * The name a sprint gets when none is given: "Sprint 12" for sprint number 12.
  */
-export function generateNextSprintName(currentName: string): string {
-  // Try to find a trailing number
-  const match = currentName.match(/^(.*?)(\d+)$/)
+export function defaultSprintName(number: number): string {
+  return `Sprint ${number}`
+}
 
-  if (match) {
-    const prefix = match[1]
-    const number = parseInt(match[2], 10)
-    return `${prefix}${number + 1}`
+/**
+ * Resolve the name to store for a sprint: the trimmed name if one was given,
+ * otherwise the default name for its number.
+ */
+export function resolveSprintName(name: string | null | undefined, number: number): string {
+  const trimmed = name?.trim()
+  return trimmed ? trimmed : defaultSprintName(number)
+}
+
+/**
+ * The "#12" label shown beside a sprint's name, or null when there is nothing
+ * to add: the sprint has no number yet, or its name already is "Sprint 12".
+ */
+export function getSprintNumberLabel(sprint: {
+  name: string
+  number?: number | null
+}): string | null {
+  if (sprint.number == null) return null
+  const normalizedName = sprint.name.trim().replace(/\s+/g, ' ').toLowerCase()
+  if (normalizedName === defaultSprintName(sprint.number).toLowerCase()) return null
+  return `#${sprint.number}`
+}
+
+/**
+ * The value to put in a sprint's name field. A sprint still using its default
+ * name gets an empty field, so the default shows as the placeholder and typing
+ * a name is optional.
+ */
+export function getEditableSprintName(sprint: { name: string; number?: number | null }): string {
+  if (sprint.number == null) return sprint.name
+  return getSprintNumberLabel(sprint) === null ? '' : sprint.name
+}
+
+/** Whole calendar days from `from` to `to`, in local time (DST-safe). */
+function calendarDaysBetween(from: Date, to: Date): number {
+  const fromDay = Date.UTC(from.getFullYear(), from.getMonth(), from.getDate())
+  const toDay = Date.UTC(to.getFullYear(), to.getMonth(), to.getDate())
+  return Math.round((toDay - fromDay) / 86_400_000)
+}
+
+/**
+ * Bring a planned sprint window up to date.
+ *
+ * A window that has already fully passed is rolled forward in whole
+ * `durationDays` intervals from its original start until it reaches the
+ * interval containing `now`, keeping the original start and end times of day.
+ * A window that still includes `now`, or lies in the future, is returned as is.
+ */
+export function alignSprintWindow(window: {
+  start: Date
+  end: Date
+  durationDays: number
+  now: Date
+}): { start: Date; end: Date } {
+  const { start, end, durationDays, now } = window
+  const unchanged = { start: new Date(start), end: new Date(end) }
+
+  if (!Number.isInteger(durationDays) || durationDays < 1) return unchanged
+  if (end.getTime() >= now.getTime()) return unchanged
+
+  const intervals = Math.floor(calendarDaysBetween(start, now) / durationDays)
+  if (intervals < 0) return unchanged
+
+  const alignedStart = new Date(start)
+  alignedStart.setDate(alignedStart.getDate() + intervals * durationDays)
+
+  const alignedEnd = new Date(alignedStart)
+  alignedEnd.setDate(alignedEnd.getDate() + durationDays)
+  alignedEnd.setHours(end.getHours(), end.getMinutes(), end.getSeconds(), end.getMilliseconds())
+
+  return { start: alignedStart, end: alignedEnd }
+}
+
+function withTimeOfDay(date: Date, time: string): Date {
+  const [hours, minutes] = time.split(':').map(Number)
+  const result = new Date(date)
+  result.setHours(hours || 0, minutes || 0, 0, 0)
+  return result
+}
+
+function isMidnight(date: Date): boolean {
+  return date.getHours() === 0 && date.getMinutes() === 0
+}
+
+/**
+ * The start and end to offer when starting a sprint.
+ *
+ * Uses the sprint's planned dates (filling in project defaults for anything
+ * missing), then brings them up to date with `alignSprintWindow` so a sprint
+ * started long after it was planned defaults to the interval containing today.
+ */
+export function getSprintStartWindow(options: {
+  startDate: Date | string | null | undefined
+  endDate: Date | string | null | undefined
+  durationDays: number
+  /** HH:mm */
+  defaultStartTime: string
+  /** HH:mm */
+  defaultEndTime: string
+  now: Date
+}): { start: Date; end: Date } {
+  const { startDate, endDate, durationDays, defaultStartTime, defaultEndTime, now } = options
+
+  let start = startDate ? new Date(startDate) : new Date(now)
+  // A date stored at midnight has no meaningful time: apply the default
+  if (startDate && isMidnight(start)) start = withTimeOfDay(start, defaultStartTime)
+
+  let end: Date
+  if (endDate) {
+    end = new Date(endDate)
+    if (isMidnight(end)) end = withTimeOfDay(end, defaultEndTime)
+  } else {
+    end = new Date(start)
+    end.setDate(end.getDate() + durationDays)
+    end = withTimeOfDay(end, defaultEndTime)
   }
 
-  // No trailing number, append " 2"
-  return `${currentName} 2`
+  return alignSprintWindow({ start, end, durationDays, now })
 }
 
 /**

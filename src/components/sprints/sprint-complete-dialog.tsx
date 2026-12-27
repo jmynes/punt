@@ -28,6 +28,7 @@ import { useBoardStore } from '@/stores/board-store'
 import { useSprintStore } from '@/stores/sprint-store'
 import { useUIStore } from '@/stores/ui-store'
 import type { SprintCompletionAction } from '@/types'
+import { SprintName } from './sprint-name'
 
 interface SprintCompleteDialogProps {
   projectId: string
@@ -192,7 +193,7 @@ export function SprintCompleteDialog({ projectId }: SprintCompleteDialogProps) {
       >
         <DialogHeader>
           <DialogTitle className="text-xl text-zinc-100">
-            Complete Sprint: {sprint?.name ?? 'Sprint'}
+            Complete Sprint: {sprint ? <SprintName sprint={sprint} /> : 'Sprint'}
           </DialogTitle>
           <DialogDescription className="text-zinc-500">
             {sprint?.goal && <span className="block mb-2 italic">&ldquo;{sprint.goal}&rdquo;</span>}

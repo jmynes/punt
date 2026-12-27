@@ -6,17 +6,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ColumnWithTickets, SprintSummary, TicketWithRelations } from '@/types'
 import {
+  alignSprintWindow,
   calculateSprintProgress,
+  defaultSprintName,
   formatDaysRemaining,
-  generateNextSprintName,
   getCompletedTickets,
   getDaysRemaining,
+  getEditableSprintName,
   getIncompleteTickets,
+  getSprintNumberLabel,
+  getSprintStartWindow,
   getSprintStatusColor,
   getSprintStatusLabel,
   isCompletedColumn,
   isSprintActive,
   isSprintExpired,
+  resolveSprintName,
 } from '../sprint-utils'
 
 // Mock ticket factory
@@ -237,37 +242,320 @@ describe('Sprint Utils', () => {
     })
   })
 
-  describe('generateNextSprintName', () => {
-    it('should increment trailing number', () => {
-      expect(generateNextSprintName('Sprint 1')).toBe('Sprint 2')
+  describe('defaultSprintName', () => {
+    it.each([
+      [1, 'Sprint 1'],
+      [12, 'Sprint 12'],
+      [100, 'Sprint 100'],
+    ])('names sprint number %i "%s"', (number, expected) => {
+      expect(defaultSprintName(number)).toBe(expected)
+    })
+  })
+
+  describe('resolveSprintName', () => {
+    it.each([
+      ['Jira Inspiration', 12, 'Jira Inspiration'],
+      ['  Jira Inspiration  ', 12, 'Jira Inspiration'],
+      ['', 12, 'Sprint 12'],
+      ['   ', 12, 'Sprint 12'],
+      [null, 7, 'Sprint 7'],
+      [undefined, 7, 'Sprint 7'],
+    ])('resolves %j for sprint number %i to "%s"', (name, number, expected) => {
+      expect(resolveSprintName(name, number)).toBe(expected)
+    })
+  })
+
+  describe('getSprintNumberLabel', () => {
+    it('labels a custom-named sprint with its number', () => {
+      expect(getSprintNumberLabel({ name: 'Jira Inspiration', number: 12 })).toBe('#12')
     })
 
-    it('should handle double digit numbers', () => {
-      expect(generateNextSprintName('Sprint 10')).toBe('Sprint 11')
+    it.each([['Sprint 12'], ['sprint 12'], ['  Sprint 12 '], ['SPRINT  12']])(
+      'gives no label when the name %j already states the number',
+      (name) => {
+        expect(getSprintNumberLabel({ name, number: 12 })).toBeNull()
+      },
+    )
+
+    it('labels a sprint whose name states a different number', () => {
+      // Renamed by hand, or numbered before permanent numbers existed
+      expect(getSprintNumberLabel({ name: 'Sprint 3', number: 12 })).toBe('#12')
     })
 
-    it('should handle triple digit numbers', () => {
-      expect(generateNextSprintName('Sprint 99')).toBe('Sprint 100')
+    it('labels a name that merely contains the default name', () => {
+      expect(getSprintNumberLabel({ name: 'Sprint 12 (hotfix)', number: 12 })).toBe('#12')
+      expect(getSprintNumberLabel({ name: 'Sprint 120', number: 12 })).toBe('#12')
     })
 
-    it('should handle no space before number', () => {
-      expect(generateNextSprintName('Sprint1')).toBe('Sprint2')
+    it.each([[null], [undefined]])('gives no label when the number is %j', (number) => {
+      expect(getSprintNumberLabel({ name: 'Jira Inspiration', number })).toBeNull()
+    })
+  })
+
+  describe('alignSprintWindow', () => {
+    // Local-time constructors: month is 0-based
+    const at = (y: number, m: number, d: number, h = 0, min = 0) => new Date(y, m - 1, d, h, min)
+
+    it('rolls a long-past window forward in whole intervals to the one containing today', () => {
+      // 14 intervals of 14 days after 13 Jun 2026 is exactly 26 Dec 2026
+      const result = alignSprintWindow({
+        start: at(2026, 6, 13, 9, 0),
+        end: at(2026, 6, 27, 17, 0),
+        durationDays: 14,
+        now: at(2026, 12, 26, 22, 0),
+      })
+
+      expect(result.start).toEqual(at(2026, 12, 26, 9, 0))
+      expect(result.end).toEqual(at(2027, 1, 9, 17, 0))
     })
 
-    it('should append 2 when no trailing number', () => {
-      expect(generateNextSprintName('January Sprint')).toBe('January Sprint 2')
+    it('picks the interval that started before today when today falls mid-interval', () => {
+      const result = alignSprintWindow({
+        start: at(2026, 6, 13, 9, 0),
+        end: at(2026, 6, 27, 17, 0),
+        durationDays: 14,
+        now: at(2026, 12, 30, 8, 0),
+      })
+
+      expect(result.start).toEqual(at(2026, 12, 26, 9, 0))
+      expect(result.end).toEqual(at(2027, 1, 9, 17, 0))
     })
 
-    it('should append 2 to single word without number', () => {
-      expect(generateNextSprintName('Iteration')).toBe('Iteration 2')
+    it('uses the last day of an interval as part of that interval', () => {
+      // 8 Jan 2027 is day 13 of the interval starting 26 Dec
+      const result = alignSprintWindow({
+        start: at(2026, 6, 13, 9, 0),
+        end: at(2026, 6, 27, 17, 0),
+        durationDays: 14,
+        now: at(2027, 1, 8, 23, 59),
+      })
+
+      expect(result.start).toEqual(at(2026, 12, 26, 9, 0))
     })
 
-    it('should handle empty string', () => {
-      expect(generateNextSprintName('')).toBe(' 2')
+    it('moves to the next interval on the day it starts, even before the start time', () => {
+      const result = alignSprintWindow({
+        start: at(2026, 6, 13, 9, 0),
+        end: at(2026, 6, 27, 17, 0),
+        durationDays: 14,
+        now: at(2027, 1, 9, 0, 5),
+      })
+
+      expect(result.start).toEqual(at(2027, 1, 9, 9, 0))
+      expect(result.end).toEqual(at(2027, 1, 23, 17, 0))
     })
 
-    it('should handle only a number', () => {
-      expect(generateNextSprintName('5')).toBe('6')
+    it('respects the configured interval length', () => {
+      const result = alignSprintWindow({
+        start: at(2026, 12, 1, 9, 0),
+        end: at(2026, 12, 8, 17, 0),
+        durationDays: 7,
+        now: at(2026, 12, 26, 12, 0),
+      })
+
+      expect(result.start).toEqual(at(2026, 12, 22, 9, 0))
+      expect(result.end).toEqual(at(2026, 12, 29, 17, 0))
+    })
+
+    it('leaves a window that still includes today untouched', () => {
+      const start = at(2026, 12, 20, 9, 0)
+      const end = at(2027, 1, 3, 17, 0)
+
+      const result = alignSprintWindow({
+        start,
+        end,
+        durationDays: 14,
+        now: at(2026, 12, 26, 12, 0),
+      })
+
+      expect(result.start).toEqual(start)
+      expect(result.end).toEqual(end)
+    })
+
+    it('leaves a window planned for the future untouched', () => {
+      const start = at(2027, 2, 1, 9, 0)
+      const end = at(2027, 2, 15, 17, 0)
+
+      const result = alignSprintWindow({
+        start,
+        end,
+        durationDays: 14,
+        now: at(2026, 12, 26, 12, 0),
+      })
+
+      expect(result.start).toEqual(start)
+      expect(result.end).toEqual(end)
+    })
+
+    it('leaves a window that ends later today untouched', () => {
+      const start = at(2026, 12, 12, 9, 0)
+      const end = at(2026, 12, 26, 17, 0)
+
+      const result = alignSprintWindow({
+        start,
+        end,
+        durationDays: 14,
+        now: at(2026, 12, 26, 12, 0),
+      })
+
+      expect(result.start).toEqual(start)
+      expect(result.end).toEqual(end)
+    })
+
+    it('rolls forward once the window ended earlier today', () => {
+      const result = alignSprintWindow({
+        start: at(2026, 12, 12, 9, 0),
+        end: at(2026, 12, 26, 17, 0),
+        durationDays: 14,
+        now: at(2026, 12, 26, 18, 0),
+      })
+
+      expect(result.start).toEqual(at(2026, 12, 26, 9, 0))
+      expect(result.end).toEqual(at(2027, 1, 9, 17, 0))
+    })
+
+    it('extends a short past window to a full interval when today is within one interval of its start', () => {
+      const result = alignSprintWindow({
+        start: at(2026, 12, 20, 9, 0),
+        end: at(2026, 12, 22, 17, 0),
+        durationDays: 14,
+        now: at(2026, 12, 26, 12, 0),
+      })
+
+      expect(result.start).toEqual(at(2026, 12, 20, 9, 0))
+      expect(result.end).toEqual(at(2027, 1, 3, 17, 0))
+    })
+
+    it('keeps wall-clock times across a daylight-saving change', () => {
+      // Steps from winter into summer time in zones that observe DST
+      const result = alignSprintWindow({
+        start: at(2026, 1, 5, 9, 0),
+        end: at(2026, 1, 19, 17, 0),
+        durationDays: 14,
+        now: at(2026, 7, 1, 12, 0),
+      })
+
+      expect(result.start.getHours()).toBe(9)
+      expect(result.end.getHours()).toBe(17)
+      expect(result.start).toEqual(at(2026, 6, 22, 9, 0))
+    })
+
+    it('does not mutate the dates it was given', () => {
+      const start = at(2026, 6, 13, 9, 0)
+      const end = at(2026, 6, 27, 17, 0)
+
+      alignSprintWindow({ start, end, durationDays: 14, now: at(2026, 12, 26, 22, 0) })
+
+      expect(start).toEqual(at(2026, 6, 13, 9, 0))
+      expect(end).toEqual(at(2026, 6, 27, 17, 0))
+    })
+
+    it('leaves the window untouched when the interval is not a positive number of days', () => {
+      const start = at(2026, 6, 13, 9, 0)
+      const end = at(2026, 6, 27, 17, 0)
+
+      const result = alignSprintWindow({
+        start,
+        end,
+        durationDays: 0,
+        now: at(2026, 12, 26, 22, 0),
+      })
+
+      expect(result.start).toEqual(start)
+      expect(result.end).toEqual(end)
+    })
+  })
+
+  describe('getEditableSprintName', () => {
+    it('is empty for a sprint still using its default name, so the field shows the placeholder', () => {
+      expect(getEditableSprintName({ name: 'Sprint 6', number: 6 })).toBe('')
+    })
+
+    it('is the name itself for a custom-named sprint', () => {
+      expect(getEditableSprintName({ name: 'Jira Inspiration 2', number: 5 })).toBe(
+        'Jira Inspiration 2',
+      )
+    })
+
+    it('is the name itself when it states a different number', () => {
+      expect(getEditableSprintName({ name: 'Sprint 3', number: 6 })).toBe('Sprint 3')
+    })
+
+    it('is the name itself for a sprint without a number', () => {
+      expect(getEditableSprintName({ name: 'Sprint 6', number: null })).toBe('Sprint 6')
+    })
+  })
+
+  describe('getSprintStartWindow', () => {
+    const at = (y: number, m: number, d: number, h = 0, min = 0) => new Date(y, m - 1, d, h, min)
+    const settings = { durationDays: 14, defaultStartTime: '09:00', defaultEndTime: '17:00' }
+
+    it('rolls stale planned dates forward to the interval containing today', () => {
+      const result = getSprintStartWindow({
+        startDate: at(2026, 6, 13, 9, 0),
+        endDate: at(2026, 6, 27, 17, 0),
+        ...settings,
+        now: at(2026, 12, 26, 22, 0),
+      })
+
+      expect(result.start).toEqual(at(2026, 12, 26, 9, 0))
+      expect(result.end).toEqual(at(2027, 1, 9, 17, 0))
+    })
+
+    it('keeps planned dates that still include today', () => {
+      const result = getSprintStartWindow({
+        startDate: at(2026, 12, 20, 10, 30),
+        endDate: at(2027, 1, 3, 16, 0),
+        ...settings,
+        now: at(2026, 12, 26, 12, 0),
+      })
+
+      expect(result.start).toEqual(at(2026, 12, 20, 10, 30))
+      expect(result.end).toEqual(at(2027, 1, 3, 16, 0))
+    })
+
+    it('keeps dates planned for the future', () => {
+      const result = getSprintStartWindow({
+        startDate: at(2027, 2, 1, 9, 0),
+        endDate: at(2027, 2, 15, 17, 0),
+        ...settings,
+        now: at(2026, 12, 26, 12, 0),
+      })
+
+      expect(result.start).toEqual(at(2027, 2, 1, 9, 0))
+      expect(result.end).toEqual(at(2027, 2, 15, 17, 0))
+    })
+
+    it('starts now and runs one interval when the sprint has no dates', () => {
+      const now = at(2026, 12, 26, 14, 20)
+
+      const result = getSprintStartWindow({ startDate: null, endDate: null, ...settings, now })
+
+      expect(result.start).toEqual(now)
+      expect(result.end).toEqual(at(2027, 1, 9, 17, 0))
+    })
+
+    it('applies the default times to dates stored at midnight', () => {
+      const result = getSprintStartWindow({
+        startDate: at(2026, 12, 20),
+        endDate: at(2027, 1, 3),
+        ...settings,
+        now: at(2026, 12, 26, 12, 0),
+      })
+
+      expect(result.start).toEqual(at(2026, 12, 20, 9, 0))
+      expect(result.end).toEqual(at(2027, 1, 3, 17, 0))
+    })
+
+    it('derives the end from the start when only a start date is stored', () => {
+      const result = getSprintStartWindow({
+        startDate: at(2026, 12, 20, 9, 0),
+        endDate: null,
+        ...settings,
+        now: at(2026, 12, 26, 12, 0),
+      })
+
+      expect(result.end).toEqual(at(2027, 1, 3, 17, 0))
     })
   })
 

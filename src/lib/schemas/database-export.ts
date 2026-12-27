@@ -114,6 +114,8 @@ export const ProjectSchema = z.object({
   updatedAt: z.string().datetime(),
   // Board settings (optional for backward compatibility)
   showAddColumnButton: z.boolean().nullable().optional(),
+  // Sprint number counter (optional for backward compatibility)
+  nextSprintNumber: z.number().int().optional(),
   // Repository integration (optional for backward compatibility)
   repositoryUrl: z.string().nullable().optional(),
   repositoryProvider: z.string().nullable().optional(),
@@ -159,6 +161,8 @@ export const LabelSchema = z.object({
 export const SprintSchema = z.object({
   id: z.string(),
   name: z.string(),
+  // Permanent sprint number (optional for backward compatibility)
+  number: z.number().int().nullable().optional(),
   goal: z.string().nullable(),
   startDate: nullableDate,
   endDate: nullableDate,

@@ -552,6 +552,45 @@ describe('Database Backup Comprehensiveness', () => {
       expect(importedTicket?.sprint?.name).toBe(sprint.name)
     })
 
+    it('should preserve sprint numbers and the next sprint number across export and import', async () => {
+      const project = await db.project.create({
+        data: { ...createTestProject(), nextSprintNumber: 8 },
+      })
+      const sprint = await db.sprint.create({
+        data: { ...createTestSprint(project.id), number: 5 },
+      })
+
+      const data = await exportDatabase()
+      await cleanupTestData()
+      await importDatabase(data)
+
+      const importedSprint = await db.sprint.findUnique({ where: { id: sprint.id } })
+      const importedProject = await db.project.findUnique({ where: { id: project.id } })
+      expect(importedSprint?.number).toBe(5)
+      expect(importedProject?.nextSprintNumber).toBe(8)
+    })
+
+    it('should number sprints when importing a backup made before sprint numbers existed', async () => {
+      const project = await db.project.create({ data: createTestProject() })
+      const older = await db.sprint.create({
+        data: { ...createTestSprint(project.id), createdAt: new Date('2026-01-01') },
+      })
+      const newer = await db.sprint.create({
+        data: { ...createTestSprint(project.id), createdAt: new Date('2026-02-01') },
+      })
+
+      const data = await exportDatabase()
+      // An older backup has neither field
+      for (const s of data.sprints) delete (s as { number?: unknown }).number
+      for (const p of data.projects) delete (p as { nextSprintNumber?: unknown }).nextSprintNumber
+      await cleanupTestData()
+      await importDatabase(data)
+
+      expect((await db.sprint.findUnique({ where: { id: older.id } }))?.number).toBe(1)
+      expect((await db.sprint.findUnique({ where: { id: newer.id } }))?.number).toBe(2)
+      expect((await db.project.findUnique({ where: { id: project.id } }))?.nextSprintNumber).toBe(3)
+    })
+
     it('should preserve parent-child ticket relationships (subtasks)', async () => {
       const project = await db.project.create({ data: createTestProject() })
       const column = await db.column.create({ data: createTestColumn(project.id) })

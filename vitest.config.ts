@@ -23,7 +23,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'db',
-          include: ['src/lib/__tests__/database-backup*.test.ts'],
+          include: ['src/lib/__tests__/database-backup*.test.ts', 'src/**/*.db.test.ts'],
           fileParallelism: false,
         },
       },
@@ -41,6 +41,7 @@ export default defineConfig({
             '**/*.d.ts',
             'src/components/tickets/__tests__/ticket-form.test.tsx',
             'src/lib/__tests__/database-backup*.test.ts',
+            'src/**/*.db.test.ts',
           ],
         },
       },

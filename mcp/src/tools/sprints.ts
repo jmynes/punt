@@ -31,6 +31,7 @@ function formatSprintDetail(sprint: SprintData, projectKey?: string): string {
   lines.push(`## ${escapeMarkdown(sprint.name)}`)
   lines.push('')
 
+  if (sprint.number != null) lines.push(`**Number:** #${sprint.number}  `)
   lines.push(`**Status:** ${sprint.status}  `)
   // Escape user-controlled goal
   if (sprint.goal) lines.push(`**Goal:** ${escapeMarkdown(sprint.goal)}  `)
@@ -58,6 +59,7 @@ function formatSprintCreated(sprint: SprintData): string {
   lines.push(`Created sprint **"${escapeMarkdown(sprint.name)}"**`)
   lines.push('')
 
+  if (sprint.number != null) lines.push(`**Number:** #${sprint.number}  `)
   lines.push(`**Status:** ${sprint.status}  `)
   // Escape user-controlled goal
   if (sprint.goal) lines.push(`**Goal:** ${escapeMarkdown(sprint.goal)}  `)
@@ -132,8 +134,8 @@ function formatSprintList(sprints: SprintData[]): string {
   }
 
   const lines: string[] = []
-  lines.push('| Name | Status | Goal | Start | End |')
-  lines.push('|------|--------|------|-------|-----|')
+  lines.push('| # | Name | Status | Goal | Start | End |')
+  lines.push('|---|------|--------|------|-------|-----|')
 
   for (const s of sprints) {
     // Escape user-controlled fields for safe table rendering
@@ -141,7 +143,8 @@ function formatSprintList(sprints: SprintData[]): string {
     const goal = s.goal ? safeTableCell(s.goal, 30) : '-'
     const start = s.startDate ? formatDate(s.startDate) : '-'
     const end = s.endDate ? formatDate(s.endDate) : '-'
-    lines.push(`| ${name} | ${s.status} | ${goal} | ${start} | ${end} |`)
+    const number = s.number != null ? String(s.number) : '-'
+    lines.push(`| ${number} | ${name} | ${s.status} | ${goal} | ${start} | ${end} |`)
   }
 
   lines.push('')
@@ -212,7 +215,10 @@ export function registerSprintTools(server: McpServer) {
     'Create a new sprint in a project',
     {
       projectKey: z.string().describe('Project key (e.g., PUNT)'),
-      name: z.string().min(1).describe('Sprint name'),
+      name: z
+        .string()
+        .optional()
+        .describe('Sprint name. Omit to use the default name "Sprint N" (N = sprint number)'),
       goal: z.string().optional().describe('Sprint goal'),
       startDate: z.string().optional().describe('Start date (ISO: YYYY-MM-DD)'),
       endDate: z.string().optional().describe('End date (ISO: YYYY-MM-DD)'),
@@ -242,7 +248,10 @@ export function registerSprintTools(server: McpServer) {
     {
       projectKey: z.string().describe('Project key'),
       sprintName: z.string().describe('Sprint name to update'),
-      name: z.string().optional().describe('New sprint name'),
+      name: z
+        .string()
+        .optional()
+        .describe('New sprint name. Empty string resets it to the default "Sprint N"'),
       goal: z.string().nullable().optional().describe('New goal (null to clear)'),
       startDate: z.string().nullable().optional().describe('New start date'),
       endDate: z.string().nullable().optional().describe('New end date'),

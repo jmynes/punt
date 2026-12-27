@@ -6,6 +6,7 @@ import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
 import { SPRINT_SELECT_FULL } from '@/lib/prisma-selects'
+import { alignSprintWindow } from '@/lib/sprint-utils'
 
 const startSprintSchema = z.object({
   startDate: z.coerce.date().optional(),
@@ -70,8 +71,25 @@ export async function POST(request: Request, { params }: RouteParams) {
     }
 
     // Use provided dates or existing dates, default to now for startDate
-    const finalStartDate = startDate ?? sprint.startDate ?? new Date()
-    const finalEndDate = endDate ?? sprint.endDate
+    let finalStartDate = startDate ?? sprint.startDate ?? new Date()
+    let finalEndDate = endDate ?? sprint.endDate
+
+    // Started without explicit dates after the planned ones have fully passed:
+    // roll them forward to the interval containing today.
+    if (!startDate && !endDate && sprint.startDate && sprint.endDate) {
+      const settings = await db.projectSprintSettings.findUnique({
+        where: { projectId },
+        select: { defaultSprintDuration: true },
+      })
+      const aligned = alignSprintWindow({
+        start: sprint.startDate,
+        end: sprint.endDate,
+        durationDays: settings?.defaultSprintDuration ?? 14,
+        now: new Date(),
+      })
+      finalStartDate = aligned.start
+      finalEndDate = aligned.end
+    }
 
     // Start the sprint in a transaction
     const updatedSprint = await db.$transaction(async (tx) => {

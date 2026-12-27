@@ -19,6 +19,7 @@ export const sprintKeys = {
   detail: (projectId: string, sprintId: string) => ['sprints', projectId, sprintId] as const,
   active: (projectId: string) => ['sprints', 'active', projectId] as const,
   settings: (projectId: string) => ['sprints', 'settings', projectId] as const,
+  nextNumber: (projectId: string) => ['sprints', 'next-number', projectId] as const,
 }
 
 /**
@@ -87,6 +88,23 @@ export function useSprintSettings(projectId: string) {
 }
 
 /**
+ * Fetch the number the next sprint created in the project will get, for
+ * showing its default name ("Sprint N") before it exists.
+ */
+export function useNextSprintNumber(projectId: string, enabled = true) {
+  return useQuery<number>({
+    queryKey: sprintKeys.nextNumber(projectId),
+    queryFn: async () => {
+      const provider = getDataProvider(getTabId())
+      return provider.getNextSprintNumber(projectId)
+    },
+    enabled: !!projectId && enabled,
+    // Other tabs and users can create sprints; always ask when a dialog opens
+    staleTime: 0,
+  })
+}
+
+/**
  * Create a new sprint
  */
 export function useCreateSprint(projectId: string) {
@@ -94,7 +112,8 @@ export function useCreateSprint(projectId: string) {
 
   return useMutation({
     mutationFn: async (data: {
-      name: string
+      /** Blank or omitted: the sprint is named "Sprint N" */
+      name?: string | null
       goal?: string | null
       startDate?: Date | null
       endDate?: Date | null

@@ -20,6 +20,15 @@ async function main() {
     `CREATE UNIQUE INDEX IF NOT EXISTS "User_username_lower_idx" ON "User" (lower(username))`,
   )
   console.log('Created index: User_username_lower_idx')
+
+  // Sprint numbers are unique per project. Declared here as a partial index
+  // (numbered sprints only) rather than @@unique in the schema: Prisma treats
+  // adding a unique constraint to an existing table as potential data loss and
+  // would require --accept-data-loss on every upgrade.
+  await prisma.$executeRawUnsafe(
+    `CREATE UNIQUE INDEX IF NOT EXISTS "Sprint_projectId_number_key" ON "Sprint" ("projectId", "number") WHERE "number" IS NOT NULL`,
+  )
+  console.log('Created index: Sprint_projectId_number_key')
 }
 
 main()

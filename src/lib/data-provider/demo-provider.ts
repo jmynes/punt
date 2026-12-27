@@ -302,6 +302,10 @@ export class DemoDataProvider implements DataProvider {
     return demoStorage.getActiveSprint(projectId)
   }
 
+  async getNextSprintNumber(projectId: string): Promise<number> {
+    return demoStorage.getNextSprintNumber(projectId)
+  }
+
   async createSprint(projectId: string, data: CreateSprintInput): Promise<SprintSummary> {
     return demoStorage.createSprint(projectId, data)
   }

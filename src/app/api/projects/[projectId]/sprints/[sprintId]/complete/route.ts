@@ -6,7 +6,8 @@ import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
 import { SPRINT_SELECT_FULL, SPRINT_SELECT_SUMMARY } from '@/lib/prisma-selects'
-import { generateNextSprintName, isCompletedColumn } from '@/lib/sprint-utils'
+import { allocateSprintNumber } from '@/lib/sprint-number'
+import { alignSprintWindow, defaultSprintName, isCompletedColumn } from '@/lib/sprint-utils'
 
 const completeSprintSchema = z.object({
   action: z.enum(['close_to_next', 'close_to_backlog', 'close_keep']),
@@ -124,20 +125,30 @@ export async function POST(request: Request, { params }: RouteParams) {
         const [startH, startM] = startTime.split(':').map(Number)
         const [endH, endM] = endTime.split(':').map(Number)
 
-        const newStartDate = sprint.endDate ? new Date(sprint.endDate) : new Date()
-        newStartDate.setHours(startH, startM, 0, 0)
+        const followOnStart = sprint.endDate ? new Date(sprint.endDate) : new Date()
+        followOnStart.setHours(startH, startM, 0, 0)
 
-        const newEndDate = new Date(newStartDate)
-        newEndDate.setDate(newEndDate.getDate() + duration)
-        newEndDate.setHours(endH, endM, 0, 0)
+        const followOnEnd = new Date(followOnStart)
+        followOnEnd.setDate(followOnEnd.getDate() + duration)
+        followOnEnd.setHours(endH, endM, 0, 0)
+
+        // If the sprint is being completed long after it ended, the interval
+        // right after it is already over: roll forward to the one containing today.
+        const { start: newStartDate, end: newEndDate } = alignSprintWindow({
+          start: followOnStart,
+          end: followOnEnd,
+          durationDays: duration,
+          now: new Date(),
+        })
 
         // Create next sprint if requested
         if (createNextSprint || !targetId) {
-          const nextSprintName = generateNextSprintName(sprint.name)
+          const number = await allocateSprintNumber(tx, projectId)
 
           const created = await tx.sprint.create({
             data: {
-              name: nextSprintName,
+              name: defaultSprintName(number),
+              number,
               status: 'planning',
               projectId,
               startDate: newStartDate,

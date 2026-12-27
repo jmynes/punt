@@ -38,6 +38,7 @@ import {
 import { cn } from '@/lib/utils'
 import { useUIStore } from '@/stores/ui-store'
 import type { ColumnWithTickets, TicketWithRelations } from '@/types'
+import { SprintName } from './sprint-name'
 
 /**
  * Get budget status info for visual styling
@@ -261,12 +262,12 @@ export function SprintHeader({
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    className="flex items-center gap-2 hover:bg-white/5 px-2 py-1 rounded-lg transition-colors shrink-0"
+                    className="flex items-center gap-2 hover:bg-white/5 px-2 py-1 rounded-lg transition-colors min-w-0 lg:shrink-0"
                   >
                     <div className="text-left min-w-0">
-                      <div className="flex items-center gap-2">
-                        <h3 className="font-semibold text-zinc-100 whitespace-nowrap">
-                          {activeSprint.name}
+                      <div className="flex items-center gap-2 min-w-0">
+                        <h3 className="min-w-0 font-semibold text-zinc-100 whitespace-nowrap">
+                          <SprintName sprint={activeSprint} />
                         </h3>
                         <span
                           className={cn(

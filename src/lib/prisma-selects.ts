@@ -21,6 +21,7 @@ export const USER_SELECT_SUMMARY = {
 export const SPRINT_SELECT_SUMMARY = {
   id: true,
   name: true,
+  number: true,
   status: true,
   startDate: true,
   endDate: true,
@@ -34,6 +35,7 @@ export const SPRINT_SELECT_SUMMARY = {
 export const SPRINT_SELECT_FULL = {
   id: true,
   name: true,
+  number: true,
   goal: true,
   startDate: true,
   endDate: true,

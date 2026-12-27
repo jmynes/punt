@@ -225,6 +225,10 @@ model Project {
 
   showAddColumnButton Boolean? // null = inherit from global SystemSettings
 
+  // Number the next sprint created in this project will get. Only ever increases,
+  // so a deleted sprint's number is never handed out again.
+  nextSprintNumber Int @default(1)
+
   // Repository integration configuration
   repositoryUrl       String? // Repository URL (e.g., https://github.com/owner/repo)
   repositoryProvider  String? // github, gitlab, bitbucket, gitea, codeberg, other
@@ -302,6 +306,10 @@ model Role {
 model Sprint {
   id        String       @id @default(cuid())
   name      String
+  // Permanent per-project sequence number (#1, #2, ...). Assigned at creation
+  // from Project.nextSprintNumber and never reused. Null only for rows created
+  // before numbering existed, until backfilled (see src/lib/sprint-number.ts).
+  number    Int?
   goal      String?
   startDate DateTime?
   endDate   DateTime?
@@ -334,6 +342,9 @@ model Sprint {
   ticketHistory    TicketSprintHistory[]
   carriedToTickets Ticket[] @relation("CarriedFrom")
 
+  // (projectId, number) is unique among numbered sprints. That is enforced by a
+  // partial unique index created in prisma/create-indexes.ts, because adding a
+  // @@unique here would make `prisma db push` demand --accept-data-loss on upgrade.
   @@index([projectId])
   @@index([projectId, status])
 }

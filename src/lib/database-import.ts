@@ -32,6 +32,7 @@ import {
   ExportDataSchema,
   type ExportOptionsType,
 } from '@/lib/schemas/database-export'
+import { backfillSprintNumbers } from '@/lib/sprint-number'
 import { decryptTotpSecret, reencryptTotpSecret } from '@/lib/totp'
 
 export interface ImportResult {
@@ -719,6 +720,12 @@ export async function importDatabase(
           })
         }
         counts.sprints = dataToImport.sprints.length
+
+        // Backups from before sprint numbering carry no numbers or counter:
+        // number those sprints and bring each project's counter up to date.
+        for (const project of dataToImport.projects) {
+          await backfillSprintNumbers(tx, project.id)
+        }
       }
 
       // Step 9: Import ProjectMembers

@@ -5,6 +5,7 @@
  * allowing the app to run entirely client-side in demo mode.
  */
 
+import { resolveSprintName } from '@/lib/sprint-utils'
 import type {
   ColumnWithTickets,
   IssueType,
@@ -36,6 +37,7 @@ const KEYS = {
   tickets: (projectId: string) => `${DEMO_STORAGE_PREFIX}tickets-${projectId}`,
   labels: (projectId: string) => `${DEMO_STORAGE_PREFIX}labels-${projectId}`,
   sprints: (projectId: string) => `${DEMO_STORAGE_PREFIX}sprints-${projectId}`,
+  sprintCounter: (projectId: string) => `${DEMO_STORAGE_PREFIX}sprint-counter-${projectId}`,
   comments: (projectId: string, ticketId: string) =>
     `${DEMO_STORAGE_PREFIX}comments-${projectId}-${ticketId}`,
   ticketLinks: (projectId: string) => `${DEMO_STORAGE_PREFIX}ticket-links-${projectId}`,
@@ -215,6 +217,7 @@ class DemoStorage {
     localStorage.removeItem(KEYS.tickets(id))
     localStorage.removeItem(KEYS.labels(id))
     localStorage.removeItem(KEYS.sprints(id))
+    localStorage.removeItem(KEYS.sprintCounter(id))
     localStorage.removeItem(KEYS.members(id))
     localStorage.removeItem(KEYS.roles(id))
     localStorage.removeItem(KEYS.ticketCounter(id))
@@ -618,11 +621,41 @@ class DemoStorage {
     if (!data) return []
 
     const sprints: SprintSummary[] = JSON.parse(data)
+
+    // Seeded sprints, and sprints saved before numbering existed, have no
+    // number yet: number them in stored order and persist the result.
+    if (sprints.some((s) => s.number == null)) {
+      let next = this.peekNextSprintNumber(projectId, sprints)
+      for (const sprint of sprints) {
+        if (sprint.number == null) {
+          sprint.number = next
+          next += 1
+        }
+      }
+      localStorage.setItem(KEYS.sprints(projectId), JSON.stringify(sprints))
+      localStorage.setItem(KEYS.sprintCounter(projectId), String(next))
+    }
+
     return sprints.map((s) => ({
       ...s,
       startDate: s.startDate ? new Date(s.startDate) : null,
       endDate: s.endDate ? new Date(s.endDate) : null,
     }))
+  }
+
+  /** The number the next sprint created in this project will get (not reserved). */
+  getNextSprintNumber(projectId: string): number {
+    return this.peekNextSprintNumber(projectId, this.getSprints(projectId))
+  }
+
+  /**
+   * The number the next sprint in this project will get. The stored counter
+   * only ever increases, so a deleted sprint's number is never reused.
+   */
+  private peekNextSprintNumber(projectId: string, sprints: SprintSummary[]): number {
+    const stored = Number.parseInt(localStorage.getItem(KEYS.sprintCounter(projectId)) ?? '', 10)
+    const highest = sprints.reduce((max, s) => Math.max(max, s.number ?? 0), 0)
+    return Math.max(Number.isNaN(stored) ? 1 : stored, highest + 1)
   }
 
   getActiveSprint(projectId: string): SprintSummary | null {
@@ -632,13 +665,22 @@ class DemoStorage {
 
   createSprint(
     projectId: string,
-    data: { name: string; goal?: string; startDate?: Date; endDate?: Date; budget?: number | null },
+    data: {
+      name?: string | null
+      goal?: string
+      startDate?: Date
+      endDate?: Date
+      budget?: number | null
+    },
   ): SprintSummary {
     const sprints = this.getSprints(projectId)
+    const number = this.peekNextSprintNumber(projectId, sprints)
+    localStorage.setItem(KEYS.sprintCounter(projectId), String(number + 1))
 
     const newSprint: SprintSummary = {
       id: `demo-sprint-${Date.now()}`,
-      name: data.name,
+      name: resolveSprintName(data.name, number),
+      number,
       status: 'planning',
       startDate: data.startDate ?? null,
       endDate: data.endDate ?? null,
@@ -660,7 +702,13 @@ class DemoStorage {
     const index = sprints.findIndex((s) => s.id === sprintId)
     if (index === -1) return null
 
-    sprints[index] = { ...sprints[index], ...updates }
+    const current = sprints[index]
+    const next = { ...current, ...updates, number: current.number }
+    // A cleared name falls back to the default for this sprint's number
+    if (updates.name !== undefined && current.number != null) {
+      next.name = resolveSprintName(updates.name, current.number)
+    }
+    sprints[index] = next
     localStorage.setItem(KEYS.sprints(projectId), JSON.stringify(sprints))
 
     return sprints[index]

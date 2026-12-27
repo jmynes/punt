@@ -17,6 +17,7 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { useProjectSprints, useSprintSettings, useUpdateSprint } from '@/hooks/queries/use-sprints'
 import { useCtrlSave } from '@/hooks/use-ctrl-save'
+import { defaultSprintName, getEditableSprintName } from '@/lib/sprint-utils'
 import { useUIStore } from '@/stores/ui-store'
 
 interface FormData {
@@ -80,7 +81,8 @@ export function SprintEditDialog({ projectId }: SprintEditDialogProps) {
       }
 
       setFormData({
-        name: sprint.name,
+        // Empty when the sprint still has its default name (shown as placeholder)
+        name: getEditableSprintName(sprint),
         goal: sprint.goal || '',
         startDateTime,
         endDateTime,
@@ -105,8 +107,11 @@ export function SprintEditDialog({ projectId }: SprintEditDialogProps) {
     [handleClose],
   )
 
+  // The name is optional: left blank, the sprint is named after its number
+  const defaultName = sprint?.number != null ? defaultSprintName(sprint.number) : null
+
   const handleSubmit = useCallback(async () => {
-    if (!formData.name.trim() || !sprintEditId) return
+    if (!sprintEditId) return
 
     const budgetValue = formData.budget.trim()
     const budget = budgetValue ? Number.parseInt(budgetValue, 10) : null
@@ -128,8 +133,6 @@ export function SprintEditDialog({ projectId }: SprintEditDialogProps) {
     )
   }, [formData, sprintEditId, updateSprint, handleClose])
 
-  const isValid = formData.name.trim().length > 0
-
   // Build comparison values
   const currentStartDateTime = formData.startDateTime?.getTime()
   const currentEndDateTime = formData.endDateTime?.getTime()
@@ -138,7 +141,7 @@ export function SprintEditDialog({ projectId }: SprintEditDialogProps) {
 
   const hasChanges =
     sprint &&
-    (formData.name !== sprint.name ||
+    (formData.name.trim() !== getEditableSprintName(sprint) ||
       formData.goal !== (sprint.goal || '') ||
       currentStartDateTime !== sprintStartDateTime ||
       currentEndDateTime !== sprintEndDateTime ||
@@ -146,7 +149,7 @@ export function SprintEditDialog({ projectId }: SprintEditDialogProps) {
 
   useCtrlSave({
     onSave: handleSubmit,
-    enabled: sprintEditOpen && isValid && !!hasChanges && !updateSprint.isPending,
+    enabled: sprintEditOpen && !!hasChanges && !updateSprint.isPending,
   })
 
   return (
@@ -162,20 +165,21 @@ export function SprintEditDialog({ projectId }: SprintEditDialogProps) {
         <form
           onSubmit={(e) => {
             e.preventDefault()
-            if (isValid && hasChanges && !updateSprint.isPending) handleSubmit()
+            if (hasChanges && !updateSprint.isPending) handleSubmit()
           }}
         >
           <div className="space-y-4 py-4">
             {/* Sprint Name */}
             <div className="space-y-2">
               <Label htmlFor="sprint-name" className="text-zinc-300">
-                Sprint Name <span className="text-red-500">*</span>
+                Sprint Name
               </Label>
               <Input
                 id="sprint-name"
                 value={formData.name}
                 onChange={(e) => setFormData((prev) => ({ ...prev, name: e.target.value }))}
-                placeholder="Sprint 1"
+                placeholder={defaultName ?? 'Sprint name'}
+                maxLength={100}
                 className="bg-zinc-900 border-zinc-700 text-zinc-100 placeholder:text-zinc-600"
                 disabled={updateSprint.isPending}
                 autoFocus
@@ -259,7 +263,7 @@ export function SprintEditDialog({ projectId }: SprintEditDialogProps) {
             <Button
               type="submit"
               variant="primary"
-              disabled={!isValid || !hasChanges || updateSprint.isPending}
+              disabled={!hasChanges || updateSprint.isPending}
             >
               {updateSprint.isPending ? (
                 <>
