@@ -1,0 +1,161 @@
+/**
+ * Serves files from the runtime uploads directory.
+ *
+ * `next start` only serves files that were in `public/` when the server
+ * started, so anything uploaded afterwards (attachments, avatars, logos)
+ * needs a request-time handler. See src/app/uploads/[...path]/route.ts.
+ */
+
+import { createReadStream } from 'node:fs'
+import { realpath, stat } from 'node:fs/promises'
+import { extname, join, resolve, sep } from 'node:path'
+import { Readable } from 'node:stream'
+
+/**
+ * Types that are safe to render in the browser. Anything else is sent as a
+ * download so it can never be interpreted as a document on our origin.
+ */
+const CONTENT_TYPES: Record<string, string> = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.ogg': 'video/ogg',
+  '.mov': 'video/quicktime',
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.txt': 'text/plain; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+}
+
+// Upload filenames are unique (timestamp-based) and never rewritten, so a
+// URL always maps to the same bytes. `private` keeps shared caches out of it.
+const CACHE_CONTROL = 'private, max-age=31536000, immutable'
+
+// Lets an SVG render (including inline styles) but blocks scripts and any
+// network access if it is opened directly rather than through <img>.
+const SVG_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+
+/** The directory upload routes write into. */
+export function getUploadRoot(): string {
+  return join(process.cwd(), 'public', 'uploads')
+}
+
+function notFound(): Response {
+  return new Response(null, { status: 404 })
+}
+
+function isSafeSegment(segment: string): boolean {
+  return (
+    segment.length > 0 &&
+    !segment.startsWith('.') &&
+    !segment.includes('/') &&
+    !segment.includes('\\') &&
+    !segment.includes('\0')
+  )
+}
+
+function isInside(directory: string, target: string): boolean {
+  return target.startsWith(directory.endsWith(sep) ? directory : directory + sep)
+}
+
+type ByteRange = { start: number; end: number }
+
+/**
+ * Parses a single-range `Range` header.
+ * Returns undefined when the header should be ignored (absent, malformed or
+ * multi-range), and 'unsatisfiable' when it is valid but outside the file.
+ */
+function parseRange(header: string | null, size: number): ByteRange | 'unsatisfiable' | undefined {
+  if (!header) return undefined
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
+  if (!match) return undefined
+  const [, first, last] = match
+  if (!first && !last) return undefined
+
+  if (!first) {
+    const suffixLength = Number(last)
+    if (suffixLength === 0 || size === 0) return 'unsatisfiable'
+    return { start: Math.max(0, size - suffixLength), end: size - 1 }
+  }
+
+  const start = Number(first)
+  const end = last ? Number(last) : size - 1
+  if (last && end < start) return undefined
+  if (start >= size) return 'unsatisfiable'
+  return { start, end: Math.min(end, size - 1) }
+}
+
+/**
+ * Builds a response for a file under `uploadRoot`.
+ *
+ * @param request   Incoming GET or HEAD request (method and Range are read)
+ * @param segments  Decoded path segments after `/uploads/`
+ * @param uploadRoot Absolute path of the uploads directory
+ */
+export async function serveUpload(
+  request: Request,
+  segments: string[],
+  uploadRoot: string,
+): Promise<Response> {
+  if (segments.length === 0 || !segments.every(isSafeSegment)) return notFound()
+
+  const requestedPath = resolve(uploadRoot, ...segments)
+  if (!isInside(resolve(uploadRoot), requestedPath)) return notFound()
+
+  let filePath: string
+  let size: number
+  try {
+    // Resolve symlinks on both sides so a link cannot point out of the root.
+    const [realRoot, realFile] = await Promise.all([realpath(uploadRoot), realpath(requestedPath)])
+    if (!isInside(realRoot, realFile)) return notFound()
+
+    const stats = await stat(realFile)
+    if (!stats.isFile()) return notFound()
+    filePath = realFile
+    size = stats.size
+  } catch {
+    // Missing file, missing uploads directory, or unreadable path.
+    return notFound()
+  }
+
+  const extension = extname(filePath).toLowerCase()
+  const contentType = CONTENT_TYPES[extension]
+
+  const headers = new Headers({
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': CACHE_CONTROL,
+    'Content-Type': contentType ?? 'application/octet-stream',
+    'X-Content-Type-Options': 'nosniff',
+  })
+  if (!contentType) headers.set('Content-Disposition', 'attachment')
+  if (extension === '.svg') headers.set('Content-Security-Policy', SVG_CSP)
+
+  const range = parseRange(request.headers.get('range'), size)
+  if (range === 'unsatisfiable') {
+    headers.set('Content-Range', `bytes */${size}`)
+    headers.delete('Content-Type')
+    return new Response(null, { status: 416, headers })
+  }
+
+  const start = range?.start ?? 0
+  const end = range?.end ?? size - 1
+  const length = end - start + 1
+  headers.set('Content-Length', String(length))
+  if (range) headers.set('Content-Range', `bytes ${start}-${end}/${size}`)
+
+  const status = range ? 206 : 200
+  if (request.method === 'HEAD' || length === 0) {
+    return new Response(null, { status, headers })
+  }
+
+  const stream = Readable.toWeb(createReadStream(filePath, { start, end })) as ReadableStream
+  return new Response(stream, { status, headers })
+}

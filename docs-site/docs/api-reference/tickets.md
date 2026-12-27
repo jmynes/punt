@@ -238,7 +238,7 @@ GET /api/projects/[projectId]/tickets/[ticketId]/attachments
     "filename": "screenshot.png",
     "mimeType": "image/png",
     "size": 102400,
-    "url": "/uploads/attachments/abc123.png",
+    "url": "/uploads/screenshot-1705312800000-abc123.png",
     "createdAt": "2024-01-15T10:30:00.000Z"
   }
 ]

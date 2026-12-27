@@ -328,22 +328,28 @@ sudo certbot renew --dry-run
 
 ### Configure Upload Directory
 
-By default, uploads go to `./uploads/`. For production:
+Uploads are written to `public/uploads/` inside the install directory (`/opt/punt/public/uploads/`). The path is not configurable. Make sure it is writable by the `punt` user and survives redeploys.
 
-1. Create dedicated directory:
-   ```bash
-   sudo mkdir -p /var/data/punt/uploads
-   sudo chown punt:punt /var/data/punt/uploads
-   ```
+To keep uploads on a separate disk or volume, replace the directory with a symlink:
 
-2. Symlink or configure path (if needed in future releases)
+```bash
+sudo mkdir -p /var/data/punt/uploads
+sudo chown punt:punt /var/data/punt/uploads
+
+# Move any existing uploads across, then link the directory
+sudo rsync -a /opt/punt/public/uploads/ /var/data/punt/uploads/
+sudo rm -rf /opt/punt/public/uploads
+sudo -u punt ln -s /var/data/punt/uploads /opt/punt/public/uploads
+```
+
+The examples below use `/opt/punt/public/uploads/`, which works with or without the symlink.
 
 ### Backup Uploads
 
 Add to your backup script:
 
 ```bash
-rsync -av /var/data/punt/uploads/ /backup/punt/uploads/
+rsync -av /opt/punt/public/uploads/ /backup/punt/uploads/
 ```
 
 ## Database Backup
@@ -364,7 +370,7 @@ mkdir -p $BACKUP_DIR
 pg_dump $DATABASE_URL > $BACKUP_DIR/punt_$DATE.sql
 
 # Backup uploads
-tar -czf $BACKUP_DIR/uploads_$DATE.tar.gz /var/data/punt/uploads/
+tar -czhf $BACKUP_DIR/uploads_$DATE.tar.gz /opt/punt/public/uploads/
 
 # Keep last 7 days of backups
 find $BACKUP_DIR -name "punt_*.sql" -mtime +7 -delete
@@ -389,7 +395,7 @@ sudo systemctl stop punt
 psql $DATABASE_URL < /backup/punt/punt_YYYYMMDD.sql
 
 # Restore uploads
-tar -xzf /backup/punt/uploads_YYYYMMDD.tar.gz -C /
+tar -xzf /backup/punt/uploads_YYYYMMDD.tar.gz --keep-directory-symlink -C /
 
 # Start PUNT
 sudo systemctl start punt
