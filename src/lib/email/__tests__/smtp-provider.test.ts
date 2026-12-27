@@ -4,7 +4,7 @@ import type { EmailSettings } from '../types'
 
 const sendMail = vi.fn()
 const verify = vi.fn()
-const createTransport = vi.fn(() => ({ sendMail, verify }))
+const createTransport = vi.fn((..._args: unknown[]) => ({ sendMail, verify }))
 
 vi.mock('nodemailer', () => ({
   default: { createTransport: (...a: unknown[]) => createTransport(...a) },

@@ -113,7 +113,10 @@ describe('logBatchChanges', () => {
     )
     expect(result.groupId).toBe('grp_fixed')
     expect(mockCreateMany).toHaveBeenCalledTimes(1)
-    const rows = mockCreateMany.mock.calls[0][0].data as Array<{ groupId: string; action: string }>
+    const rows = mockCreateMany.mock.calls[0]?.[0]?.data as Array<{
+      groupId: string
+      action: string
+    }>
     expect(rows.every((r) => r.groupId === 'grp_fixed')).toBe(true)
   })
 

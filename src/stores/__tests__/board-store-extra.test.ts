@@ -100,14 +100,14 @@ describe('Board Store — sync / collapse / sort / hydration', () => {
     })
 
     it('sets and reads a column sort', () => {
-      useBoardStore.getState().setColumnSort('col-1', 'priority')
-      expect(useBoardStore.getState().getColumnSort('col-1')).toBe('priority')
+      useBoardStore.getState().setColumnSort('col-1', 'priority-desc')
+      expect(useBoardStore.getState().getColumnSort('col-1')).toBe('priority-desc')
     })
 
     it('keeps column sorts independent and clears them all', () => {
-      useBoardStore.getState().setColumnSort('col-1', 'priority')
-      useBoardStore.getState().setColumnSort('col-2', 'dueDate')
-      expect(useBoardStore.getState().getColumnSort('col-2')).toBe('dueDate')
+      useBoardStore.getState().setColumnSort('col-1', 'priority-desc')
+      useBoardStore.getState().setColumnSort('col-2', 'due-date-asc')
+      expect(useBoardStore.getState().getColumnSort('col-2')).toBe('due-date-asc')
       useBoardStore.getState().clearAllColumnSorts()
       expect(useBoardStore.getState().getColumnSort('col-1')).toBe('manual')
       expect(useBoardStore.getState().getColumnSort('col-2')).toBe('manual')

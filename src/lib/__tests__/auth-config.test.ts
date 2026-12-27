@@ -3,6 +3,8 @@
  * Tests route protection and redirect URL preservation.
  */
 
+import type { NextRequest } from 'next/server'
+import type { Session } from 'next-auth'
 import { describe, expect, it, vi } from 'vitest'
 
 // Mock environment variables before importing
@@ -32,7 +34,7 @@ describe('auth.config authorized callback', () => {
 
       const result = authorized({
         auth: null,
-        request: { nextUrl, headers } as unknown as Request,
+        request: { nextUrl, headers } as unknown as NextRequest,
       })
 
       expect(result).toBeInstanceOf(Response)
@@ -64,7 +66,7 @@ describe('auth.config authorized callback', () => {
 
       const result = authorized({
         auth: null,
-        request: { nextUrl, headers } as unknown as Request,
+        request: { nextUrl, headers } as unknown as NextRequest,
       })
 
       expect(result).toBeInstanceOf(Response)
@@ -90,7 +92,7 @@ describe('auth.config authorized callback', () => {
 
       const result = authorized({
         auth: null,
-        request: { nextUrl, headers } as unknown as Request,
+        request: { nextUrl, headers } as unknown as NextRequest,
       })
 
       expect(result).toBeInstanceOf(Response)
@@ -116,7 +118,7 @@ describe('auth.config authorized callback', () => {
 
       const result = authorized({
         auth: null,
-        request: { nextUrl, headers } as unknown as Request,
+        request: { nextUrl, headers } as unknown as NextRequest,
       })
 
       expect(result).toBeInstanceOf(Response)
@@ -142,7 +144,7 @@ describe('auth.config authorized callback', () => {
 
       const result = authorized({
         auth: null,
-        request: { nextUrl, headers } as unknown as Request,
+        request: { nextUrl, headers } as unknown as NextRequest,
       })
 
       expect(result).toBe(true)
@@ -161,7 +163,7 @@ describe('auth.config authorized callback', () => {
 
       const result = authorized({
         auth: null,
-        request: { nextUrl, headers } as unknown as Request,
+        request: { nextUrl, headers } as unknown as NextRequest,
       })
 
       expect(result).toBe(true)
@@ -180,7 +182,7 @@ describe('auth.config authorized callback', () => {
 
       const result = authorized({
         auth: null,
-        request: { nextUrl, headers } as unknown as Request,
+        request: { nextUrl, headers } as unknown as NextRequest,
       })
 
       expect(result).toBe(true)
@@ -200,8 +202,8 @@ describe('auth.config authorized callback', () => {
       const headers = new Headers()
 
       const result = authorized({
-        auth: { user: { id: '123', name: 'Test User' } },
-        request: { nextUrl, headers } as unknown as Request,
+        auth: { user: { id: '123', name: 'Test User' } } as Session,
+        request: { nextUrl, headers } as unknown as NextRequest,
       })
 
       expect(result).toBe(true)
@@ -219,8 +221,8 @@ describe('auth.config authorized callback', () => {
       const headers = new Headers()
 
       const result = authorized({
-        auth: { user: { id: '123', name: 'Test User' } },
-        request: { nextUrl, headers } as unknown as Request,
+        auth: { user: { id: '123', name: 'Test User' } } as Session,
+        request: { nextUrl, headers } as unknown as NextRequest,
       })
 
       expect(result).toBeInstanceOf(Response)
@@ -245,7 +247,7 @@ describe('auth.config authorized callback', () => {
 
       const result = authorized({
         auth: null,
-        request: { nextUrl, headers } as unknown as Request,
+        request: { nextUrl, headers } as unknown as NextRequest,
       })
 
       expect(result).toBe(true)
@@ -265,7 +267,7 @@ describe('auth.config authorized callback', () => {
 
       const result = authorized({
         auth: null,
-        request: { nextUrl, headers } as unknown as Request,
+        request: { nextUrl, headers } as unknown as NextRequest,
       })
 
       expect(result).toBe(true)
@@ -293,7 +295,7 @@ describe('auth.config with basePath', () => {
 
     const result = authorized({
       auth: null,
-      request: { nextUrl, headers } as unknown as Request,
+      request: { nextUrl, headers } as unknown as NextRequest,
     })
 
     expect(result).toBeInstanceOf(Response)

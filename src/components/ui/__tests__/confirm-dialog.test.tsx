@@ -165,33 +165,33 @@ describe('ConfirmDialog', () => {
   })
 })
 
+function TestComponent() {
+  const { confirm, ConfirmationDialog } = useConfirmation()
+  const [result, setResult] = useState<boolean | null>(null)
+
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={async () => {
+          const ok = await confirm({
+            title: 'Are you sure?',
+            description: 'This is permanent.',
+            confirmLabel: 'Yes',
+            actionVariant: 'destructive',
+          })
+          setResult(ok)
+        }}
+      >
+        Open
+      </button>
+      {result !== null && <span data-testid="result">{result ? 'confirmed' : 'cancelled'}</span>}
+      {ConfirmationDialog}
+    </div>
+  )
+}
+
 describe('useConfirmation', () => {
-  function TestComponent() {
-    const { confirm, ConfirmationDialog } = useConfirmation()
-    const [result, setResult] = useState<boolean | null>(null)
-
-    return (
-      <div>
-        <button
-          type="button"
-          onClick={async () => {
-            const ok = await confirm({
-              title: 'Are you sure?',
-              description: 'This is permanent.',
-              confirmLabel: 'Yes',
-              actionVariant: 'destructive',
-            })
-            setResult(ok)
-          }}
-        >
-          Open
-        </button>
-        {result !== null && <span data-testid="result">{result ? 'confirmed' : 'cancelled'}</span>}
-        {ConfirmationDialog}
-      </div>
-    )
-  }
-
   it('resolves true when confirmed', async () => {
     const user = userEvent.setup()
     render(<TestComponent />)

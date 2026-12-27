@@ -60,7 +60,7 @@ describe('Sprint Store', () => {
     })
 
     it('sets and retrieves a section sort', () => {
-      const sort = { field: 'priority', direction: 'desc' as const }
+      const sort = { column: 'priority' as const, direction: 'desc' as const }
       useSprintStore.getState().setSprintSort('s1', sort)
       expect(useSprintStore.getState().getSprintSort('s1')).toEqual(sort)
     })
@@ -68,14 +68,14 @@ describe('Sprint Store', () => {
     it('keeps section sorts independent', () => {
       useSprintStore
         .getState()
-        .setSprintSort('s1', { field: 'priority', direction: 'asc' as const })
+        .setSprintSort('s1', { column: 'priority', direction: 'asc' as const })
       expect(useSprintStore.getState().getSprintSort('s2')).toBeNull()
     })
 
     it('allows resetting a section sort to null', () => {
       useSprintStore
         .getState()
-        .setSprintSort('s1', { field: 'priority', direction: 'asc' as const })
+        .setSprintSort('s1', { column: 'priority', direction: 'asc' as const })
       useSprintStore.getState().setSprintSort('s1', null)
       expect(useSprintStore.getState().getSprintSort('s1')).toBeNull()
     })
@@ -83,8 +83,8 @@ describe('Sprint Store', () => {
     it('clears all section sorts', () => {
       useSprintStore
         .getState()
-        .setSprintSort('s1', { field: 'priority', direction: 'asc' as const })
-      useSprintStore.getState().setSprintSort('s2', { field: 'type', direction: 'desc' as const })
+        .setSprintSort('s1', { column: 'priority', direction: 'asc' as const })
+      useSprintStore.getState().setSprintSort('s2', { column: 'type', direction: 'desc' as const })
       useSprintStore.getState().clearAllSprintSorts()
       expect(useSprintStore.getState().sprintSorts).toEqual({})
     })

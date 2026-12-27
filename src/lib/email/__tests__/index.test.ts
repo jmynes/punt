@@ -96,8 +96,9 @@ describe('templated senders respect their feature flags', () => {
   it('sendVerificationEmail is gated by emailVerification', async () => {
     mockUpsert.mockResolvedValue(settings({ emailVerification: false }) as never)
     const off = await sendVerificationEmail('a@b.com', {
-      verificationUrl: 'http://x',
+      verifyUrl: 'http://x',
       userName: 'A',
+      email: 'a@b.com',
     })
     expect(off).toEqual({ success: false, error: 'Email verification is disabled' })
   })

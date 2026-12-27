@@ -8,11 +8,7 @@ const MAX_CONNECTIONS_PER_PROJECT = 100
  * Event types for ticket operations
  */
 export type TicketEventType =
-  | 'ticket.created'
-  | 'ticket.updated'
-  | 'ticket.deleted'
-  | 'ticket.moved'
-  | 'ticket.sprint_changed'
+  'ticket.created' | 'ticket.updated' | 'ticket.deleted' | 'ticket.moved' | 'ticket.sprint_changed'
 
 /**
  * Event types for project operations

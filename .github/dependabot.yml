@@ -42,8 +42,9 @@ updates:
           - "minor"
           - "patch"
     ignore:
-      # lexical is pinned by @mdxeditor/editor (^0.35.0) — upgrading causes
-      # dual-version type conflicts. Remove this when mdxeditor supports lexical 0.40+
+      # lexical must match the version @mdxeditor/editor depends on (^0.48.0 for
+      # mdxeditor 4.6.x) — a second copy causes dual-version type conflicts. Bump
+      # lexical together with mdxeditor, never on its own.
       - dependency-name: "lexical"
       - dependency-name: "@lexical/*"
     # Always create PRs for security updates regardless of grouping

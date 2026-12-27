@@ -27,7 +27,7 @@ describe('Password Validation Fuzz Tests', () => {
       )
     })
 
-    it('should never crash on any string input', () => {
+    it('should always return a result with valid and errors', () => {
       fc.assert(
         fc.property(fc.string(), (password) => {
           const result = validatePasswordStrength(password)

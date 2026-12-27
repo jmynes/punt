@@ -61,7 +61,7 @@ describe('GET /api/projects/[projectId]/tickets', () => {
     await GET(new Request('http://localhost/api/projects/PUNT/tickets?hasAttachments=true'), {
       params,
     })
-    expect(mFindMany.mock.calls[0][0].where.attachments).toEqual({ some: {} })
+    expect(mFindMany.mock.calls[0]?.[0]?.where?.attachments).toEqual({ some: {} })
   })
 
   it('applies the hasAttachments=false filter', async () => {
@@ -69,7 +69,7 @@ describe('GET /api/projects/[projectId]/tickets', () => {
     await GET(new Request('http://localhost/api/projects/PUNT/tickets?hasAttachments=false'), {
       params,
     })
-    expect(mFindMany.mock.calls[0][0].where.attachments).toEqual({ none: {} })
+    expect(mFindMany.mock.calls[0]?.[0]?.where?.attachments).toEqual({ none: {} })
   })
 
   it('returns 403 when membership is forbidden', async () => {

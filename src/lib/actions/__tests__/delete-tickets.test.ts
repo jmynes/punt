@@ -75,7 +75,7 @@ describe('deleteTickets', () => {
     useSelectionStore.setState({ selectedTicketIds: new Set(['t1']), copiedTicketIds: [] })
     useUndoStore.setState({ undoStack: [], redoStack: [] })
     useProjectsStore.setState({
-      projects: [{ id: PROJECT_ID, key: 'PUNT', name: 'Punt', ticketCount: 1 }],
+      projects: [{ id: PROJECT_ID, key: 'PUNT', name: 'Punt', color: '#3b82f6' }],
     })
   })
 
@@ -109,7 +109,7 @@ describe('deleteTickets', () => {
   })
 
   it('rolls back the optimistic removal and reports failure when the API errors', async () => {
-    mockApiFetch.mockImplementation(async (_url: string, init?: RequestInit) => {
+    mockApiFetch.mockImplementation(async (_url: string | URL | Request, init?: RequestInit) => {
       if (init?.method === 'DELETE') return new Response(null, { status: 500 })
       return okJson([])
     })
@@ -176,7 +176,7 @@ describe('deleteTickets', () => {
     })
     expect(onComplete).toHaveBeenCalledTimes(1)
 
-    mockApiFetch.mockImplementation(async (_url: string, init?: RequestInit) =>
+    mockApiFetch.mockImplementation(async (_url: string | URL | Request, init?: RequestInit) =>
       init?.method === 'DELETE' ? new Response(null, { status: 500 }) : okJson([]),
     )
     await deleteTickets({
