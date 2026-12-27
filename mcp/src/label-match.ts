@@ -6,12 +6,15 @@
  * substring match, so "ux" resolves to the label "ux" rather than "UI/UX"
  * regardless of list order, while a partial name such as "back" still finds
  * "Backend".
+ *
+ * An empty or whitespace-only name matches nothing: as a substring it would
+ * otherwise match every label.
  */
 export function findLabelByName<T extends { name: string }>(
   labels: readonly T[] | undefined,
   labelName: string,
 ): T | undefined {
-  if (!labels) return undefined
+  if (!labels || !labelName.trim()) return undefined
 
   const nameLower = labelName.toLowerCase()
   const exactMatch = labels.find((l) => l.name.toLowerCase() === nameLower)

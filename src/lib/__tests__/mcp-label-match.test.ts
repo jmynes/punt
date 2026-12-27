@@ -47,4 +47,9 @@ describe('MCP findLabelByName', () => {
     expect(findLabelByName([], 'ux')).toBeUndefined()
     expect(findLabelByName(undefined, 'ux')).toBeUndefined()
   })
+
+  it('matches nothing for an empty or whitespace-only name', () => {
+    expect(findLabelByName([ux, uiUx], '')).toBeUndefined()
+    expect(findLabelByName([ux, uiUx], '   ')).toBeUndefined()
+  })
 })
