@@ -62,7 +62,7 @@ describe('getDataProvider', () => {
     const first = getDataProvider('tab-1')
     const second = getDataProvider('tab-2')
     expect(first).not.toBe(second)
-    expect((second as { tabId: string }).tabId).toBe('tab-2')
+    expect((second as unknown as { tabId: string }).tabId).toBe('tab-2')
   })
 })
 

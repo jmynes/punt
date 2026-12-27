@@ -110,6 +110,7 @@ export async function GET(request: Request, { params }: RouteParams) {
     // Tickets in sprint but missing from history — use max(sprintStart, createdAt)
     for (const t of sprintTickets) {
       if (!ticketEntries.has(t.id)) {
+        // biome-ignore lint/complexity/useMathMinMax: these are Dates; Math.max would return a number
         const effectiveAddedAt = t.createdAt > sprint.startDate ? t.createdAt : sprint.startDate
         ticketEntries.set(t.id, {
           ticketId: t.id,

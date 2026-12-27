@@ -24,12 +24,7 @@ interface ConnectedEvent {
 }
 
 type SSEEvent =
-  | UserEvent
-  | BrandingEvent
-  | SettingsEvent
-  | MemberEvent
-  | AgentEvent
-  | ConnectedEvent
+  UserEvent | BrandingEvent | SettingsEvent | MemberEvent | AgentEvent | ConnectedEvent
 
 /**
  * Hook for real-time user profile synchronization via Server-Sent Events

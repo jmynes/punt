@@ -45,7 +45,7 @@ describe('pasteTickets', () => {
     useUndoStore.setState({ undoStack: [], redoStack: [] })
     useUIStore.setState({ activeTicketId: null })
     useProjectsStore.setState({
-      projects: [{ id: PROJECT_ID, key: 'PUNT', name: 'Punt', ticketCount: 1 }],
+      projects: [{ id: PROJECT_ID, key: 'PUNT', name: 'Punt', color: '#3b82f6' }],
     })
     // Default: API echoes back a server ticket per temp id
     mockBatchCreate.mockResolvedValue(new Map())

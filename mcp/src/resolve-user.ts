@@ -7,8 +7,7 @@ import { errorResponse } from './utils.js'
  * On failure, `error` is an MCP error response ready to return.
  */
 export type ResolveUserResult =
-  | { user: UserData; error?: never }
-  | { user?: never; error: ReturnType<typeof errorResponse> }
+  { user: UserData; error?: never } | { user?: never; error: ReturnType<typeof errorResponse> }
 
 /**
  * Resolve a user identifier by fuzzy-matching against:
