@@ -10,9 +10,15 @@ export default function RegisterPage() {
       <Suspense fallback={<div className="h-96 animate-pulse bg-zinc-800/50 rounded-lg" />}>
         <RegisterForm />
       </Suspense>
+      {/* prefetch is off on purpose: after sign-in the proxy redirects these auth
+          routes to "/", so a re-issued segment prefetch 404s there (PUNT-428). */}
       <p className="text-center text-sm text-zinc-500">
         Already have an account?{' '}
-        <Link href="/login" className="text-amber-500 hover:text-amber-400 font-medium">
+        <Link
+          href="/login"
+          prefetch={false}
+          className="text-amber-500 hover:text-amber-400 font-medium"
+        >
           Sign in
         </Link>
       </p>
