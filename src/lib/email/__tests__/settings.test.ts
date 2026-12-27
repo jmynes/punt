@@ -9,10 +9,10 @@ import {
 } from '../settings'
 
 vi.mock('@/lib/db', () => ({
-  db: { systemSettings: { upsert: vi.fn() } },
+  db: { systemSettings: { findUnique: vi.fn() } },
 }))
 
-const mockUpsert = vi.mocked(db.systemSettings.upsert)
+const mockFindUnique = vi.mocked(db.systemSettings.findUnique)
 
 function settings(overrides: Record<string, unknown> = {}) {
   return {
@@ -37,14 +37,14 @@ beforeEach(() => vi.clearAllMocks())
 
 describe('getEmailSettings', () => {
   it('maps stored settings through', async () => {
-    mockUpsert.mockResolvedValue(settings() as never)
+    mockFindUnique.mockResolvedValue(settings() as never)
     const result = await getEmailSettings()
     expect(result.emailProvider).toBe('smtp')
     expect(result.emailFromAddress).toBe('from@x.com')
   })
 
   it('falls back to defaults for an invalid provider and blank fields', async () => {
-    mockUpsert.mockResolvedValue(
+    mockFindUnique.mockResolvedValue(
       settings({ emailProvider: 'bogus', emailFromName: '', smtpHost: '' }) as never,
     )
     const result = await getEmailSettings()
@@ -56,25 +56,25 @@ describe('getEmailSettings', () => {
 
 describe('isEmailEnabled', () => {
   it('is true only when enabled and a provider is set', async () => {
-    mockUpsert.mockResolvedValue(settings() as never)
+    mockFindUnique.mockResolvedValue(settings() as never)
     expect(await isEmailEnabled()).toBe(true)
 
-    mockUpsert.mockResolvedValue(settings({ emailProvider: 'none' }) as never)
+    mockFindUnique.mockResolvedValue(settings({ emailProvider: 'none' }) as never)
     expect(await isEmailEnabled()).toBe(false)
 
-    mockUpsert.mockResolvedValue(settings({ emailEnabled: false }) as never)
+    mockFindUnique.mockResolvedValue(settings({ emailEnabled: false }) as never)
     expect(await isEmailEnabled()).toBe(false)
   })
 })
 
 describe('isEmailFeatureEnabled', () => {
   it('returns false when email is disabled overall', async () => {
-    mockUpsert.mockResolvedValue(settings({ emailEnabled: false }) as never)
+    mockFindUnique.mockResolvedValue(settings({ emailEnabled: false }) as never)
     expect(await isEmailFeatureEnabled('passwordReset')).toBe(false)
   })
 
   it('reflects the per-feature flags', async () => {
-    mockUpsert.mockResolvedValue(
+    mockFindUnique.mockResolvedValue(
       settings({ emailPasswordReset: true, emailWelcome: false, emailInvitations: true }) as never,
     )
     expect(await isEmailFeatureEnabled('passwordReset')).toBe(true)
