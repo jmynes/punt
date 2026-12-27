@@ -113,19 +113,53 @@ function coerceJsonArray(value: unknown, fallback: string[], fieldName?: string)
 
 export { coerceJsonArray as _coerceJsonArrayForTesting }
 
+/** Primary key of the singleton SystemSettings row. */
+export const SYSTEM_SETTINGS_ID = 'system-settings'
+
+/**
+ * Insert the singleton row with schema defaults unless it already exists.
+ *
+ * Uses INSERT ... ON CONFLICT DO NOTHING, so concurrent callers on a fresh
+ * database cannot collide. Do not replace this with `upsert`: Prisma runs that
+ * as SELECT-then-INSERT here, and the loser of the race fails with P2002.
+ */
+async function ensureSystemSettingsRow(): Promise<void> {
+  await db.systemSettings.createMany({
+    data: [{ id: SYSTEM_SETTINGS_ID }],
+    skipDuplicates: true,
+  })
+}
+
+/**
+ * Read the raw singleton SystemSettings row, creating it with defaults if it
+ * does not exist yet. Safe to call concurrently.
+ */
+export async function getOrCreateSystemSettingsRow() {
+  const where = { id: SYSTEM_SETTINGS_ID }
+  const existing = await db.systemSettings.findUnique({ where })
+  if (existing) return existing
+
+  await ensureSystemSettingsRow()
+  return db.systemSettings.findUniqueOrThrow({ where })
+}
+
+/**
+ * Update the singleton SystemSettings row, creating it first if it does not
+ * exist yet. Safe to call concurrently.
+ */
+export async function updateSystemSettingsRow(
+  data: Parameters<typeof db.systemSettings.update>[0]['data'],
+) {
+  await ensureSystemSettingsRow()
+  return db.systemSettings.update({ where: { id: SYSTEM_SETTINGS_ID }, data })
+}
+
 /**
  * Fetch system settings from database, creating defaults if none exist.
  * Returns parsed settings with MIME type arrays.
  */
 export async function getSystemSettings(): Promise<SystemSettings> {
-  // Upsert to ensure settings exist with defaults
-  const settings = await db.systemSettings.upsert({
-    where: { id: 'system-settings' },
-    update: {},
-    create: {
-      id: 'system-settings',
-    },
-  })
+  const settings = await getOrCreateSystemSettingsRow()
 
   return {
     id: settings.id,
