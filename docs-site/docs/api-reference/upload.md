@@ -50,7 +50,7 @@ Content-Type: multipart/form-data
 
 ```json
 {
-  "url": "/uploads/files/1705312800-abc123.png",
+  "url": "/uploads/screenshot-1705312800000-abc123.png",
   "filename": "screenshot.png",
   "mimeType": "image/png",
   "size": 102400
@@ -121,13 +121,13 @@ Uploaded avatars are automatically:
 
 ### Storage Location
 
-Files are stored in the `uploads/` directory:
+Files are stored in `public/uploads/` inside the PUNT install directory and served at `/uploads/...`:
 
 ```
-uploads/
-├── avatars/       # User avatars
-├── attachments/   # Ticket attachments
-└── files/         # General uploads
+public/uploads/
+├── avatars/       # User profile pictures
+├── branding/      # Custom logo
+└── *.png, *.pdf…  # Ticket attachments and inline images
 ```
 
 ### Filename Generation
@@ -135,10 +135,10 @@ uploads/
 Uploaded files are renamed to prevent collisions:
 
 ```
-{timestamp}-{random}.{extension}
+{name}-{timestamp}-{random}.{extension}
 ```
 
-Example: `1705312800-a1b2c3.png`
+Example: `screenshot-1705312800000-a1b2c3.png`
 
 Original filenames are preserved in the database.
 

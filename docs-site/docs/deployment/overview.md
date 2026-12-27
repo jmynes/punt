@@ -124,18 +124,18 @@ pnpm db:push
 
 ## File Storage
 
-Uploaded files are stored in the `uploads/` directory:
+Uploaded files are stored in `public/uploads/` inside the PUNT install directory and served at `/uploads/...`:
 
 ```
-uploads/
+public/uploads/
 ├── avatars/       # User profile pictures
-├── attachments/   # Ticket attachments
-└── files/         # General uploads
+├── branding/      # Custom logo
+└── *.png, *.pdf…  # Ticket attachments and inline images
 ```
 
 ### Persistent Storage
 
-Ensure the uploads directory is:
+Ensure `public/uploads/` is:
 1. Persistent (not ephemeral)
 2. Backed up regularly
 3. Has sufficient disk space
@@ -249,7 +249,7 @@ Or use PUNT's built-in export:
 Backup the uploads directory:
 
 ```bash
-tar -czf uploads-backup.tar.gz /path/to/uploads/
+tar -czhf uploads-backup.tar.gz /path/to/punt/public/uploads/
 ```
 
 ## Next Steps
