@@ -286,9 +286,11 @@ async function createTicket(input: ToolInput, userId: string): Promise<ToolResul
   if (parent) {
     const parentMatch = parent.match(/^([A-Z]+)-(\d+)$/i)
     if (parentMatch) {
+      // The parent must be a ticket of the same project (as the ticket API requires)
       const parentTicket = await db.ticket.findFirst({
         where: {
           number: parseInt(parentMatch[2], 10),
+          projectId: project.id,
           project: { key: parentMatch[1].toUpperCase() },
         },
       })

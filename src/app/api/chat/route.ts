@@ -120,7 +120,7 @@ export async function POST(request: Request) {
     }
 
     // Build system prompt with context
-    const systemPrompt = await buildSystemPrompt(context ?? {})
+    const systemPrompt = await buildSystemPrompt(context ?? {}, currentUser)
 
     // Create a readable stream for the response
     const encoder = new TextEncoder()

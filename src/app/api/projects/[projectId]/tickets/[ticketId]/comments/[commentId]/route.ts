@@ -28,8 +28,9 @@ export async function GET(
 
     await requireMembership(user.id, projectId)
 
+    // The ticket must belong to the project in the URL, not just the comment to the ticket
     const comment = await db.comment.findFirst({
-      where: { id: commentId, ticketId },
+      where: { id: commentId, ticketId, ticket: { projectId } },
       include: {
         author: {
           select: USER_SELECT_SUMMARY,
@@ -63,9 +64,9 @@ export async function PATCH(
 
     await requireMembership(user.id, projectId)
 
-    // Get the comment to check ownership
+    // Get the comment to check ownership (only if its ticket is in this project)
     const existingComment = await db.comment.findFirst({
-      where: { id: commentId, ticketId },
+      where: { id: commentId, ticketId, ticket: { projectId } },
     })
 
     if (!existingComment) {
@@ -130,9 +131,9 @@ export async function DELETE(
 
     await requireMembership(user.id, projectId)
 
-    // Get the comment to check ownership
+    // Get the comment to check ownership (only if its ticket is in this project)
     const existingComment = await db.comment.findFirst({
-      where: { id: commentId, ticketId },
+      where: { id: commentId, ticketId, ticket: { projectId } },
     })
 
     if (!existingComment) {

@@ -4,6 +4,7 @@
  */
 
 import { db } from '@/lib/db'
+import { type ProjectViewer, visibleProjectsWhere } from '@/lib/project-visibility'
 
 interface ChatContext {
   projectId?: string
@@ -37,9 +38,15 @@ interface TicketContext {
 }
 
 /**
- * Build system prompt with context about the current project/ticket
+ * Build system prompt with context about the current project/ticket.
+ *
+ * The context comes from the request body, so everything it names is looked
+ * up through the projects `viewer` can see; anything else is left out.
  */
-export async function buildSystemPrompt(context: ChatContext): Promise<string> {
+export async function buildSystemPrompt(
+  context: ChatContext,
+  viewer: ProjectViewer,
+): Promise<string> {
   const parts: string[] = []
 
   // Base system prompt
@@ -56,7 +63,7 @@ Key capabilities:
 
   // Add project context if available
   if (context.projectId) {
-    const projectCtx = await getProjectContext(context.projectId)
+    const projectCtx = await getProjectContext(context.projectId, viewer)
     if (projectCtx) {
       parts.push('')
       parts.push('## Current Project Context')
@@ -77,7 +84,7 @@ Key capabilities:
 
   // Add ticket context if available
   if (context.ticketKey) {
-    const ticketCtx = await getTicketContext(context.ticketKey)
+    const ticketCtx = await getTicketContext(context.ticketKey, viewer)
     if (ticketCtx) {
       parts.push('')
       parts.push('## Current Ticket Context')
@@ -100,7 +107,7 @@ Key capabilities:
   // Add context for @mentioned users
   if (context.mentionedUsers && context.mentionedUsers.length > 0) {
     const userContexts = await Promise.all(
-      context.mentionedUsers.map((username) => getMentionedUserContext(username)),
+      context.mentionedUsers.map((username) => getMentionedUserContext(username, viewer)),
     )
     const validContexts = userContexts.filter((ctx): ctx is NonNullable<typeof ctx> => ctx !== null)
     if (validContexts.length > 0) {
@@ -130,7 +137,7 @@ Key capabilities:
   // Add context for #referenced tickets
   if (context.referencedTickets && context.referencedTickets.length > 0) {
     const ticketContexts = await Promise.all(
-      context.referencedTickets.map((key) => getTicketContext(key)),
+      context.referencedTickets.map((key) => getTicketContext(key, viewer)),
     )
     const validTickets = ticketContexts.filter(
       (ctx): ctx is NonNullable<typeof ctx> => ctx !== null,
@@ -161,10 +168,13 @@ Key capabilities:
   return parts.join('\n')
 }
 
-async function getProjectContext(projectId: string): Promise<ProjectContext | null> {
+async function getProjectContext(
+  projectId: string,
+  viewer: ProjectViewer,
+): Promise<ProjectContext | null> {
   try {
-    const project = await db.project.findUnique({
-      where: { id: projectId },
+    const project = await db.project.findFirst({
+      where: { id: projectId, ...visibleProjectsWhere(viewer) },
       include: {
         columns: {
           orderBy: { order: 'asc' },
@@ -213,12 +223,25 @@ interface MentionedUserContext {
   assignedTickets: Array<{ key: string; title: string }>
 }
 
-async function getMentionedUserContext(username: string): Promise<MentionedUserContext | null> {
+async function getMentionedUserContext(
+  username: string,
+  viewer: ProjectViewer,
+): Promise<MentionedUserContext | null> {
   try {
+    // Open tickets of the mentioned user, in projects the viewer can see
+    const visibleOpenTickets = { resolution: null, project: visibleProjectsWhere(viewer) }
+
     const user = await db.user.findFirst({
       where: {
         name: { equals: username, mode: 'insensitive' },
         isActive: true,
+        // Only the viewer themselves or someone they share a project with
+        ...(!viewer.isSystemAdmin && {
+          OR: [
+            { id: viewer.id },
+            { projects: { some: { project: visibleProjectsWhere(viewer) } } },
+          ],
+        }),
       },
       select: {
         id: true,
@@ -226,9 +249,7 @@ async function getMentionedUserContext(username: string): Promise<MentionedUserC
         name: true,
         email: true,
         assignedTickets: {
-          where: {
-            resolution: null, // Only open tickets
-          },
+          where: visibleOpenTickets,
           select: {
             number: true,
             title: true,
@@ -240,7 +261,7 @@ async function getMentionedUserContext(username: string): Promise<MentionedUserC
         _count: {
           select: {
             assignedTickets: {
-              where: { resolution: null },
+              where: visibleOpenTickets,
             },
           },
         },
@@ -265,7 +286,10 @@ async function getMentionedUserContext(username: string): Promise<MentionedUserC
   }
 }
 
-async function getTicketContext(ticketKey: string): Promise<TicketContext | null> {
+async function getTicketContext(
+  ticketKey: string,
+  viewer: ProjectViewer,
+): Promise<TicketContext | null> {
   try {
     // Parse ticket key (e.g., "PUNT-123")
     const match = ticketKey.match(/^([A-Z]+)-(\d+)$/i)
@@ -279,6 +303,7 @@ async function getTicketContext(ticketKey: string): Promise<TicketContext | null
         number,
         project: {
           key: projectKey.toUpperCase(),
+          ...visibleProjectsWhere(viewer),
         },
       },
       include: {

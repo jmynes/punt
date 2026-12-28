@@ -21,9 +21,11 @@ import {
   resolveResolutionColumnCoupling,
   trackSprintChange,
   validateColumnInProject,
+  validateLabelsInProject,
   validateMemberships,
   validateParentForUpdate,
   validateProjectMembership,
+  validateSprintInProject,
   validateSprintNotCompletedUnresolved,
 } from '@/lib/ticket-mutations-server'
 import { type IssueType, type Priority, RESOLUTIONS } from '@/types'
@@ -205,6 +207,26 @@ export async function PATCH(
       const invalidWatchers = await validateMemberships(watcherIds, projectId)
       if (invalidWatchers.length > 0) {
         return badRequestError('All watchers must be project members')
+      }
+    }
+
+    // Validate all labelIds belong to this project (if provided)
+    if (labelIds !== undefined && labelIds.length > 0) {
+      const invalidLabels = await validateLabelsInProject(labelIds, projectId)
+      if (invalidLabels.length > 0) {
+        return badRequestError('Label not found or does not belong to project')
+      }
+    }
+
+    // If changing sprint, verify the new sprint belongs to this project
+    if (
+      updateData.sprintId !== undefined &&
+      updateData.sprintId !== null &&
+      updateData.sprintId !== existingTicket.sprintId
+    ) {
+      const sprint = await validateSprintInProject(updateData.sprintId, projectId)
+      if (!sprint) {
+        return badRequestError('Sprint not found or does not belong to project')
       }
     }
 

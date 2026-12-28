@@ -1,7 +1,9 @@
 import { Bot, Settings, Shield, Users } from 'lucide-react'
 import Link from 'next/link'
+import { redirect } from 'next/navigation'
 import { PageHeader } from '@/components/common'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { DEMO_TEAM_MEMBERS, DEMO_USER, isDemoMode } from '@/lib/demo/demo-config'
 
@@ -9,6 +11,14 @@ import { DEMO_TEAM_MEMBERS, DEMO_USER, isDemoMode } from '@/lib/demo/demo-config
 export const dynamic = 'force-dynamic'
 
 export default async function AdminDashboard() {
+  // The layout checks this too, but a layout's redirect does not stop the page
+  // below it from rendering, and the totals would travel in the response body.
+  try {
+    await requireSystemAdmin()
+  } catch {
+    redirect('/')
+  }
+
   let userCount: number
   let adminCount: number
   let activeCount: number
