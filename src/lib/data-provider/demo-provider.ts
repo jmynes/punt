@@ -8,29 +8,32 @@
 import type { ColumnWithTickets, LabelSummary, SprintSummary, TicketWithRelations } from '@/types'
 import { DEMO_TEAM_SUMMARIES, DEMO_USER_SUMMARY } from '../demo/demo-data'
 import { demoStorage } from '../demo/demo-storage'
-import type {
-  BrandingSettings,
-  BurndownData,
-  BurndownUnit,
-  CompleteSprintInput,
-  CreateLabelInput,
-  CreateProjectInput,
-  CreateSprintInput,
-  CreateTicketInput,
-  DashboardStats,
-  DataProvider,
-  ExtendSprintInput,
-  MoveTicketInput,
-  ProjectSummary,
-  ProjectWithDetails,
-  SearchTicketsParams,
-  SprintSettings,
-  StartSprintInput,
-  UpdateLabelInput,
-  UpdateProjectInput,
-  UpdateSprintInput,
-  UpdateTicketInput,
-  UserSummary,
+import {
+  type BrandingSettings,
+  type BurndownData,
+  type BurndownUnit,
+  type CompleteSprintInput,
+  type CreateLabelInput,
+  type CreateProjectInput,
+  type CreateSprintInput,
+  type CreateTicketInput,
+  type CreateTicketsItem,
+  type DashboardStats,
+  type DataProvider,
+  type ExtendSprintInput,
+  type MoveTicketInput,
+  type ProjectSummary,
+  type ProjectWithDetails,
+  type RestoreTicketIdentity,
+  type SearchTicketsParams,
+  type SprintSettings,
+  type StartSprintInput,
+  TicketBatchError,
+  type UpdateLabelInput,
+  type UpdateProjectInput,
+  type UpdateSprintInput,
+  type UpdateTicketInput,
+  type UserSummary,
 } from './types'
 
 export class DemoDataProvider implements DataProvider {
@@ -144,7 +147,11 @@ export class DemoDataProvider implements DataProvider {
     return matchingTickets.slice(0, limit)
   }
 
-  async createTicket(projectId: string, data: CreateTicketInput): Promise<TicketWithRelations> {
+  async createTicket(
+    projectId: string,
+    data: CreateTicketInput,
+    identity?: RestoreTicketIdentity,
+  ): Promise<TicketWithRelations> {
     // Get labels if labelIds provided
     const labels = data.labelIds
       ? demoStorage.getLabels(projectId).filter((l) => data.labelIds?.includes(l.id))
@@ -179,15 +186,50 @@ export class DemoDataProvider implements DataProvider {
         : new Date(data.resolvedAt)
       : undefined
 
-    return demoStorage.createTicket(projectId, data.columnId, {
-      ...data,
-      labels,
-      sprint,
-      assignee,
-      creator,
-      createdAt,
-      resolvedAt,
-    })
+    // Watchers arrive as ids (a restored ticket keeps the ones it had)
+    const { watcherIds, ...ticketData } = data
+    const watchers = watcherIds ? allUsers.filter((u) => watcherIds.includes(u.id)) : undefined
+
+    return demoStorage.createTicket(
+      projectId,
+      data.columnId,
+      {
+        ...ticketData,
+        labels,
+        sprint,
+        assignee,
+        creator,
+        createdAt,
+        resolvedAt,
+        ...(watchers ? { watchers } : {}),
+      },
+      identity,
+    )
+  }
+
+  async createTickets(
+    projectId: string,
+    tickets: CreateTicketsItem[],
+  ): Promise<TicketWithRelations[]> {
+    // All or nothing, like the server: check every restore before creating any
+    const existing = demoStorage.getTickets(projectId)
+    const projectKey = demoStorage.getProject(projectId)?.key
+    for (const { restore } of tickets) {
+      if (!restore) continue
+      const inUse = existing.some((t) => t.id === restore.id || t.number === restore.number)
+      if (inUse) {
+        const key = projectKey ? `${projectKey}-${restore.number}` : `Ticket ${restore.number}`
+        throw new TicketBatchError(
+          `${key} cannot be restored: its number is in use or the ticket still exists`,
+        )
+      }
+    }
+
+    const created: TicketWithRelations[] = []
+    for (const { restore, ...data } of tickets) {
+      created.push(await this.createTicket(projectId, data, restore))
+    }
+    return created
   }
 
   async updateTicket(

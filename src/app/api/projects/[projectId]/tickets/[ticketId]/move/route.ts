@@ -7,6 +7,7 @@ import { projectEvents } from '@/lib/events'
 import { TICKET_SELECT_FULL, transformTicket } from '@/lib/prisma-selects'
 import {
   allocateTicketNumberAndOrder,
+  retireTicketNumber,
   TICKET_ALLOCATION_TRANSACTION_OPTIONS,
 } from '@/lib/ticket-number'
 
@@ -130,6 +131,9 @@ export async function POST(
       })
       validWatcherIds = validMembers.map((m) => m.userId)
     }
+
+    // The ticket's number in the project it leaves is never handed out again
+    await retireTicketNumber(db, sourceProjectId, ticket.number)
 
     // Move the ticket in a transaction
     const movedTicket = await db.$transaction(async (tx) => {

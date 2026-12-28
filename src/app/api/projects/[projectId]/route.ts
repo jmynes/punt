@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { uniqueConflictToNull } from '@/lib/api-utils'
 import {
   requireAuth,
   requireMembership,
@@ -160,24 +161,31 @@ export async function PATCH(
       }
     }
 
-    const project = await db.project.update({
-      where: { id: projectId },
-      data: updates,
-      select: {
-        id: true,
-        name: true,
-        key: true,
-        color: true,
-        description: true,
-        showAddColumnButton: true,
-        createdAt: true,
-        updatedAt: true,
-        members: {
-          where: { userId: user.id },
-          select: { role: { select: { id: true, name: true, color: true } } },
+    const project = await uniqueConflictToNull(
+      db.project.update({
+        where: { id: projectId },
+        data: updates,
+        select: {
+          id: true,
+          name: true,
+          key: true,
+          color: true,
+          description: true,
+          showAddColumnButton: true,
+          createdAt: true,
+          updatedAt: true,
+          members: {
+            where: { userId: user.id },
+            select: { role: { select: { id: true, name: true, color: true } } },
+          },
         },
-      },
-    })
+      }),
+    )
+
+    if (!project) {
+      // A concurrent request took the key between the check above and this update
+      return NextResponse.json({ error: 'Project key already exists' }, { status: 400 })
+    }
 
     const { members, showAddColumnButton: patchedSetting, ...projectData } = project
     const roleDetails = members[0]?.role ?? null

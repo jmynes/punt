@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { headers } from 'next/headers'
+import { ForbiddenError, NotFoundError, UnauthorizedError } from '@/lib/api-errors'
 import { auth } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { DEMO_USER, isDemoMode } from '@/lib/demo'
@@ -179,17 +180,21 @@ export async function getCurrentUser(): Promise<AuthenticatedUser | null> {
 }
 
 /**
- * Require authentication - throws if not authenticated
+ * Require authentication - throws if not authenticated.
+ *
+ * The helpers in this file throw the typed errors of `@/lib/api-errors`
+ * (401 / 403 / 404), which `handleApiError` maps to a response. The messages
+ * are unchanged from when they were plain `Error`s.
  */
 export async function requireAuth() {
   const user = await getCurrentUser()
 
   if (!user) {
-    throw new Error('Unauthorized')
+    throw new UnauthorizedError()
   }
 
   if (!user.isActive) {
-    throw new Error('Account disabled')
+    throw new ForbiddenError('Account disabled')
   }
 
   return user
@@ -202,7 +207,7 @@ export async function requireSystemAdmin() {
   const user = await requireAuth()
 
   if (!user.isSystemAdmin) {
-    throw new Error('Forbidden: System admin required')
+    throw new ForbiddenError('Forbidden: System admin required')
   }
 
   return user
@@ -255,12 +260,13 @@ export async function resolveProjectKey(keyOrId: string): Promise<string | null>
 }
 
 /**
- * Resolve a project key to ID, throwing 404 if not found
+ * Resolve a project key to ID. Throws a `NotFoundError` (404 through
+ * `handleApiError`) when there is no such project.
  */
 export async function requireProjectByKey(keyOrId: string): Promise<string> {
   const projectId = await resolveProjectKey(keyOrId)
   if (!projectId) {
-    throw new Error('Project not found')
+    throw new NotFoundError('Project')
   }
   return projectId
 }
@@ -277,7 +283,7 @@ export async function requireProjectMember(userId: string, projectId: string) {
 
   const membership = await getProjectMembership(userId, projectId)
   if (!membership) {
-    throw new Error('Forbidden: Not a project member')
+    throw new ForbiddenError('Forbidden: Not a project member')
   }
   return membership
 }
@@ -294,10 +300,10 @@ export async function requireProjectAdmin(userId: string, projectId: string) {
 
   const membership = await getProjectMembership(userId, projectId)
   if (!membership) {
-    throw new Error('Forbidden: Not a project member')
+    throw new ForbiddenError('Forbidden: Not a project member')
   }
   if (membership.role.name !== 'Owner' && membership.role.name !== 'Admin') {
-    throw new Error('Forbidden: Admin role required')
+    throw new ForbiddenError('Forbidden: Admin role required')
   }
   return membership
 }
@@ -315,10 +321,10 @@ export async function requireProjectOwner(userId: string, projectId: string) {
 
   const membership = await getProjectMembership(userId, projectId)
   if (!membership) {
-    throw new Error('Forbidden: Not a project member')
+    throw new ForbiddenError('Forbidden: Not a project member')
   }
   if (membership.role.name !== 'Owner') {
-    throw new Error('Forbidden: Owner role required')
+    throw new ForbiddenError('Forbidden: Owner role required')
   }
   return membership
 }
@@ -333,7 +339,7 @@ export async function requireProjectOwner(userId: string, projectId: string) {
 export async function requirePermission(userId: string, projectId: string, permission: Permission) {
   const hasAccess = await checkPermission(userId, projectId, permission)
   if (!hasAccess) {
-    throw new Error(`Forbidden: Missing permission ${permission}`)
+    throw new ForbiddenError(`Forbidden: Missing permission ${permission}`)
   }
   return true
 }
@@ -348,7 +354,7 @@ export async function requireAnyPermission(
 ) {
   const hasAccess = await checkAnyPermission(userId, projectId, permissions)
   if (!hasAccess) {
-    throw new Error('Forbidden: Missing required permissions')
+    throw new ForbiddenError('Forbidden: Missing required permissions')
   }
   return true
 }
@@ -360,7 +366,7 @@ export async function requireAnyPermission(
 export async function requireMembership(userId: string, projectId: string) {
   const membershipExists = await isMember(userId, projectId)
   if (!membershipExists) {
-    throw new Error('Forbidden: Not a project member')
+    throw new ForbiddenError('Forbidden: Not a project member')
   }
   return true
 }
@@ -389,7 +395,7 @@ export async function requireResourcePermission(
     return true
   }
 
-  throw new Error(`Forbidden: Missing permission to modify this resource`)
+  throw new ForbiddenError(`Forbidden: Missing permission to modify this resource`)
 }
 
 /**
@@ -429,7 +435,7 @@ export async function requireCommentPermission(
     return true
   }
 
-  throw new Error('Forbidden: Cannot modify this comment')
+  throw new ForbiddenError('Forbidden: Cannot modify this comment')
 }
 
 /**
@@ -454,7 +460,7 @@ export async function requireAttachmentPermission(
     return true
   }
 
-  throw new Error('Forbidden: Cannot delete this attachment')
+  throw new ForbiddenError('Forbidden: Cannot delete this attachment')
 }
 
 // Re-export Permission type for convenience

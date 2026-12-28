@@ -11,14 +11,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { activityKeys } from '@/hooks/queries/use-activity'
 import { attachmentKeys } from '@/hooks/queries/use-attachments'
 import { ticketLinkKeys } from '@/hooks/queries/use-ticket-links'
 import {
-  batchCreateTicketsAPI,
   batchDeleteTicketsAPI,
   columnKeys,
-  createTicketAPI,
   deleteTicketAPI,
   ticketKeys,
   updateTicketAPI,
@@ -26,17 +23,17 @@ import {
 import { getTabId } from '@/hooks/use-realtime'
 import {
   buildColumnRestoreUpdates,
-  discardFailedCreates,
   moveTickets as moveTicketsAction,
   pasteTickets,
   reorderTickets as reorderTicketsAction,
 } from '@/lib/actions'
 import { deleteActivityEntries } from '@/lib/actions/activity-utils'
+import { deleteTickets } from '@/lib/actions/delete-tickets'
 import {
-  deleteTickets,
-  restoreAttachments,
-  restoreCommentsAndLinks,
-} from '@/lib/actions/delete-tickets'
+  redoPasteTickets,
+  redoTicketCreate,
+  undoDeleteTickets,
+} from '@/lib/actions/restore-tickets'
 import { apiFetch, withBasePath } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
 import { isEditableTarget } from '@/lib/keyboard-utils'
@@ -431,100 +428,11 @@ export function KeyboardShortcuts() {
         }
 
         if (entry.action.type === 'delete') {
-          const action = entry.action
-          // Restore all deleted tickets optimistically
-          const { addTicket } = useBoardStore.getState()
-          for (const { ticket, columnId } of action.tickets) {
-            addTicket(entry.projectId, columnId, ticket)
-          }
-          const deletedIds = new Set(action.tickets.map(({ ticket }) => ticket.id))
-          const activeId = useUIStore.getState().activeTicketId
-          if (activeId && deletedIds.has(activeId)) {
-            useUIStore.getState().setActiveTicketId(null)
-          }
-          useSelectionStore.getState().clearSelection()
-          undoStore.pushRedo(entry)
-
-          // The toast below reports the restore before the server has answered
-          let restoredToastId: string | number | undefined
-
-          // Recreate tickets in database
-          ;(async () => {
-            try {
-              const ticketsToCreate = action.tickets.map(({ ticket, columnId }) => ({
-                tempId: ticket.id,
-                columnId,
-                ticketData: {
-                  title: ticket.title,
-                  description: ticket.description,
-                  type: ticket.type,
-                  priority: ticket.priority,
-                  storyPoints: ticket.storyPoints,
-                  estimate: ticket.estimate,
-                  resolution: ticket.resolution,
-                  resolvedAt: ticket.resolvedAt,
-                  startDate: ticket.startDate,
-                  dueDate: ticket.dueDate,
-                  environment: ticket.environment,
-                  affectedVersion: ticket.affectedVersion,
-                  fixVersion: ticket.fixVersion,
-                  assigneeId: ticket.assigneeId,
-                  sprintId: ticket.sprintId,
-                  parentId: ticket.parentId,
-                  labels: ticket.labels,
-                  watchers: ticket.watchers,
-                  // Preserve original creation timestamp on restore
-                  createdAt: ticket.createdAt,
-                },
-              }))
-              const serverTickets = await batchCreateTicketsAPI(entry.projectId, ticketsToCreate)
-              // Drop the tickets the server did not recreate and say how many failed
-              discardFailedCreates({
-                projectId: entry.projectId,
-                optimisticIds: action.tickets.map(({ ticket }) => ticket.id),
-                serverTickets,
-                verb: 'restored',
-                optimisticToastId: restoredToastId,
-              })
-              // Replace temp tickets with server tickets
-              const boardState = useBoardStore.getState()
-              for (const { ticket: tempTicket, columnId, restoreData } of action.tickets) {
-                const serverTicket = serverTickets.get(tempTicket.id)
-                if (serverTicket) {
-                  boardState.removeTicket(entry.projectId, tempTicket.id)
-                  boardState.addTicket(entry.projectId, columnId, serverTicket)
-                  // Extract activity IDs from server response to delete before restoring originals
-                  // biome-ignore lint/suspicious/noExplicitAny: accessing internal server response field
-                  const activityIdsToDelete = (serverTicket as any)._activity?.activityIds ?? []
-                  // Restore attachments, comments, links, and activities
-                  await restoreAttachments(entry.projectId, serverTicket.id, tempTicket.attachments)
-                  await restoreCommentsAndLinks(
-                    entry.projectId,
-                    serverTicket.id,
-                    restoreData,
-                    activityIdsToDelete,
-                  )
-                  // Invalidate activity cache to show restored activities
-                  queryClient.invalidateQueries({
-                    queryKey: activityKeys.forTicket(entry.projectId, serverTicket.id),
-                  })
-                }
-              }
-            } catch (err) {
-              console.error('Failed to restore tickets:', err)
-              showToast.error('Failed to restore tickets')
-            }
-          })()
-
-          const ticketKeys = action.tickets.map(({ ticket }) => formatTicketId(ticket))
-
-          restoredToastId = showUndoRedoToast('success', {
-            title:
-              action.tickets.length === 1
-                ? 'Ticket restored'
-                : `${action.tickets.length} tickets restored`,
-            description: action.tickets.length === 1 ? ticketKeys[0] : ticketKeys.join(', '),
-            duration: 3000,
+          // Undo delete = bring the tickets back under their own ids and
+          // numbers. Holds the lock until the server has answered: a failed
+          // restore puts the entry back on the undo stack.
+          undoDeleteTickets(entry, queryClient).finally(() => {
+            useUndoStore.getState().setProcessing(false)
           })
         } else if (entry.action.type === 'update') {
           const action = entry.action
@@ -664,12 +572,15 @@ export function KeyboardShortcuts() {
           useSelectionStore.getState().clearSelection()
           undoStore.pushRedo(entry)
 
-          // Delete from database
-          if (ticketIdsToDelete.length > 0) {
-            batchDeleteTicketsAPI(entry.projectId, ticketIdsToDelete).catch((err) => {
+          // Delete from database. Holds the lock until the deletes are done:
+          // a redo brings the same tickets back, and must not overtake them.
+          batchDeleteTicketsAPI(entry.projectId, ticketIdsToDelete)
+            .catch((err) => {
               console.error('Failed to delete pasted tickets on undo:', err)
             })
-          }
+            .finally(() => {
+              useUndoStore.getState().setProcessing(false)
+            })
 
           // Format ticket IDs for notification
           const pasteTicketKeys = action.tickets.map(({ ticket }) => formatTicketId(ticket))
@@ -995,7 +906,7 @@ export function KeyboardShortcuts() {
               if (!isDemoMode()) {
                 const tabId = getTabId()
                 for (const att of action.attachments) {
-                  await fetch(
+                  await apiFetch(
                     `/api/projects/${att.projectId}/tickets/${att.ticketId}/attachments/${att.attachment.id}`,
                     {
                       method: 'DELETE',
@@ -1048,7 +959,7 @@ export function KeyboardShortcuts() {
               if (!isDemoMode()) {
                 const tabId = getTabId()
                 for (const att of action.attachments) {
-                  const res = await fetch(
+                  const res = await apiFetch(
                     `/api/projects/${att.projectId}/tickets/${att.ticketId}/attachments`,
                     {
                       method: 'POST',
@@ -1306,8 +1217,11 @@ export function KeyboardShortcuts() {
         }
 
         // Release processing lock for types that don't have their own async lock management
-        // (ticketCreate, columnRename, columnDelete, attachment*, link* handlers manage their own lock)
+        // (delete, paste, ticketCreate, columnRename, columnDelete, attachment*, link* handlers
+        // manage their own lock)
         const selfManagedTypes = [
+          'delete',
+          'paste',
           'ticketCreate',
           'columnCreate',
           'columnRename',
@@ -1345,26 +1259,28 @@ export function KeyboardShortcuts() {
           const action = entry.action
           const { removeTicket } = useBoardStore.getState()
 
-          // Find and delete tickets (they may have been replaced with server tickets)
+          // Find and delete tickets. A restored ticket keeps its id, so the
+          // entry names exactly the tickets that came back.
           const boardState = useBoardStore.getState()
           const ticketIdsToDelete: string[] = []
           for (const { ticket } of action.tickets) {
             const cols = boardState.getColumns(entry.projectId)
-            const foundTicket = cols
-              .flatMap((c) => c.tickets)
-              .find((t) => t.id === ticket.id || t.title === ticket.title)
+            const foundTicket = cols.flatMap((c) => c.tickets).find((t) => t.id === ticket.id)
             if (foundTicket) {
               removeTicket(entry.projectId, foundTicket.id)
               ticketIdsToDelete.push(foundTicket.id)
             }
           }
 
-          // Delete from database
-          if (ticketIdsToDelete.length > 0) {
-            batchDeleteTicketsAPI(entry.projectId, ticketIdsToDelete).catch((err) => {
+          // Delete from database. Holds the lock until the deletes are done:
+          // an undo restores the same tickets, and must not overtake them.
+          batchDeleteTicketsAPI(entry.projectId, ticketIdsToDelete)
+            .catch((err) => {
               console.error('Failed to delete tickets on redo:', err)
             })
-          }
+            .finally(() => {
+              useUndoStore.getState().setProcessing(false)
+            })
 
           const delTicketKeys = action.tickets.map(({ ticket }) => formatTicketId(ticket))
 
@@ -1503,117 +1419,18 @@ export function KeyboardShortcuts() {
               true,
             )
         } else if (entry.action.type === 'paste') {
-          const action = entry.action
-          const { addTicket: redoAddTicket, removeTicket: redoRemoveTicket } =
-            useBoardStore.getState()
-
-          // Generate new temp IDs for redo
-          const redoTickets: Array<{ ticket: TicketWithRelations; columnId: string }> = []
-          for (const { ticket, columnId } of action.tickets) {
-            const tempId = `ticket-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
-            const redoTicket = { ...ticket, id: tempId }
-            redoTickets.push({ ticket: redoTicket, columnId })
-            redoAddTicket(entry.projectId, columnId, redoTicket)
-          }
-          // The toast below reports the paste before the server has answered
-          let redoPasteToastId: string | number | undefined
-
-          // Persist to database
-          ;(async () => {
-            try {
-              const ticketsToCreate = redoTickets.map(({ ticket, columnId }) => ({
-                tempId: ticket.id,
-                columnId,
-                ticketData: {
-                  title: ticket.title,
-                  description: ticket.description,
-                  type: ticket.type,
-                  priority: ticket.priority,
-                  storyPoints: ticket.storyPoints,
-                  estimate: ticket.estimate,
-                  resolution: ticket.resolution,
-                  resolvedAt: ticket.resolvedAt,
-                  startDate: ticket.startDate,
-                  dueDate: ticket.dueDate,
-                  environment: ticket.environment,
-                  affectedVersion: ticket.affectedVersion,
-                  fixVersion: ticket.fixVersion,
-                  assigneeId: ticket.assigneeId,
-                  sprintId: ticket.sprintId,
-                  parentId: ticket.parentId,
-                  labels: ticket.labels,
-                  watchers: ticket.watchers,
-                },
-              }))
-              const serverTickets = await batchCreateTicketsAPI(entry.projectId, ticketsToCreate)
-              // Drop the tickets the server did not save and say how many failed
-              discardFailedCreates({
-                projectId: entry.projectId,
-                optimisticIds: redoTickets.map(({ ticket }) => ticket.id),
-                serverTickets,
-                verb: 'pasted',
-                optimisticToastId: redoPasteToastId,
-              })
-              const boardState = useBoardStore.getState()
-              const undoState = useUndoStore.getState()
-              for (const { ticket: tempTicket, columnId } of redoTickets) {
-                const serverTicket = serverTickets.get(tempTicket.id)
-                if (serverTicket) {
-                  boardState.removeTicket(entry.projectId, tempTicket.id)
-                  boardState.addTicket(entry.projectId, columnId, serverTicket)
-                  undoState.updatePastedTicketId(entry.projectId, tempTicket.id, serverTicket)
-                }
-              }
-            } catch (err) {
-              console.error('Failed to persist pasted tickets on redo:', err)
-              // Rollback on error
-              for (const { ticket } of redoTickets) {
-                redoRemoveTicket(entry.projectId, ticket.id)
-              }
-              rawToast.error('Failed to redo paste')
-            }
-          })()
-
-          const redoPasteTicketKeys = redoTickets.map(({ ticket }) => formatTicketId(ticket))
-          redoPasteToastId = showUndoRedoToast('success', {
-            title:
-              redoTickets.length === 1 ? 'Ticket pasted' : `${redoTickets.length} tickets pasted`,
-            description:
-              redoTickets.length === 1 ? redoPasteTicketKeys[0] : redoPasteTicketKeys.join(', '),
-            duration: getEffectiveDuration(5000),
+          // Redo paste = bring the pasted tickets back under the numbers they
+          // had. Holds the lock until the server has answered: a failed redo
+          // puts the entry back on the redo stack.
+          redoPasteTickets(entry).finally(() => {
+            useUndoStore.getState().setProcessing(false)
           })
-          redoStore.pushPaste(entry.projectId, redoTickets, true)
         } else if (entry.action.type === 'ticketCreate') {
-          const action = entry.action
-          // Redo ticket creation = add the ticket back
-          const { addTicket } = useBoardStore.getState()
-          addTicket(entry.projectId, action.columnId, action.ticket)
-
-          // Re-create on server (await to block next undo/redo)
-          redoStore.setProcessing(true)
-          createTicketAPI(entry.projectId, action.columnId, action.ticket)
-            .then((serverTicket) => {
-              const bs = useBoardStore.getState()
-              bs.removeTicket(entry.projectId, action.ticket.id)
-              bs.addTicket(entry.projectId, action.columnId, serverTicket)
-              useUndoStore.getState().updateTicketCreateEntry(action.ticket.id, serverTicket)
-              action.ticket = serverTicket
-            })
-            .catch((err) => {
-              console.error('Failed to recreate ticket on redo:', err)
-            })
-            .finally(() => {
-              useUndoStore.getState().setProcessing(false)
-            })
-
-          const ticketKey = formatTicketId(action.ticket)
-          showUndoRedoToast('success', {
-            title: 'Ticket created',
-            description: ticketKey,
-            duration: getEffectiveDuration(5000),
+          // Redo ticket creation = bring the ticket back under its own id and
+          // number (holds the lock to block the next undo/redo)
+          redoTicketCreate(entry).finally(() => {
+            useUndoStore.getState().setProcessing(false)
           })
-
-          redoStore.pushTicketCreate(entry.projectId, action.ticket, action.columnId, true)
         } else if (entry.action.type === 'sprintMove') {
           const action = entry.action
           // Redo sprint move = move tickets to target sprint again
@@ -1841,7 +1658,7 @@ export function KeyboardShortcuts() {
                 if (action.column.tickets.length > 0) {
                   deleteUrl.searchParams.set('moveTicketsTo', action.movedToColumnId)
                 }
-                await fetch(deleteUrl.toString(), {
+                await apiFetch(deleteUrl.toString(), {
                   method: 'DELETE',
                   headers: { ...(tabId && { 'X-Tab-Id': tabId }) },
                 })
@@ -1890,7 +1707,7 @@ export function KeyboardShortcuts() {
               if (!isDemoMode()) {
                 const tabId = getTabId()
                 for (const att of action.attachments) {
-                  const res = await fetch(
+                  const res = await apiFetch(
                     `/api/projects/${att.projectId}/tickets/${att.ticketId}/attachments`,
                     {
                       method: 'POST',
@@ -1940,7 +1757,7 @@ export function KeyboardShortcuts() {
               if (!isDemoMode()) {
                 const tabId = getTabId()
                 for (const att of action.attachments) {
-                  await fetch(
+                  await apiFetch(
                     `/api/projects/${att.projectId}/tickets/${att.ticketId}/attachments/${att.attachment.id}`,
                     {
                       method: 'DELETE',
@@ -2220,8 +2037,11 @@ export function KeyboardShortcuts() {
         }
 
         // Release processing lock for types that don't have their own async lock management
-        // (ticketCreate, columnRename, columnDelete, attachment*, link* handlers manage their own lock)
+        // (delete, paste, ticketCreate, columnRename, columnDelete, attachment*, link* handlers
+        // manage their own lock)
         const selfManagedTypes = [
+          'delete',
+          'paste',
           'ticketCreate',
           'columnCreate',
           'columnRename',

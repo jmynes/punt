@@ -6,6 +6,8 @@
 
 import { z } from 'zod/v4'
 import { Prisma } from '@/generated/prisma/client'
+import { isApiError } from '@/lib/api-errors'
+import { handleApiError } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
 import { buildSystemPrompt } from '@/lib/chat/context'
 import { getUserProvider, type StreamEvent } from '@/lib/chat/providers'
@@ -213,12 +215,7 @@ export async function POST(request: Request) {
     })
   } catch (error) {
     // Handle auth errors
-    if (error instanceof Error && error.message === 'Not authenticated') {
-      return new Response(JSON.stringify({ error: 'Not authenticated' }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    }
+    if (isApiError(error)) return handleApiError(error, 'start chat')
 
     return new Response(JSON.stringify({ error: 'Internal server error' }), {
       status: 500,

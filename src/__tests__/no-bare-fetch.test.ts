@@ -42,19 +42,6 @@ const ALLOWED: Record<string, { count: number; reason: string; pending?: boolean
       'the /api/auth/session probe that decides whether a 401 means the session is gone; ' +
       'sending it through apiFetch would feed its own answer back into the 401 handler',
   },
-  // Not legitimate, only not converted yet: both files are being changed in
-  // other open branches, and converting them here would conflict (PUNT-454
-  // item 4). Convert the calls and remove each entry once those have merged.
-  'src/components/keyboard-shortcuts.tsx': {
-    count: 5,
-    pending: true,
-    reason: 'still to be converted to apiFetch (file changed in another open branch)',
-  },
-  'src/components/admin/user-list.tsx': {
-    count: 1,
-    pending: true,
-    reason: 'still to be converted to apiFetch (file changed in another open branch)',
-  },
 }
 
 /** `fetch(` as a call of the global: not `apiFetch(`, `refetch(`, `.fetch(` or `prefetch(`. */

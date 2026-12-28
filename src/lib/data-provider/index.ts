@@ -78,6 +78,7 @@ export type {
   CreateProjectInput,
   CreateSprintInput,
   CreateTicketInput,
+  CreateTicketsItem,
   DashboardStats,
   DataProvider,
   ExtendSprintInput,
@@ -85,6 +86,7 @@ export type {
   MoveTicketInput,
   ProjectSummary,
   ProjectWithDetails,
+  RestoreTicketIdentity,
   RoleSummary,
   SearchTicketsParams,
   SprintSettings,
@@ -95,3 +97,4 @@ export type {
   UpdateTicketInput,
   UserSummary,
 } from './types'
+export { TicketBatchError } from './types'

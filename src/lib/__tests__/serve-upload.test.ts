@@ -124,6 +124,23 @@ describe('serveUpload', () => {
       expect(response.headers.get('Content-Disposition')).toBe('attachment')
     })
 
+    it.each([
+      ['forged.png', 'image/png'],
+      ['forged.txt', 'text/plain; charset=utf-8'],
+      ['forged.csv', 'text/csv; charset=utf-8'],
+      ['forged.pdf', 'application/pdf'],
+    ])(
+      'serves %s by its extension, never by its content, and forbids sniffing',
+      async (name, type) => {
+        await writeFile(join(root, name), '<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>')
+
+        const response = await get([name])
+
+        expect(response.headers.get('Content-Type')).toBe(type)
+        expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff')
+      },
+    )
+
     it('does not force a download for recognised types', async () => {
       const response = await get(['photo.webp'])
 

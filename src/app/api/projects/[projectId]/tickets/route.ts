@@ -12,63 +12,12 @@ import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
 import { TICKET_SELECT_FULL, transformTicket } from '@/lib/prisma-selects'
+import { createTicketSchema, insertTickets, validateTicketCreate } from '@/lib/ticket-create'
 import {
   resolveResolutionColumnCoupling,
   validateColumnInProject,
-  validateLabelsInProject,
-  validateMemberships,
-  validateParentForCreate,
-  validateProjectMembership,
-  validateSprintInProject,
-  validateSprintNotCompletedUnresolved,
 } from '@/lib/ticket-mutations-server'
-import {
-  allocateTicketNumberAndOrder,
-  TICKET_ALLOCATION_TRANSACTION_OPTIONS,
-} from '@/lib/ticket-number'
-import { type IssueType, type Priority, RESOLUTIONS } from '@/types'
-
-const createTicketSchema = z.object({
-  title: z.string().min(1),
-  description: z.string().nullable().optional(),
-  type: z.enum(['epic', 'story', 'task', 'bug', 'subtask']).default('task'),
-  priority: z.enum(['lowest', 'low', 'medium', 'high', 'highest', 'critical']).default('medium'),
-  columnId: z.string().min(1),
-  assigneeId: z.string().nullable().optional(),
-  reporterId: z.string().nullable().optional(),
-  sprintId: z.string().nullable().optional(),
-  parentId: z.string().nullable().optional(),
-  storyPoints: z.number().nullable().optional(),
-  estimate: z.string().nullable().optional(),
-  resolution: z.enum(RESOLUTIONS).nullable().optional(),
-  // For undo/restore operations - preserve original resolved timestamp
-  resolvedAt: z
-    .string()
-    .nullable()
-    .optional()
-    .transform((val) => (val ? new Date(val) : undefined)),
-  startDate: z
-    .string()
-    .nullable()
-    .optional()
-    .transform((val) => (val ? new Date(val) : null)),
-  dueDate: z
-    .string()
-    .nullable()
-    .optional()
-    .transform((val) => (val ? new Date(val) : null)),
-  environment: z.string().nullable().optional(),
-  affectedVersion: z.string().nullable().optional(),
-  fixVersion: z.string().nullable().optional(),
-  labelIds: z.array(z.string()).optional().default([]),
-  watcherIds: z.array(z.string()).optional().default([]),
-  // For undo/restore operations - preserve original creation timestamp
-  createdAt: z
-    .string()
-    .nullable()
-    .optional()
-    .transform((val) => (val ? new Date(val) : undefined)),
-})
+import { TICKET_ALLOCATION_TRANSACTION_OPTIONS } from '@/lib/ticket-number'
 
 /**
  * GET /api/projects/[projectId]/tickets - List all tickets for a project
@@ -140,143 +89,15 @@ export async function POST(
       return validationError(parsed)
     }
 
-    const { labelIds, watcherIds, reporterId, ...ticketData } = parsed.data
-
-    // Determine creatorId: use reporterId if provided, otherwise default to authenticated user
-    const creatorId = reporterId ?? user.id
-
-    // Verify column belongs to project
-    const column = await validateColumnInProject(ticketData.columnId, projectId)
-    if (!column) {
-      return badRequestError('Column not found or does not belong to project')
+    // Column, reporter, parent, assignee, watchers, labels and sprint must fit the project
+    const invalid = await validateTicketCreate(parsed.data, projectId)
+    if (invalid) {
+      return badRequestError(invalid)
     }
 
-    // Validate reporterId is a project member (if provided)
-    if (reporterId) {
-      const membership = await validateProjectMembership(reporterId, projectId)
-      if (!membership) {
-        return badRequestError('Reporter must be a project member')
-      }
-    }
-
-    // Validate parentId: prevent subtasks from having subtasks (max 1 level deep)
-    if (ticketData.parentId) {
-      const parentError = await validateParentForCreate(ticketData.parentId, projectId)
-      if (parentError) {
-        return badRequestError(parentError)
-      }
-    }
-
-    // Validate assigneeId is a project member (if provided)
-    if (ticketData.assigneeId) {
-      const membership = await validateProjectMembership(ticketData.assigneeId, projectId)
-      if (!membership) {
-        return badRequestError('Assignee must be a project member')
-      }
-    }
-
-    // Validate all watcherIds are project members (if provided)
-    if (watcherIds.length > 0) {
-      const invalidWatchers = await validateMemberships(watcherIds, projectId)
-      if (invalidWatchers.length > 0) {
-        return badRequestError('All watchers must be project members')
-      }
-    }
-
-    // Validate all labelIds belong to this project (if provided)
-    if (labelIds.length > 0) {
-      const invalidLabels = await validateLabelsInProject(labelIds, projectId)
-      if (invalidLabels.length > 0) {
-        return badRequestError('Label not found or does not belong to project')
-      }
-    }
-
-    // Validate sprintId belongs to this project (if provided)
-    if (ticketData.sprintId) {
-      const sprint = await validateSprintInProject(ticketData.sprintId, projectId)
-      if (!sprint) {
-        return badRequestError('Sprint not found or does not belong to project')
-      }
-    }
-
-    // Validate: prevent assigning unresolved tickets to completed sprints
-    if (ticketData.sprintId) {
-      const sprintError = await validateSprintNotCompletedUnresolved(
-        ticketData.sprintId,
-        projectId,
-        ticketData.resolution ?? null,
-      )
-      if (sprintError) {
-        return badRequestError(sprintError)
-      }
-    }
-
-    // Create ticket with atomic ticket number generation
+    // Create the ticket with the next number in the project
     const ticket = await db.$transaction(async (tx) => {
-      // Look up agent info for snapshot fields if this is an MCP request
-      let agentSnapshot: { name: string; ownerName: string } | null = null
-      if (user.agentId) {
-        const agent = await tx.agent.findUnique({
-          where: { id: user.agentId },
-          select: { name: true, owner: { select: { name: true } } },
-        })
-        if (agent) {
-          agentSnapshot = {
-            name: agent.name,
-            ownerName: agent.owner.name ?? 'Unknown',
-          }
-        }
-      }
-
-      // Next number in the project and next position in the column. This locks
-      // the project so tickets created at the same moment do not get the same
-      // ones; it runs right before the insert to keep the lock short.
-      const { number: nextNumber, order: nextOrder } = await allocateTicketNumberAndOrder(
-        tx,
-        projectId,
-        ticketData.columnId,
-      )
-
-      // Create the ticket
-      const newTicket = await tx.ticket.create({
-        data: {
-          ...ticketData,
-          number: nextNumber,
-          order: nextOrder,
-          projectId,
-          creatorId,
-          // Attribute to agent if this is an MCP request
-          createdByAgentId: user.agentId ?? null,
-          // Snapshot fields for historical record (persists even if agent is revoked)
-          createdByAgentIdSnapshot: user.agentId ?? null, // Original agent ID, never cleared
-          createdByAgentName: agentSnapshot?.name ?? null,
-          createdByAgentOwnerName: agentSnapshot?.ownerName ?? null,
-          type: ticketData.type as IssueType,
-          priority: ticketData.priority as Priority,
-          // Set resolvedAt: use provided value (for restore), or current time if resolution exists
-          resolvedAt: ticketData.resolvedAt ?? (ticketData.resolution ? new Date() : undefined),
-          labels: labelIds.length > 0 ? { connect: labelIds.map((id) => ({ id })) } : undefined,
-          watchers:
-            watcherIds.length > 0
-              ? {
-                  create: watcherIds.map((userId) => ({ userId })),
-                }
-              : undefined,
-        },
-        select: TICKET_SELECT_FULL,
-      })
-
-      // Create sprint history entry if ticket is assigned to a sprint
-      if (newTicket.sprintId) {
-        await tx.ticketSprintHistory.create({
-          data: {
-            ticketId: newTicket.id,
-            sprintId: newTicket.sprintId,
-            entryType: 'added',
-          },
-        })
-      }
-
+      const [newTicket] = await insertTickets(tx, user, projectId, [parsed.data])
       return newTicket
     }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
 

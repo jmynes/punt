@@ -1,6 +1,12 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { badRequestError, handleApiError, notFoundError, validationError } from '@/lib/api-utils'
+import {
+  badRequestError,
+  handleApiError,
+  notFoundError,
+  uniqueConflictToNull,
+  validationError,
+} from '@/lib/api-utils'
 import { logTicketActivity } from '@/lib/audit'
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
@@ -169,20 +175,27 @@ export async function POST(
     }
 
     // Create the link
-    const link = await db.ticketLink.create({
-      data: {
-        fromTicketId: ticketId,
-        toTicketId: targetTicketId,
-        linkType,
-      },
-      select: {
-        id: true,
-        linkType: true,
-        toTicket: {
-          select: LINKED_TICKET_SELECT,
+    const link = await uniqueConflictToNull(
+      db.ticketLink.create({
+        data: {
+          fromTicketId: ticketId,
+          toTicketId: targetTicketId,
+          linkType,
         },
-      },
-    })
+        select: {
+          id: true,
+          linkType: true,
+          toTicket: {
+            select: LINKED_TICKET_SELECT,
+          },
+        },
+      }),
+    )
+
+    if (!link) {
+      // A concurrent request created this link between the check above and this insert
+      return badRequestError('This link already exists')
+    }
 
     // Log activity on both tickets (fire-and-forget)
     // Fetch project key for activity messages

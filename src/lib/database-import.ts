@@ -33,6 +33,7 @@ import {
   type ExportOptionsType,
 } from '@/lib/schemas/database-export'
 import { backfillSprintNumbers } from '@/lib/sprint-number'
+import { syncTicketNumberCounter } from '@/lib/ticket-number'
 import { decryptTotpSecret, reencryptTotpSecret } from '@/lib/totp'
 
 export interface ImportResult {
@@ -822,6 +823,13 @@ export async function importDatabase(
             })
           }
         }
+      }
+
+      // Every project's ticket counter must be past its highest ticket number,
+      // or the next ticket would reuse a number. Backups from before the
+      // counter existed do not carry it, and one that does may be behind.
+      for (const project of dataToImport.projects) {
+        await syncTicketNumberCounter(tx, project.id)
       }
 
       // Step 12: Import TicketLinks

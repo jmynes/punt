@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { setUnauthorizedListener } from '@/lib/base-path'
 import { APIDataProvider } from '../api-provider'
+import { TicketBatchError } from '../types'
 
 // withBasePath is kept real (NEXT_PUBLIC_BASE_PATH is empty in tests, so it
 // returns the path unchanged). Only the network boundary is mocked.
@@ -318,6 +319,75 @@ describe('APIDataProvider URL/method/body contract', () => {
     expect(init.method ?? 'GET').toBe(method ?? 'GET')
     if (body !== undefined) {
       expect(JSON.parse(init.body as string)).toEqual(body)
+    }
+  })
+})
+
+describe('APIDataProvider.createTickets', () => {
+  const tickets = [
+    { title: 'A', columnId: 'c1' },
+    { title: 'B', columnId: 'c1', restore: { id: 't-9', number: 9 } },
+  ]
+
+  it('sends every ticket in one request to the batch endpoint', async () => {
+    fetchMock.mockImplementation(async () =>
+      jsonResponse({ tickets: [{ id: 'srv-a' }, { id: 't-9' }] }, 201),
+    )
+
+    const created = await new APIDataProvider('tab-3').createTickets('p1', tickets)
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [url, init] = lastCall()
+    expect(url).toBe('/api/projects/p1/tickets/batch')
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body as string)).toEqual({ tickets })
+    expect((init.headers as Record<string, string>)['X-Tab-Id']).toBe('tab-3')
+    expect(created.map((t) => t.id)).toEqual(['srv-a', 't-9'])
+  })
+
+  it('throws the server message with the position of the ticket that was refused', async () => {
+    fetchMock.mockImplementation(async () =>
+      jsonResponse({ error: 'Assignee must be a project member', index: 1 }, 400),
+    )
+
+    const error = await new APIDataProvider().createTickets('p1', tickets).catch((e) => e)
+
+    expect(error).toBeInstanceOf(TicketBatchError)
+    expect(error.message).toBe('Assignee must be a project member')
+    expect(error.index).toBe(1)
+  })
+
+  it('throws without a position when the server names no ticket', async () => {
+    fetchMock.mockImplementation(async () =>
+      jsonResponse({ error: 'PUNT-9 cannot be restored: its number is in use' }, 409),
+    )
+
+    const error = await new APIDataProvider().createTickets('p1', tickets).catch((e) => e)
+
+    expect(error).toBeInstanceOf(TicketBatchError)
+    expect(error.message).toContain('PUNT-9 cannot be restored')
+    expect(error.index).toBeUndefined()
+  })
+
+  it('throws when the answer does not have one ticket per ticket sent', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse({ tickets: [{ id: 'srv-a' }] }, 201))
+
+    await expect(new APIDataProvider().createTickets('p1', tickets)).rejects.toThrow(
+      TicketBatchError,
+    )
+  })
+
+  it('reports a 401 to the unauthorized listener', async () => {
+    const listener = vi.fn()
+    setUnauthorizedListener(listener)
+    fetchMock.mockImplementation(async () => jsonResponse({ error: 'Unauthorized' }, 401))
+    try {
+      await expect(new APIDataProvider().createTickets('p1', tickets)).rejects.toThrow(
+        'Unauthorized',
+      )
+      expect(listener).toHaveBeenCalled()
+    } finally {
+      setUnauthorizedListener(null)
     }
   })
 })

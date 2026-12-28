@@ -1,6 +1,7 @@
 import 'dotenv/config'
 import bcrypt from 'bcryptjs'
 import { createPrismaClient } from '../src/lib/prisma-client'
+import { backfillTicketNumberCounters } from '../src/lib/ticket-number'
 
 const prisma = createPrismaClient()
 
@@ -471,6 +472,10 @@ async function main() {
       },
     }),
   ])
+
+  // The tickets were inserted with numbers of their own: move the project's
+  // counter past them so the app continues after the highest
+  await backfillTicketNumberCounters(prisma)
 
   console.log(`\nCreated ${tickets.length} tickets:`)
   console.log('  - 2 in Done (Sprint 1)')

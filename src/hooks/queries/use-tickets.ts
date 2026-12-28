@@ -4,9 +4,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
-import { getDataProvider } from '@/lib/data-provider'
+import { getDataProvider, type RestoreTicketIdentity } from '@/lib/data-provider'
 import { isDemoMode } from '@/lib/demo'
-import { toCreateTicketInput, toUpdateTicketInput } from '@/lib/ticket-mutations'
+import { areServerIds } from '@/lib/temp-id'
+import {
+  toCreateTicketInput,
+  toRestoreTicketInput,
+  toUpdateTicketInput,
+} from '@/lib/ticket-mutations'
 import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
 import type {
@@ -305,38 +310,41 @@ export async function updateTicketAPI(
   return provider.updateTicket(projectId, ticketId, apiUpdates)
 }
 
+/** One ticket of `batchCreateTicketsAPI`. */
+export interface BatchCreateTicket {
+  /** The id the ticket is shown under while the request is in flight */
+  tempId: string
+  columnId: string
+  ticketData: Partial<TicketWithRelations> & { title: string }
+  /**
+   * Set to bring a deleted ticket back under the id and number it had
+   * (undo of a delete, redo of a create or paste) instead of creating a new one
+   */
+  restore?: RestoreTicketIdentity
+}
+
 /**
- * Batch create tickets via API (for paste operations)
- * Creates tickets in parallel for performance
+ * Create or restore several tickets with one request (paste, redo of a paste
+ * or create, undo of a delete). All of them are saved, numbered in the order
+ * given, or none is: on failure this throws and nothing was created.
+ *
  * Returns map of temp ID -> server ticket for replacing optimistic tickets
  */
 export async function batchCreateTicketsAPI(
   projectId: string,
-  tickets: Array<{
-    tempId: string
-    columnId: string
-    ticketData: Partial<TicketWithRelations> & { title: string }
-  }>,
+  tickets: BatchCreateTicket[],
 ): Promise<Map<string, TicketWithRelations>> {
-  const results = new Map<string, TicketWithRelations>()
+  if (tickets.length === 0) return new Map()
 
-  // Create in parallel for better performance
-  const promises = tickets.map(async ({ tempId, columnId, ticketData }) => {
-    const serverTicket = await createTicketAPI(projectId, columnId, ticketData)
-    return { tempId, serverTicket }
-  })
+  const provider = getDataProvider(getTabId())
+  const inputs = tickets.map(({ columnId, ticketData, restore }) =>
+    restore
+      ? toRestoreTicketInput(columnId, ticketData, restore)
+      : toCreateTicketInput(columnId, ticketData),
+  )
+  const serverTickets = await provider.createTickets(projectId, inputs)
 
-  const settled = await Promise.allSettled(promises)
-
-  for (const result of settled) {
-    if (result.status === 'fulfilled') {
-      results.set(result.value.tempId, result.value.serverTicket)
-    } else {
-      console.error('Failed to create ticket:', result.reason)
-    }
-  }
-
-  return results
+  return new Map(tickets.map(({ tempId }, index) => [tempId, serverTickets[index]]))
 }
 
 /**
@@ -546,7 +554,8 @@ export function useTicketSprintHistory(projectId: string, ticketId: string | und
       }
       return res.json()
     },
-    enabled: !!projectId && !!ticketId,
+    // Not while either id is an optimistic placeholder (see @/lib/temp-id)
+    enabled: areServerIds(projectId, ticketId),
     staleTime: 1000 * 60 * 5, // 5 minutes - history changes rarely
   })
 }

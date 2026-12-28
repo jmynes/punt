@@ -1,6 +1,6 @@
 import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
-import { sniffRasterImageType } from '../image-processing'
+import { processAvatarImage, processLogoImage, sniffRasterImageType } from '../image-processing'
 
 function rasterImage() {
   return sharp({
@@ -37,5 +37,29 @@ describe('sniffRasterImageType', () => {
   it('returns null for formats sharp can decode but uploads do not allow', async () => {
     expect(sniffRasterImageType(await rasterImage().tiff().toBuffer())).toBeNull()
     expect(sniffRasterImageType(await rasterImage().avif().toBuffer())).toBeNull()
+  })
+})
+
+describe.each([
+  ['processAvatarImage', processAvatarImage],
+  ['processLogoImage', processLogoImage],
+])('%s', (_name, processImage) => {
+  it('re-encodes a real raster image as WebP', async () => {
+    const output = await processImage(await rasterImage().png().toBuffer())
+
+    expect((await sharp(output).metadata()).format).toBe('webp')
+  })
+
+  it.each([
+    ['SVG', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>')],
+    ['plain text', Buffer.from('hello')],
+  ])('refuses %s instead of handing it to sharp', async (_content, input) => {
+    await expect(processImage(input)).rejects.toThrow('not a supported raster image')
+  })
+
+  it('refuses a TIFF, which sharp could decode', async () => {
+    await expect(processImage(await rasterImage().tiff().toBuffer())).rejects.toThrow(
+      'not a supported raster image',
+    )
   })
 })

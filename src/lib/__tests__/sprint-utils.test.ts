@@ -10,6 +10,7 @@ import {
   calculateSprintProgress,
   defaultSprintName,
   formatDaysRemaining,
+  getBurndownSeriesEnd,
   getCompletedTickets,
   getDaysRemaining,
   getEditableSprintName,
@@ -747,6 +748,68 @@ describe('Sprint Utils', () => {
 
     it('should return the status itself for unknown status', () => {
       expect(getSprintStatusLabel('custom')).toBe('custom')
+    })
+  })
+
+  describe('getBurndownSeriesEnd', () => {
+    const now = new Date(2026, 5, 20, 9, 30)
+    const day = (date: number, hours = 12) => new Date(2026, 5, date, hours)
+    const endOf = (date: number) => new Date(2026, 5, date, 23, 59, 59, 999)
+
+    it('ends a sprint completed early on its completion day', () => {
+      const sprint = {
+        status: 'completed',
+        startDate: day(1),
+        endDate: day(25),
+        completedAt: day(10, 8),
+      }
+      expect(getBurndownSeriesEnd(sprint, now)).toEqual(endOf(10))
+    })
+
+    it('ends a sprint completed late on its completion day', () => {
+      const sprint = {
+        status: 'completed',
+        startDate: day(1),
+        endDate: day(10),
+        completedAt: day(15, 23),
+      }
+      expect(getBurndownSeriesEnd(sprint, now)).toEqual(endOf(15))
+    })
+
+    it('never ends a completed sprint before its start day', () => {
+      const sprint = {
+        status: 'completed',
+        startDate: day(12),
+        endDate: day(25),
+        completedAt: day(10),
+      }
+      expect(getBurndownSeriesEnd(sprint, now)).toEqual(endOf(12))
+    })
+
+    it('ends an active sprint today, before and after its planned end', () => {
+      const running = { status: 'active', startDate: day(1), endDate: day(25), completedAt: null }
+      const overdue = { status: 'active', startDate: day(1), endDate: day(10), completedAt: null }
+      expect(getBurndownSeriesEnd(running, now)).toEqual(endOf(20))
+      expect(getBurndownSeriesEnd(overdue, now)).toEqual(endOf(20))
+    })
+
+    it('ends today when there is no planned end date', () => {
+      const sprint = { status: 'active', startDate: day(1), endDate: null, completedAt: null }
+      expect(getBurndownSeriesEnd(sprint, now)).toEqual(endOf(20))
+    })
+
+    it('uses the planned end, capped at today, without a completion date', () => {
+      const past = { status: 'completed', startDate: day(1), endDate: day(10), completedAt: null }
+      const future = { status: 'completed', startDate: day(1), endDate: day(25), completedAt: null }
+      const planning = {
+        status: 'planning',
+        startDate: day(1),
+        endDate: day(10),
+        completedAt: null,
+      }
+      expect(getBurndownSeriesEnd(past, now)).toEqual(endOf(10))
+      expect(getBurndownSeriesEnd(future, now)).toEqual(endOf(20))
+      expect(getBurndownSeriesEnd(planning, now)).toEqual(endOf(10))
     })
   })
 })

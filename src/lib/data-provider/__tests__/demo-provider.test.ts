@@ -395,3 +395,50 @@ describe('delegations to demoStorage', () => {
     expect(store.deleteSprint).toHaveBeenCalledWith('p1', 's1')
   })
 })
+
+describe('createTickets', () => {
+  it('creates the tickets one after the other and returns them in request order', async () => {
+    const created = await new DemoDataProvider().createTickets('p1', [
+      { title: 'A', columnId: 'c1' },
+      { title: 'B', columnId: 'c2' },
+    ])
+
+    expect(created.map((t) => t.title)).toEqual(['A', 'B'])
+    expect(store.createTicket.mock.calls.map((call) => call[1])).toEqual(['c1', 'c2'])
+  })
+
+  it('passes the identity of a restored ticket on to storage', async () => {
+    await new DemoDataProvider().createTickets('p1', [
+      { title: 'A', columnId: 'c1', restore: { id: 'demo-ticket-7', number: 7 } },
+      { title: 'B', columnId: 'c1' },
+    ])
+
+    expect(store.createTicket.mock.calls[0][3]).toEqual({ id: 'demo-ticket-7', number: 7 })
+    expect(store.createTicket.mock.calls[1][3]).toBeUndefined()
+  })
+
+  it('creates nothing when a restored ticket still exists', async () => {
+    store.getTickets.mockReturnValue([createMockTicket({ id: 'demo-ticket-7', number: 7 })])
+
+    await expect(
+      new DemoDataProvider().createTickets('p1', [
+        { title: 'new', columnId: 'c1' },
+        { title: 'A', columnId: 'c1', restore: { id: 'demo-ticket-7', number: 7 } },
+      ]),
+    ).rejects.toThrow('cannot be restored')
+
+    expect(store.createTicket).not.toHaveBeenCalled()
+  })
+
+  it('creates nothing when the number of a restored ticket is in use', async () => {
+    store.getTickets.mockReturnValue([createMockTicket({ id: 'other', number: 7 })])
+
+    await expect(
+      new DemoDataProvider().createTickets('p1', [
+        { title: 'A', columnId: 'c1', restore: { id: 'demo-ticket-7', number: 7 } },
+      ]),
+    ).rejects.toThrow('cannot be restored')
+
+    expect(store.createTicket).not.toHaveBeenCalled()
+  })
+})

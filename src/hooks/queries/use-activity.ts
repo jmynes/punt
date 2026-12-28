@@ -3,6 +3,7 @@
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
+import { areServerIds } from '@/lib/temp-id'
 import type { UserSummary } from '@/types'
 
 /** Activity value can be a string, user object (for assignee), or null */
@@ -103,6 +104,7 @@ export function useTicketActivity(projectId: string, ticketId: string) {
     },
     initialPageParam: null as string | null,
     getNextPageParam: (lastPage) => lastPage.nextCursor,
-    enabled: !!projectId && !!ticketId,
+    // Not while either id is an optimistic placeholder (see @/lib/temp-id)
+    enabled: areServerIds(projectId, ticketId),
   })
 }

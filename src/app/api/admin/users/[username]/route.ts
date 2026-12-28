@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { uniqueConflictToNull } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { DEMO_TEAM_MEMBERS, DEMO_USER, isDemoMode } from '@/lib/demo/demo-config'
@@ -83,14 +84,26 @@ const membershipChangesSchema = z.object({
 
 type MembershipChanges = z.infer<typeof membershipChangesSchema>
 
-const updateUserSchema = z.object({
-  name: z.string().min(1).optional(),
-  email: z.string().email().optional(),
-  password: z.string().optional(),
-  isSystemAdmin: z.boolean().optional(),
-  isActive: z.boolean().optional(),
-  revertMemberships: membershipChangesSchema.optional(),
-})
+const updateUserSchema = z
+  .object({
+    name: z.string().min(1).optional(),
+    email: z.string().email().optional(),
+    password: z.string().optional(),
+    isSystemAdmin: z.boolean().optional(),
+    isActive: z.boolean().optional(),
+    revertMemberships: membershipChangesSchema.optional(),
+    /**
+     * With `isSystemAdmin: true`: set the admin flag only and leave the user's
+     * project memberships exactly as they are. Sent when a "Remove admin" is
+     * undone, which must not re-run the add-to-every-project side effect of a
+     * promotion.
+     */
+    keepMemberships: z.boolean().optional(),
+  })
+  .refine((data) => data.keepMemberships === undefined || data.isSystemAdmin === true, {
+    message: 'keepMemberships is only valid together with isSystemAdmin: true',
+    path: ['keepMemberships'],
+  })
 
 /**
  * Undo the membership side effects of a promotion to system admin: delete the
@@ -374,32 +387,45 @@ export async function PATCH(
     // Update user
     // If password is being changed, also update passwordChangedAt to invalidate existing sessions
     // and clear totpLastUsedAt to prevent replay protection from blocking the new login
-    const user = await db.user.update({
-      where: { id: existingUser.id },
-      data: {
-        ...(updates.name && { name: updates.name }),
-        ...(updates.email && { email: updates.email }),
-        ...(passwordHash && { passwordHash, passwordChangedAt: new Date(), totpLastUsedAt: null }),
-        ...(updates.isSystemAdmin !== undefined && { isSystemAdmin: updates.isSystemAdmin }),
-        ...(updates.isActive !== undefined && { isActive: updates.isActive }),
-      },
-      select: {
-        id: true,
-        username: true,
-        email: true,
-        name: true,
-        avatar: true,
-        isSystemAdmin: true,
-        isActive: true,
-        createdAt: true,
-        updatedAt: true,
-      },
-    })
+    const user = await uniqueConflictToNull(
+      db.user.update({
+        where: { id: existingUser.id },
+        data: {
+          ...(updates.name && { name: updates.name }),
+          ...(updates.email && { email: updates.email }),
+          ...(passwordHash && {
+            passwordHash,
+            passwordChangedAt: new Date(),
+            totpLastUsedAt: null,
+          }),
+          ...(updates.isSystemAdmin !== undefined && { isSystemAdmin: updates.isSystemAdmin }),
+          ...(updates.isActive !== undefined && { isActive: updates.isActive }),
+        },
+        select: {
+          id: true,
+          username: true,
+          email: true,
+          name: true,
+          avatar: true,
+          isSystemAdmin: true,
+          isActive: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      }),
+    )
+
+    if (!user) {
+      // A concurrent request took the email between the check above and this update
+      return NextResponse.json({ error: 'Email already in use' }, { status: 400 })
+    }
 
     // If user became a system admin, ensure they have Admin role in all projects.
     // Record what changed so the client can undo exactly this promotion.
+    // Skipped for the undo of a "Remove admin" (keepMemberships): that only
+    // restores the flag, since removing admin did not touch the memberships.
     let membershipChanges: MembershipChanges | undefined
-    if (becomingSystemAdmin) {
+    if (becomingSystemAdmin && !updates.keepMemberships) {
       membershipChanges = { created: [], promoted: [] }
       // Get existing memberships with their role info
       const existingMemberships = await db.projectMember.findMany({

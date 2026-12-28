@@ -18,6 +18,7 @@ export const sprintKeys = {
   byProject: (projectId: string) => ['sprints', 'project', projectId] as const,
   detail: (projectId: string, sprintId: string) => ['sprints', projectId, sprintId] as const,
   active: (projectId: string) => ['sprints', 'active', projectId] as const,
+  allSettings: ['sprints', 'settings'] as const,
   settings: (projectId: string) => ['sprints', 'settings', projectId] as const,
   nextNumber: (projectId: string) => ['sprints', 'next-number', projectId] as const,
 }

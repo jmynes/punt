@@ -13,7 +13,12 @@
  * pulling '@/lib/db' into client bundles.
  */
 
-import type { CreateTicketInput, UpdateTicketInput } from '@/lib/data-provider'
+import type {
+  CreateTicketInput,
+  CreateTicketsItem,
+  RestoreTicketIdentity,
+  UpdateTicketInput,
+} from '@/lib/data-provider'
 import type { IssueType, Priority, TicketWithRelations } from '@/types'
 
 // =============================================================================
@@ -110,6 +115,33 @@ export function toCreateTicketInput(
     dueDate: ticketData.dueDate ?? null,
     labelIds: ticketData.labelIds ?? ticketData.labels?.map((l) => l.id) ?? [],
     createdAt: ticketData.createdAt ?? null,
+  }
+}
+
+/**
+ * Convert a deleted ticket to the batch item that brings it back under its own
+ * id and number. Unlike a new ticket, a restored one must come back as it was,
+ * so this also carries the fields `toCreateTicketInput` leaves out.
+ *
+ * Used by undo of a delete and redo of a create or paste.
+ */
+export function toRestoreTicketInput(
+  columnId: string,
+  ticket: CreateTicketData & {
+    environment?: string | null
+    affectedVersion?: string | null
+    fixVersion?: string | null
+    watchers?: { id: string }[]
+  },
+  identity: RestoreTicketIdentity,
+): CreateTicketsItem {
+  return {
+    ...toCreateTicketInput(columnId, ticket),
+    environment: ticket.environment ?? null,
+    affectedVersion: ticket.affectedVersion ?? null,
+    fixVersion: ticket.fixVersion ?? null,
+    watcherIds: ticket.watchers?.map((w) => w.id) ?? [],
+    restore: identity,
   }
 }
 

@@ -180,6 +180,39 @@ export function isSprintActive(sprint: SprintSummary): boolean {
 }
 
 /**
+ * The last day a sprint's burndown series covers (end of that day, local time).
+ *
+ * - Completed sprint: the day it was completed, whether that was before or
+ *   after the planned end date (never before the start day).
+ * - Active sprint: today, also when it is past its planned end date.
+ * - Anything else (a sprint in planning, or a completed sprint with no
+ *   completion date): the planned end date, but never later than today.
+ *
+ * @param sprint - Status and dates of the sprint; `startDate` must be set
+ * @param now - Current time (injectable for tests)
+ */
+export function getBurndownSeriesEnd(
+  sprint: { status: string; startDate: Date; endDate: Date | null; completedAt: Date | null },
+  now: Date = new Date(),
+): Date {
+  const endOfDay = (date: Date) => {
+    const end = new Date(date)
+    end.setHours(23, 59, 59, 999)
+    return end
+  }
+  const today = endOfDay(now)
+
+  if (sprint.status === 'completed' && sprint.completedAt) {
+    return new Date(
+      Math.max(endOfDay(sprint.completedAt).getTime(), endOfDay(sprint.startDate).getTime()),
+    )
+  }
+  if (sprint.status === 'active' || !sprint.endDate) return today
+
+  return new Date(Math.min(endOfDay(sprint.endDate).getTime(), today.getTime()))
+}
+
+/**
  * Calculate days remaining until sprint end.
  * Compares calendar dates (ignoring time) so that "ends today" = 0.
  * Returns negative number if sprint is past end date.

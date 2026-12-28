@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { handleApiError, uniqueConflictToNull } from '@/lib/api-utils'
 import {
   requireAuth,
   requireMembership,
@@ -51,16 +52,7 @@ export async function GET(
 
     return NextResponse.json(labels)
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message.startsWith('Forbidden:')) {
-        return NextResponse.json({ error: error.message }, { status: 403 })
-      }
-    }
-    console.error('Failed to fetch labels:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'fetch labels')
   }
 }
 
@@ -106,14 +98,27 @@ export async function POST(
     const existingCount = await db.label.count({ where: { projectId } })
     const assignedColor = color || LABEL_COLORS[existingCount % LABEL_COLORS.length]
 
-    const label = await db.label.create({
-      data: {
-        name,
-        color: assignedColor,
-        projectId,
-      },
-      select: LABEL_SELECT,
-    })
+    const label = await uniqueConflictToNull(
+      db.label.create({
+        data: {
+          name,
+          color: assignedColor,
+          projectId,
+        },
+        select: LABEL_SELECT,
+      }),
+    )
+
+    if (!label) {
+      // A concurrent request created this label between the check above and
+      // this insert: return that label, as the check would have
+      const concurrentLabel = await db.label.findFirst({
+        where: { projectId, name: { equals: name, mode: 'insensitive' } },
+        select: LABEL_SELECT,
+      })
+      if (concurrentLabel) return NextResponse.json(concurrentLabel)
+      return NextResponse.json({ error: 'A label with this name already exists' }, { status: 409 })
+    }
 
     // Emit real-time event for other clients
     const tabId = request.headers.get('X-Tab-Id') || undefined
@@ -128,15 +133,6 @@ export async function POST(
 
     return NextResponse.json(label, { status: 201 })
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message.startsWith('Forbidden:')) {
-        return NextResponse.json({ error: error.message }, { status: 403 })
-      }
-    }
-    console.error('Failed to create label:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'create label')
   }
 }

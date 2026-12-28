@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { uniqueConflictToNull } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { DEMO_USER, isDemoMode } from '@/lib/demo/demo-config'
@@ -168,22 +169,29 @@ export async function PATCH(request: Request) {
     const isVerificationEnabled = await isEmailFeatureEnabled('verification')
 
     // Update email (clear emailVerified if verification is enabled)
-    const updatedUser = await db.user.update({
-      where: { id: currentUser.id },
-      data: {
-        email,
-        emailVerified: isVerificationEnabled ? null : undefined,
-      },
-      select: {
-        id: true,
-        email: true,
-        name: true,
-        avatar: true,
-        isSystemAdmin: true,
-        createdAt: true,
-        updatedAt: true,
-      },
-    })
+    const updatedUser = await uniqueConflictToNull(
+      db.user.update({
+        where: { id: currentUser.id },
+        data: {
+          email,
+          emailVerified: isVerificationEnabled ? null : undefined,
+        },
+        select: {
+          id: true,
+          email: true,
+          name: true,
+          avatar: true,
+          isSystemAdmin: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      }),
+    )
+
+    if (!updatedUser) {
+      // A concurrent request took the email between the check above and this update
+      return NextResponse.json({ error: 'Email already in use' }, { status: 400 })
+    }
 
     // Send verification email if enabled
     if (isVerificationEnabled) {

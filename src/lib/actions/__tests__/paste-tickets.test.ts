@@ -182,22 +182,58 @@ describe('pasteTickets', () => {
       })
     })
 
-    it('rolls back the optimistic ticket and shows an error when persistence fails', async () => {
-      mockBatchCreate.mockRejectedValue(new Error('boom'))
-      const result = pasteTickets({ projectId: PROJECT_ID, columns, copiedIds: ['ticket-1'] })
-      const tempId = result.newTickets[0].ticket.id
+    it('sends all pasted tickets in one request, in the order they were copied', async () => {
+      const others = ['B', 'C'].map((title, i) =>
+        createMockTicket({ id: `ticket-${i + 2}`, number: i + 2, columnId: 'col-1', title }),
+      )
+      columns = seedColumns([original, ...others])
+      useBoardStore.setState({ projects: { [PROJECT_ID]: columns }, _hasHydrated: true })
 
-      await vi.waitFor(() => {
-        expect(showToast.error).toHaveBeenCalledWith('Failed to paste tickets')
+      pasteTickets({
+        projectId: PROJECT_ID,
+        columns,
+        copiedIds: ['ticket-3', 'ticket-1', 'ticket-2'],
       })
-      const ids = useBoardStore
-        .getState()
-        .getColumns(PROJECT_ID)
-        .flatMap((c) => c.tickets.map((t) => t.id))
-      expect(ids).not.toContain(tempId)
+
+      expect(mockBatchCreate).toHaveBeenCalledTimes(1)
+      const [projectId, toCreate] = mockBatchCreate.mock.calls[0]
+      expect(projectId).toBe(PROJECT_ID)
+      expect(toCreate.map((t) => t.ticketData.title)).toEqual([
+        'C (copy)',
+        'Original (copy)',
+        'B (copy)',
+      ])
+      // A paste makes new tickets: it must not ask for anyone's number
+      expect(toCreate.every((t) => t.restore === undefined)).toBe(true)
     })
 
-    describe('when the server saves only some of the tickets', () => {
+    it('shows the numbers the server gave when they differ from the ones shown at first', async () => {
+      vi.mocked(showUndoRedoToast).mockReturnValue('pasted-toast')
+      // The board's highest number is 1, but numbers 2..8 were used and deleted
+      mockBatchCreate.mockImplementation(async (_projectId, toCreate) => {
+        const map = new Map<string, TicketWithRelations>()
+        for (const { tempId, columnId } of toCreate) {
+          map.set(tempId, createMockTicket({ id: `server-${tempId}`, number: 9, columnId }))
+        }
+        return map
+      })
+
+      pasteTickets({ projectId: PROJECT_ID, columns, copiedIds: ['ticket-1'] })
+      expect(vi.mocked(showUndoRedoToast).mock.calls[0][1].description).toBe('PUNT-2')
+
+      await vi.waitFor(() => {
+        expect(showUndoRedoToast).toHaveBeenCalledTimes(2)
+      })
+      expect(vi.mocked(showUndoRedoToast).mock.calls[1][1]).toMatchObject({
+        id: 'pasted-toast',
+        title: 'Ticket pasted',
+        description: 'PUNT-9',
+      })
+      const entry = useUndoStore.getState().undoStack[0]
+      expect(entry.action.type === 'paste' && entry.action.tickets[0].ticket.number).toBe(9)
+    })
+
+    describe('when the server refuses the paste', () => {
       const boardTitles = () =>
         useBoardStore
           .getState()
@@ -205,26 +241,14 @@ describe('pasteTickets', () => {
           .flatMap((c) => c.tickets.map((t) => t.title))
 
       beforeEach(() => {
+        vi.spyOn(console, 'error').mockImplementation(() => {})
         const others = ['B', 'C', 'D'].map((title, i) =>
           createMockTicket({ id: `ticket-${i + 2}`, number: i + 2, columnId: 'col-1', title }),
         )
         columns = seedColumns([original, ...others])
         useBoardStore.setState({ projects: { [PROJECT_ID]: columns }, _hasHydrated: true })
         vi.mocked(showUndoRedoToast).mockReturnValue('pasted-toast')
-
-        // The server saves the copies of "Original" and "C" and rejects the rest.
-        mockBatchCreate.mockImplementation(async (_projectId, toCreate) => {
-          const map = new Map<string, TicketWithRelations>()
-          for (const { tempId, columnId, ticketData } of toCreate) {
-            if (ticketData.title === 'Original (copy)' || ticketData.title === 'C (copy)') {
-              map.set(
-                tempId,
-                createMockTicket({ id: `server-${tempId}`, columnId, title: ticketData.title }),
-              )
-            }
-          }
-          return map
-        })
+        mockBatchCreate.mockRejectedValue(new Error('Internal server error'))
       })
 
       const pasteFour = () =>
@@ -234,63 +258,66 @@ describe('pasteTickets', () => {
           copiedIds: ['ticket-1', 'ticket-2', 'ticket-3', 'ticket-4'],
         })
 
-      it('removes the optimistic rows of the tickets that were not saved', async () => {
+      it('removes every optimistic row', async () => {
         pasteFour()
         expect(boardTitles()).toHaveLength(8) // all four copies shown optimistically
 
         await vi.waitFor(() => {
-          expect(boardTitles().sort()).toEqual(
-            ['B', 'C', 'C (copy)', 'D', 'Original', 'Original (copy)'].sort(),
-          )
+          expect(boardTitles().sort()).toEqual(['B', 'C', 'D', 'Original'])
         })
-        const ids = useBoardStore
-          .getState()
-          .getColumns(PROJECT_ID)
-          .flatMap((c) => c.tickets.map((t) => t.id))
-        expect(ids.filter((id) => id.startsWith('server-'))).toHaveLength(2)
       })
 
-      it('tells the user how many tickets failed and takes back the success toast', async () => {
+      it('tells the user nothing was pasted and takes back the success toast', async () => {
         pasteFour()
 
         await vi.waitFor(() => {
           expect(showToast.error).toHaveBeenCalledWith(
-            '2 of 4 tickets could not be pasted',
-            expect.anything(),
+            '4 tickets could not be pasted',
+            expect.objectContaining({
+              description: expect.stringContaining('Internal server error'),
+            }),
           )
         })
         expect(showToast.dismiss).toHaveBeenCalledWith('pasted-toast')
       })
 
-      it('leaves only the saved tickets selected', async () => {
+      it('leaves no undo entry for tickets that were never created', async () => {
+        pasteFour()
+        expect(useUndoStore.getState().undoStack).toHaveLength(1)
+
+        await vi.waitFor(() => expect(showToast.error).toHaveBeenCalled())
+
+        expect(useUndoStore.getState().undoStack).toEqual([])
+        expect(useUndoStore.getState().redoStack).toEqual([])
+      })
+
+      it('keeps the undo entries of earlier actions', async () => {
+        useUndoStore.getState().pushDeleted(PROJECT_ID, original, 'col-1')
         pasteFour()
 
         await vi.waitFor(() => expect(showToast.error).toHaveBeenCalled())
-        const selected = [...useSelectionStore.getState().selectedTicketIds]
-        expect(selected).toHaveLength(2)
-        expect(selected.every((id) => id.startsWith('server-'))).toBe(true)
+
+        const stack = useUndoStore.getState().undoStack
+        expect(stack.map((e) => e.action.type)).toEqual(['delete'])
       })
 
-      it('reports nothing when every ticket was saved', async () => {
-        mockBatchCreate.mockImplementation(async (_projectId, toCreate) => {
-          const map = new Map<string, TicketWithRelations>()
-          for (const { tempId, columnId } of toCreate) {
-            map.set(tempId, createMockTicket({ id: `server-${tempId}`, columnId }))
-          }
-          return map
-        })
+      it('leaves none of the removed tickets selected and closes their drawer', async () => {
+        const result = pasteFour()
+        useUIStore.setState({ activeTicketId: result.newTickets[0].ticket.id })
 
-        pasteFour()
+        await vi.waitFor(() => expect(showToast.error).toHaveBeenCalled())
 
-        await vi.waitFor(() => {
-          const ids = useBoardStore
-            .getState()
-            .getColumns(PROJECT_ID)
-            .flatMap((c) => c.tickets.map((t) => t.id))
-          expect(ids.filter((id) => id.startsWith('server-'))).toHaveLength(4)
-        })
-        expect(showToast.error).not.toHaveBeenCalled()
-        expect(showToast.dismiss).not.toHaveBeenCalled()
+        expect(useSelectionStore.getState().selectedTicketIds.size).toBe(0)
+        expect(useUIStore.getState().activeTicketId).toBeNull()
+      })
+
+      it('keeps the copied tickets on the clipboard so the paste can be repeated', async () => {
+        useSelectionStore.setState({ copiedTicketIds: ['ticket-1', 'ticket-2'] })
+        pasteTickets({ projectId: PROJECT_ID, columns })
+
+        await vi.waitFor(() => expect(showToast.error).toHaveBeenCalled())
+
+        expect(useSelectionStore.getState().getCopiedIds()).toEqual(['ticket-1', 'ticket-2'])
       })
     })
   })

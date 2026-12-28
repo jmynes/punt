@@ -1,3 +1,4 @@
+import { handleApiError } from '@/lib/api-utils'
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import { projectEvents } from '@/lib/events'
 import { createEventStreamResponse } from '@/lib/sse-stream'
@@ -49,25 +50,7 @@ export async function GET(
       onClose: cleanupConnection,
     })
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return new Response(JSON.stringify({ error: 'Unauthorized' }), {
-          status: 401,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }
-      if (error.message.startsWith('Forbidden:')) {
-        return new Response(JSON.stringify({ error: error.message }), {
-          status: 403,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }
-    }
-    console.error('Failed to establish SSE connection:', error)
-    return new Response(JSON.stringify({ error: 'Internal server error' }), {
-      status: 500,
-      headers: { 'Content-Type': 'application/json' },
-    })
+    return handleApiError(error, 'establish SSE connection')
   }
 }
 

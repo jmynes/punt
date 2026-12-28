@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { handleApiError, notFoundError } from '@/lib/api-utils'
+import { handleApiError, notFoundError, uniqueConflictToNull } from '@/lib/api-utils'
 import { requireAuth, requirePermission, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
@@ -144,24 +144,31 @@ export async function PATCH(
     if (position !== undefined) updateData.position = position
 
     // Update the role
-    const role = await db.role.update({
-      where: { id: roleId },
-      data: updateData,
-      select: {
-        id: true,
-        name: true,
-        color: true,
-        description: true,
-        permissions: true,
-        isDefault: true,
-        position: true,
-        createdAt: true,
-        updatedAt: true,
-        _count: {
-          select: { members: true },
+    const role = await uniqueConflictToNull(
+      db.role.update({
+        where: { id: roleId },
+        data: updateData,
+        select: {
+          id: true,
+          name: true,
+          color: true,
+          description: true,
+          permissions: true,
+          isDefault: true,
+          position: true,
+          createdAt: true,
+          updatedAt: true,
+          _count: {
+            select: { members: true },
+          },
         },
-      },
-    })
+      }),
+    )
+
+    if (!role) {
+      // A concurrent request took the name between the check above and this update
+      return NextResponse.json({ error: 'A role with this name already exists' }, { status: 400 })
+    }
 
     // Emit SSE event for real-time updates
     const tabId = request.headers.get('X-Tab-Id') || undefined
