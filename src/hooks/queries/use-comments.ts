@@ -142,7 +142,7 @@ export function useUpdateComment() {
           source: null,
         } as CommentInfo
       }
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/projects/${projectId}/tickets/${ticketId}/comments/${commentId}`,
         {
           method: 'PATCH',
@@ -221,7 +221,7 @@ export function useDeleteComment() {
         demoStorage.deleteComment(projectId, ticketId, commentId)
         return {}
       }
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/projects/${projectId}/tickets/${ticketId}/comments/${commentId}`,
         {
           method: 'DELETE',

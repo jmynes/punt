@@ -48,7 +48,6 @@ beforeEach(() => {
   vi.clearAllMocks()
   mockIsDemoMode.mockReturnValue(false)
   mockApiFetch.mockResolvedValue(ok([]))
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok({})))
 })
 
 describe('useUploadConfig', () => {
@@ -109,13 +108,12 @@ describe('useAddAttachments', () => {
 })
 
 describe('useRemoveAttachment', () => {
-  it('DELETEs via global fetch', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(ok({}))
-    vi.stubGlobal('fetch', fetchMock)
+  it('DELETEs through apiFetch (base path, 401 handling)', async () => {
+    mockApiFetch.mockResolvedValue(ok({}))
     const { result } = renderHook(() => useRemoveAttachment(), { wrapper })
     result.current.mutate({ projectId: P, ticketId: T, attachmentId: 'a1' })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(fetchMock).toHaveBeenCalledWith(
+    expect(mockApiFetch).toHaveBeenCalledWith(
       `/api/projects/${P}/tickets/${T}/attachments/a1`,
       expect.objectContaining({ method: 'DELETE' }),
     )
@@ -123,16 +121,14 @@ describe('useRemoveAttachment', () => {
 
   it('is a no-op in demo mode', async () => {
     mockIsDemoMode.mockReturnValue(true)
-    const fetchMock = vi.fn()
-    vi.stubGlobal('fetch', fetchMock)
     const { result } = renderHook(() => useRemoveAttachment(), { wrapper })
     result.current.mutate({ projectId: P, ticketId: T, attachmentId: 'a1' })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(mockApiFetch).not.toHaveBeenCalled()
   })
 
   it('toasts on error', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(fail('forbidden')))
+    mockApiFetch.mockResolvedValue(fail('forbidden'))
     const { result } = renderHook(() => useRemoveAttachment(), { wrapper })
     result.current.mutate({ projectId: P, ticketId: T, attachmentId: 'a1' })
     await waitFor(() => expect(result.current.isError).toBe(true))

@@ -48,7 +48,6 @@ beforeEach(() => {
   vi.clearAllMocks()
   mockIsDemoMode.mockReturnValue(false)
   mockApiFetch.mockResolvedValue(ok([]))
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(ok({})))
 })
 
 describe('useTicketComments', () => {
@@ -114,9 +113,8 @@ describe('useAddComment', () => {
 })
 
 describe('useUpdateComment', () => {
-  it('PATCHes via global fetch and toasts success', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(ok({ id: 'c1', content: 'edited' }))
-    vi.stubGlobal('fetch', fetchMock)
+  it('PATCHes through apiFetch and toasts success', async () => {
+    mockApiFetch.mockResolvedValue(ok({ id: 'c1', content: 'edited' }))
     const { result } = renderHook(() => useUpdateComment(), { wrapper })
     result.current.mutate({
       projectId: P,
@@ -126,7 +124,7 @@ describe('useUpdateComment', () => {
       content: 'edited',
     })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(fetchMock).toHaveBeenCalledWith(
+    expect(mockApiFetch).toHaveBeenCalledWith(
       `/api/projects/${P}/tickets/${T}/comments/c1`,
       expect.objectContaining({ method: 'PATCH' }),
     )
@@ -134,7 +132,7 @@ describe('useUpdateComment', () => {
   })
 
   it('toasts on error', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(fail('forbidden')))
+    mockApiFetch.mockResolvedValue(fail('forbidden'))
     const { result } = renderHook(() => useUpdateComment(), { wrapper })
     result.current.mutate({
       projectId: P,
@@ -149,13 +147,12 @@ describe('useUpdateComment', () => {
 })
 
 describe('useDeleteComment', () => {
-  it('DELETEs via global fetch and toasts success', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(ok({}))
-    vi.stubGlobal('fetch', fetchMock)
+  it('DELETEs through apiFetch and toasts success', async () => {
+    mockApiFetch.mockResolvedValue(ok({}))
     const { result } = renderHook(() => useDeleteComment(), { wrapper })
     result.current.mutate({ projectId: P, ticketId: T, ticketKey: 'PUNT-1', commentId: 'c1' })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(fetchMock).toHaveBeenCalledWith(
+    expect(mockApiFetch).toHaveBeenCalledWith(
       `/api/projects/${P}/tickets/${T}/comments/c1`,
       expect.objectContaining({ method: 'DELETE' }),
     )

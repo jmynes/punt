@@ -41,7 +41,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { columnKeys, ticketKeys } from '@/hooks/queries/use-tickets'
 import { useHasPermission } from '@/hooks/use-permissions'
 import { getTabId } from '@/hooks/use-realtime'
-import { apiFetch, withBasePath } from '@/lib/base-path'
+import { apiFetch } from '@/lib/base-path'
 import { demoStorage, isDemoMode } from '@/lib/demo'
 import { PERMISSIONS } from '@/lib/permissions'
 import {
@@ -291,15 +291,13 @@ export function ColumnMenu({ column, projectId, projectKey, allColumns }: Column
           ...(tabId && { 'X-Tab-Id': tabId }),
         }
 
-        const url = new URL(
-          withBasePath(`/api/projects/${projectKey}/columns/${column.id}`),
-          window.location.origin,
-        )
-        if (column.tickets.length > 0) {
-          url.searchParams.set('moveTicketsTo', moveToColumnId)
-        }
+        // apiFetch adds the base path itself
+        const query =
+          column.tickets.length > 0
+            ? `?${new URLSearchParams({ moveTicketsTo: moveToColumnId })}`
+            : ''
 
-        const res = await fetch(url.toString(), {
+        const res = await apiFetch(`/api/projects/${projectKey}/columns/${column.id}${query}`, {
           method: 'DELETE',
           headers,
         })

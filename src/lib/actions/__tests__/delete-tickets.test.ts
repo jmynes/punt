@@ -62,10 +62,10 @@ describe('deleteTickets', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockIsDemoMode.mockReturnValue(false)
-    // Restore-data fetches (comments/links via apiFetch) + DELETE all succeed.
-    mockApiFetch.mockResolvedValue(okJson([]))
-    // Activity fetches use the global fetch.
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okJson({ entries: [] })))
+    // Restore-data fetches (comments, links, activity) + DELETE all succeed.
+    mockApiFetch.mockImplementation(async (url) =>
+      String(url).includes('/activity') ? okJson({ entries: [] }) : okJson([]),
+    )
 
     ticket = createMockTicket({ id: 't1', number: 1, columnId: 'col-1' })
     useBoardStore.setState({
@@ -235,7 +235,6 @@ describe('restoreCommentsAndLinks', () => {
     vi.clearAllMocks()
     mockIsDemoMode.mockReturnValue(false)
     mockApiFetch.mockResolvedValue(new Response(null, { status: 200 }))
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 200 })))
   })
 
   it('does nothing when restoreData is undefined', async () => {
@@ -294,10 +293,9 @@ describe('restoreCommentsAndLinks', () => {
     const calledUrls = mockApiFetch.mock.calls.map(([url]) => url)
     expect(calledUrls).toContain(`/api/projects/${PROJECT_ID}/tickets/srv-1/comments/restore`)
     expect(calledUrls).toContain(`/api/projects/${PROJECT_ID}/tickets/srv-1/links/restore`)
-    // Activities + auto-delete go through the global fetch
-    const fetchUrls = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.map(([u]) => u)
-    expect(fetchUrls).toContain(`/api/projects/${PROJECT_ID}/tickets/srv-1/activity/batch-delete`)
-    expect(fetchUrls).toContain(`/api/projects/${PROJECT_ID}/tickets/srv-1/activity/restore`)
+    // Activities + auto-delete go through apiFetch too (base path, 401 handling)
+    expect(calledUrls).toContain(`/api/projects/${PROJECT_ID}/tickets/srv-1/activity/batch-delete`)
+    expect(calledUrls).toContain(`/api/projects/${PROJECT_ID}/tickets/srv-1/activity/restore`)
   })
 
   it('skips empty sections (no comments, links, or activities)', async () => {

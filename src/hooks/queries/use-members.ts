@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getTabId } from '@/hooks/use-realtime'
-import { apiFetch, withBasePath } from '@/lib/base-path'
+import { apiFetch } from '@/lib/base-path'
 import { demoStorage, isDemoMode } from '@/lib/demo'
 import { showToast } from '@/lib/toast'
 import type { Permission, ProjectMemberWithRole } from '@/types'
@@ -244,14 +244,9 @@ export function useAvailableUsers(projectId: string, search = '') {
         return []
       }
 
-      const url = new URL(
-        withBasePath(`/api/projects/${projectId}/available-users`),
-        window.location.origin,
-      )
-      if (search) {
-        url.searchParams.set('search', search)
-      }
-      const res = await fetch(url.toString())
+      // apiFetch adds the base path itself
+      const query = search ? `?${new URLSearchParams({ search })}` : ''
+      const res = await apiFetch(`/api/projects/${projectId}/available-users${query}`)
       if (!res.ok) {
         const error = await res.json()
         throw new Error(error.error || 'Failed to fetch available users')
