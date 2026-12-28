@@ -42,16 +42,29 @@ export function sniffRasterImageType(buffer: Buffer): RasterImageType | null {
 }
 
 /**
+ * Refuse content that is not JPEG, PNG, GIF or WebP before it reaches sharp.
+ * The upload routes check this themselves to answer with a clear error; this
+ * is the same check at the point of use, so no caller can skip it.
+ */
+function assertRasterImage(inputBuffer: Buffer): void {
+  if (!sniffRasterImageType(inputBuffer)) {
+    throw new Error('Image content is not a supported raster image (JPEG, PNG, GIF or WebP)')
+  }
+}
+
+/**
  * Process an avatar image using sharp:
  * - Strips all metadata (EXIF, IPTC, XMP, ICC profiles, etc.)
  * - Removes any steganographically embedded data by re-encoding
  * - Resizes to max 256x256 (preserving aspect ratio)
  * - Converts to WebP for optimal compression
  *
- * @param inputBuffer - The raw image buffer
+ * @param inputBuffer - The raw image buffer (must be JPEG, PNG, GIF or WebP)
  * @returns Processed image buffer as WebP
+ * @throws If the content is not one of those four formats
  */
 export async function processAvatarImage(inputBuffer: Buffer): Promise<Buffer> {
+  assertRasterImage(inputBuffer)
   return (
     sharp(inputBuffer)
       // Auto-rotate based on EXIF orientation before processing
@@ -80,10 +93,12 @@ export async function processAvatarImage(inputBuffer: Buffer): Promise<Buffer> {
  * - Resizes to max 128x128 (preserving aspect ratio)
  * - Converts to WebP for optimal compression
  *
- * @param inputBuffer - The raw image buffer
+ * @param inputBuffer - The raw image buffer (must be JPEG, PNG, GIF or WebP)
  * @returns Processed image buffer as WebP
+ * @throws If the content is not one of those four formats
  */
 export async function processLogoImage(inputBuffer: Buffer): Promise<Buffer> {
+  assertRasterImage(inputBuffer)
   return (
     sharp(inputBuffer)
       // Auto-rotate based on EXIF orientation before processing
