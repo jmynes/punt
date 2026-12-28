@@ -7,10 +7,15 @@ export interface FileStorage {
   ensureDirectoryExists(path: string): Promise<void>
   writeFile(filepath: string, buffer: Buffer): Promise<void>
   deleteFile(filepath: string): Promise<void>
+  /**
+   * What is stored at a path: the size of the file in bytes, or null when
+   * there is no regular file there (nothing, a directory, a link).
+   */
+  stat(filepath: string): Promise<{ size: number } | null>
   join(...paths: string[]): string
 }
 
-import { writeFile as fsWriteFile, mkdir, unlink } from 'node:fs/promises'
+import { writeFile as fsWriteFile, lstat, mkdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 
 /**
@@ -27,6 +32,18 @@ export class FilesystemStorage implements FileStorage {
 
   async deleteFile(filepath: string): Promise<void> {
     await unlink(filepath)
+  }
+
+  async stat(filepath: string): Promise<{ size: number } | null> {
+    try {
+      // lstat: a link is not a stored file, wherever it points
+      const stats = await lstat(filepath)
+      return stats.isFile() ? { size: stats.size } : null
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null
+      throw error
+    }
   }
 
   join(...paths: string[]): string {
@@ -64,6 +81,11 @@ export class InMemoryStorage implements FileStorage {
       throw new Error(`File not found: ${filepath}`)
     }
     this._files.delete(filepath)
+  }
+
+  async stat(filepath: string): Promise<{ size: number } | null> {
+    const file = this._files.get(filepath)
+    return file ? { size: file.length } : null
   }
 
   join(...paths: string[]): string {

@@ -3,7 +3,8 @@ import { z } from 'zod'
 import { badRequestError, handleApiError, notFoundError, validationError } from '@/lib/api-utils'
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
-import { type ActivityUndoData, redeemUndoToken } from '@/lib/undo-token'
+import { ACTIVITY_UNDO_VERSION, type ActivityUndoData, verifyUndoToken } from '@/lib/undo-token'
+import { claimUndoTokens } from '@/lib/undo-token-store'
 
 const BatchDeleteSchema = z.object({
   undoToken: z.string().min(1),
@@ -18,8 +19,13 @@ const BatchDeleteSchema = z.object({
  * signed for the user who made the change: a member cannot name entries to
  * delete, and cannot delete anyone else's.
  *
+ * A token works once: it is recorded as used in the transaction that deletes.
+ * Sent again, it deletes nothing and the answer says so (`alreadyUndone`).
+ *
+ * Answers `{ deleted, alreadyUndone }`.
+ *
  * Errors: 400 not a valid token (or one for another ticket), 403 issued to
- * another user or project, 410 expired.
+ * another user or project, 410 expired or made by another version of the app.
  */
 export async function POST(
   request: Request,
@@ -50,29 +56,38 @@ export async function POST(
       return validationError(validation)
     }
 
-    const undo = redeemUndoToken<ActivityUndoData>(validation.data.undoToken, {
+    const token = verifyUndoToken<ActivityUndoData>(validation.data.undoToken, {
       kind: 'activity',
       projectId,
       userId: user.id,
+      version: ACTIVITY_UNDO_VERSION,
     })
+    const undo = token.data
     if (undo.ticketId !== ticketId) {
       return badRequestError('This undo is not valid')
     }
 
-    // The entries the token names (by id, or by the group they were written
-    // under), and only while they are still this user's
-    const result = await db.ticketActivity.deleteMany({
-      where: {
-        ticketId,
-        userId: user.id,
-        OR: [
-          { id: { in: undo.activityIds } },
-          ...(undo.groupId ? [{ groupId: undo.groupId }] : []),
-        ],
-      },
+    const result = await db.$transaction(async (tx) => {
+      // Each token works once: recorded in the transaction that deletes
+      const used = await claimUndoTokens(tx, [token])
+      if (used.has(token.id)) return { deleted: 0, alreadyUndone: true }
+
+      // The entries the token names (by id, or by the group they were written
+      // under), and only while they are still this user's
+      const { count } = await tx.ticketActivity.deleteMany({
+        where: {
+          ticketId,
+          userId: user.id,
+          OR: [
+            { id: { in: undo.activityIds } },
+            ...(undo.groupId ? [{ groupId: undo.groupId }] : []),
+          ],
+        },
+      })
+      return { deleted: count, alreadyUndone: false }
     })
 
-    return NextResponse.json({ deleted: result.count })
+    return NextResponse.json(result)
   } catch (error) {
     return handleApiError(error, 'delete activity entries')
   }

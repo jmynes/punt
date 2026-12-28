@@ -5,6 +5,7 @@
  * Used in demo mode for a fully client-side experience.
  */
 
+import { HttpError } from '@/lib/http-error'
 import { effectiveTicketChanges } from '@/lib/ticket-coupling'
 import { applyPlacements } from '@/lib/ticket-order'
 import { rankAboveOf, restoredRankPlacements } from '@/lib/ticket-restore-rank'
@@ -16,6 +17,7 @@ import {
   type BurndownData,
   type BurndownUnit,
   type CompleteSprintInput,
+  type CreatedTickets,
   type CreateLabelInput,
   type CreateProjectInput,
   type CreateSprintInput,
@@ -24,6 +26,7 @@ import {
   type DataProvider,
   type DeletedTicketReceipt,
   type ExtendSprintInput,
+  type ProjectDetail,
   type ProjectSummary,
   type ProjectWithDetails,
   type RestoredTickets,
@@ -65,6 +68,38 @@ export class DemoDataProvider implements DataProvider {
     return {
       ...project,
       role: 'owner',
+    }
+  }
+
+  async getProjectDetail(projectKey: string): Promise<ProjectDetail> {
+    // By key, as pages name a project (keys are uppercase), or by id
+    const key = projectKey.toUpperCase()
+    const stored: Array<ProjectSummary & { showAddColumnButton?: boolean | null }> =
+      demoStorage.getProjects()
+    const project =
+      stored.find((candidate) => candidate.key === key) ??
+      stored.find((candidate) => candidate.id === projectKey)
+    if (!project) throw new HttpError(404, 'Project not found')
+
+    // The project's own choice, as saved by the settings page; the demo's
+    // system setting shows the button
+    const showAddColumnButton = project.showAddColumnButton ?? null
+    const now = new Date().toISOString()
+    return {
+      id: project.id,
+      name: project.name,
+      key: project.key,
+      color: project.color,
+      description: project.description ?? null,
+      role: 'owner',
+      showAddColumnButton,
+      effectiveShowAddColumnButton: showAddColumnButton ?? true,
+      createdAt: now,
+      updatedAt: now,
+      _count: {
+        tickets: demoStorage.getTickets(project.id).length,
+        members: demoStorage.getMembers(project.id).length,
+      },
     }
   }
 
@@ -192,15 +227,13 @@ export class DemoDataProvider implements DataProvider {
     })
   }
 
-  async createTickets(
-    projectId: string,
-    tickets: CreateTicketInput[],
-  ): Promise<TicketWithRelations[]> {
+  async createTickets(projectId: string, tickets: CreateTicketInput[]): Promise<CreatedTickets> {
     const created: TicketWithRelations[] = []
     for (const data of tickets) {
       created.push(await this.createTicket(projectId, data))
     }
-    return created
+    // Nobody leaves a demo project: there is never anyone to leave out
+    return { tickets: created, notes: [] }
   }
 
   async updateTicket(
@@ -328,7 +361,7 @@ export class DemoDataProvider implements DataProvider {
       }
     }
 
-    const restored: RestoredTickets = { tickets: [], notes: [] }
+    const restored: RestoredTickets = { tickets: [], notes: [], alreadyRestored: [] }
     for (const { ticket } of deleted) {
       const { ticket: saved, notes } = demoStorage.restoreTicket(projectId, ticket)
       restored.tickets.push(saved)

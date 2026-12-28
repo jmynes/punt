@@ -25,6 +25,7 @@ vi.mock('@/lib/demo/demo-storage', () => ({
     updateLabel: vi.fn(),
     deleteLabel: vi.fn(),
     getSprints: vi.fn(() => []),
+    getMembers: vi.fn(() => []),
     getActiveSprint: vi.fn(),
     createSprint: vi.fn(),
     updateSprint: vi.fn(),
@@ -63,6 +64,67 @@ describe('getProject', () => {
   it('returns null when the project is missing', async () => {
     store.getProject.mockReturnValue(undefined as never)
     expect(await new DemoDataProvider().getProject('p1')).toBeNull()
+  })
+})
+
+describe('getProjectDetail', () => {
+  const projects = [
+    { id: 'demo-project-1', name: 'First', key: 'ONE', color: '#111111', role: 'owner' },
+    {
+      id: 'demo-project-2',
+      name: 'Second',
+      key: 'TWO',
+      color: '#222222',
+      role: 'owner',
+      description: 'The second one',
+    },
+  ]
+
+  beforeEach(() => {
+    store.getProjects.mockReturnValue(projects as never)
+    store.getTickets.mockReturnValue([createMockTicket(), createMockTicket()])
+    store.getMembers.mockReturnValue([{ userId: 'u1' }, { userId: 'u2' }, { userId: 'u3' }])
+  })
+
+  it('finds the project by its key, the way pages name it, and answers what the API would', async () => {
+    const detail = await new DemoDataProvider().getProjectDetail('TWO')
+
+    expect(detail).toEqual({
+      id: 'demo-project-2',
+      name: 'Second',
+      key: 'TWO',
+      color: '#222222',
+      description: 'The second one',
+      role: 'owner',
+      showAddColumnButton: null,
+      effectiveShowAddColumnButton: true,
+      createdAt: expect.any(String),
+      updatedAt: expect.any(String),
+      _count: { tickets: 2, members: 3 },
+    })
+    expect(store.getTickets).toHaveBeenCalledWith('demo-project-2')
+  })
+
+  it('finds it by id as well, and by a key in another case', async () => {
+    const provider = new DemoDataProvider()
+
+    expect((await provider.getProjectDetail('demo-project-1')).key).toBe('ONE')
+    expect((await provider.getProjectDetail('one')).id).toBe('demo-project-1')
+  })
+
+  it("uses the project's own choice for the add-column button when it has made one", async () => {
+    store.getProjects.mockReturnValue([{ ...projects[0], showAddColumnButton: false }] as never)
+
+    const detail = await new DemoDataProvider().getProjectDetail('ONE')
+
+    expect(detail.showAddColumnButton).toBe(false)
+    expect(detail.effectiveShowAddColumnButton).toBe(false)
+  })
+
+  it('reports a project that does not exist as the API does: 404', async () => {
+    const error = await new DemoDataProvider().getProjectDetail('NOPE').catch((e) => e)
+
+    expect(error).toMatchObject({ status: 404, message: 'Project not found' })
   })
 })
 
@@ -412,7 +474,8 @@ describe('createTickets', () => {
       { title: 'B', columnId: 'c2' },
     ])
 
-    expect(created.map((t) => t.title)).toEqual(['A', 'B'])
+    expect(created.tickets.map((t) => t.title)).toEqual(['A', 'B'])
+    expect(created.notes).toEqual([])
     expect(store.createTicket.mock.calls.map((call) => call[1])).toEqual(['c1', 'c2'])
   })
 
@@ -452,7 +515,7 @@ describe('deleteTicket and restoreTickets', () => {
     const restored = await provider.restoreTickets('p1', [undoToken as string])
 
     expect(store.restoreTicket).toHaveBeenCalledWith('p1', deleted)
-    expect(restored).toEqual({ tickets: [deleted], notes: [] })
+    expect(restored).toEqual({ tickets: [deleted], notes: [], alreadyRestored: [] })
   })
 
   it('reports what a ticket was restored without', async () => {

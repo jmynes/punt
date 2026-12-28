@@ -1,29 +1,43 @@
 import { createHmac } from 'node:crypto'
 import { deflateRawSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { issueUndoToken, redeemUndoToken, UNDO_TOKEN_TTL_MS, UndoTokenError } from '../undo-token'
+import { issueUndoToken, UNDO_TOKEN_TTL_MS, UndoTokenError, verifyUndoToken } from '../undo-token'
 
-const BINDING = { kind: 'ticket', projectId: 'project-1', userId: 'user-1' } as const
+const BINDING = { kind: 'ticket', projectId: 'project-1', userId: 'user-1', version: 3 } as const
 const NOW = Date.UTC(2026, 2, 1, 12, 0, 0)
 
-/** The status a refused token is answered with, or the data when it is accepted. */
-function redeem(
-  token: string,
-  binding: Parameters<typeof redeemUndoToken>[1] = BINDING,
-  now = NOW,
-) {
+type Binding = Parameters<typeof verifyUndoToken>[1]
+
+/** Check a token: what it says when it is accepted, or the status it is refused with. */
+function verify(token: string, binding: Binding = BINDING, now = NOW) {
   try {
-    return redeemUndoToken(token, binding, now)
+    return verifyUndoToken(token, binding, now)
   } catch (error) {
     if (error instanceof UndoTokenError) return { refused: error.status, message: error.message }
     throw error
   }
 }
 
-function issue(data: unknown = { ticket: { id: 't1' } }) {
-  const token = issueUndoToken(BINDING, data, NOW)
+/** The data of an accepted token, or the status a refused one is answered with. */
+function redeem(token: string, binding: Binding = BINDING, now = NOW) {
+  const verified = verify(token, binding, now)
+  return 'refused' in verified ? verified : verified.data
+}
+
+function issue(data: unknown = { ticket: { id: 't1' } }, binding: Binding = BINDING) {
+  const token = issueUndoToken(binding, data, NOW)
   if (!token) throw new Error('expected a token')
   return token
+}
+
+/** A token as this server signs them, with exactly this envelope. */
+function signed(envelope: Record<string, unknown>) {
+  const key = createHmac('sha256', 'test-secret-for-undo-tokens')
+    .update('punt/undo-token/v1')
+    .digest()
+  const payload = deflateRawSync(Buffer.from(JSON.stringify(envelope))).toString('base64url')
+  const signature = createHmac('sha256', key).update(`u1.${payload}`).digest('base64url')
+  return `u1.${payload}.${signature}`
 }
 
 beforeEach(() => {
@@ -56,6 +70,21 @@ describe('undo tokens', () => {
     expect(issue()).toMatch(/^u1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/)
   })
 
+  it('has an id of its own and says when it expires, so its use can be recorded', () => {
+    const first = verify(issue())
+    const second = verify(issue())
+
+    expect(first).toMatchObject({
+      id: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/),
+      expiresAt: NOW + UNDO_TOKEN_TTL_MS,
+    })
+    // Two tokens for the same data are two tokens
+    expect((second as { id: string }).id).not.toBe((first as { id: string }).id)
+    // ...and one token is the same token every time it is read
+    const token = issue()
+    expect(verify(token)).toEqual(verify(token))
+  })
+
   describe('refuses', () => {
     it('a token whose payload was altered (400)', () => {
       const [version, payload, signature] = issue().split('.')
@@ -72,9 +101,11 @@ describe('undo tokens', () => {
       const forged = deflateRawSync(
         Buffer.from(
           JSON.stringify({
+            i: 'forged-id',
             k: 'ticket',
             p: 'project-1',
             u: 'user-1',
+            v: 3,
             e: NOW + 1000,
             d: { ticket: { id: 'forged' } },
           }),
@@ -136,6 +167,40 @@ describe('undo tokens', () => {
       expect(redeem(token, BINDING, NOW + UNDO_TOKEN_TTL_MS - 1)).toEqual({ ticket: { id: 't1' } })
       expect(redeem(token, BINDING, NOW + UNDO_TOKEN_TTL_MS)).toEqual({
         refused: 410,
+        message: 'This undo has expired',
+      })
+    })
+
+    it('a token whose data has another version than the server writes now (410)', () => {
+      const refusal = {
+        refused: 410,
+        message: 'This undo was made by an earlier version of the app and can no longer be used',
+      }
+
+      // Issued before a deploy that changed the shape, redeemed after it
+      expect(redeem(issue(), { ...BINDING, version: 4 })).toEqual(refusal)
+      // ...and the other way round, while old and new servers run side by side
+      expect(redeem(issue(), { ...BINDING, version: 2 })).toEqual(refusal)
+      expect(redeem(issue())).toEqual({ ticket: { id: 't1' } })
+    })
+
+    it('a token from before tokens had a version and an id (410)', () => {
+      const legacy = { k: 'ticket', p: 'project-1', u: 'user-1', e: NOW + 1000, d: { ticket: {} } }
+
+      // A genuine token of this server, so not 400: it is just too old to use
+      expect(redeem(signed(legacy))).toMatchObject({ refused: 410 })
+      expect(redeem(signed({ ...legacy, v: 3 }))).toMatchObject({ refused: 410 })
+      expect(redeem(signed({ ...legacy, v: 3, i: '' }))).toMatchObject({ refused: 410 })
+      expect(redeem(signed({ ...legacy, v: 3, i: 'an-id' }))).toEqual({ ticket: {} })
+    })
+
+    it('says nothing about versions to a user the token does not belong to', () => {
+      const token = issue()
+
+      expect(redeem(token, { ...BINDING, version: 4, userId: 'user-2' })).toMatchObject({
+        refused: 403,
+      })
+      expect(redeem(token, { ...BINDING, version: 4 }, NOW + UNDO_TOKEN_TTL_MS)).toMatchObject({
         message: 'This undo has expired',
       })
     })

@@ -43,6 +43,21 @@ const CACHE_CONTROL = 'private, max-age=31536000, immutable'
 // network access if it is opened directly rather than through <img>.
 const SVG_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
 
+/** Every media type an upload can be stored and served as (see `servedMediaType`). */
+export const SERVED_MEDIA_TYPES: ReadonlySet<string> = new Set(
+  Object.values(CONTENT_TYPES).map((contentType) => contentType.split(';')[0].trim()),
+)
+
+/**
+ * The media type a stored upload is served as, without parameters: what its
+ * extension says, since the upload route chose the extension from the content
+ * it verified. Null for a file that is sent as a download (`.bin`, unknown).
+ */
+export function servedMediaType(filename: string): string | null {
+  const contentType = CONTENT_TYPES[extname(filename).toLowerCase()]
+  return contentType ? contentType.split(';')[0].trim() : null
+}
+
 /** The directory upload routes write into. */
 export function getUploadRoot(): string {
   return join(process.cwd(), 'public', 'uploads')

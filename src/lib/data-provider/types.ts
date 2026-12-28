@@ -74,12 +74,38 @@ export interface TicketRestoreNote {
   notes: string[]
 }
 
+/** What a ticket was created without, as phrases: `without its assignee (...)`. */
+export type TicketCreateNote = TicketRestoreNote
+
+/** Tickets created with one request (`createTickets`). */
+export interface CreatedTickets {
+  /** The tickets, in the order they were given */
+  tickets: TicketWithRelations[]
+  /** One entry for each ticket that was created without something it named */
+  notes: TicketCreateNote[]
+}
+
+export interface CreateTicketsOptions {
+  /**
+   * Create a ticket without an assignee or watcher who is not a member of the
+   * project (any more), instead of refusing all of the tickets. What was left
+   * out is reported in `notes`. For copies of existing tickets (paste).
+   */
+  dropFormerMembers?: boolean
+}
+
 /** Deleted tickets that were brought back. */
 export interface RestoredTickets {
   /** The tickets, in the order their tokens were given */
   tickets: TicketWithRelations[]
   /** One entry for each ticket that came back without something it had */
   notes: TicketRestoreNote[]
+  /**
+   * The ids of tickets this request did not have to restore: an earlier
+   * request with the same token already had (its answer was lost, say). They
+   * are in `tickets` as they are now.
+   */
+  alreadyRestored: string[]
 }
 
 /**
@@ -198,6 +224,26 @@ export interface ProjectWithDetails extends ProjectSummary {
   updatedAt: Date
 }
 
+/**
+ * One project as GET /api/projects/[key] answers: the project, the user's
+ * role in it, and its board settings.
+ */
+export interface ProjectDetail {
+  id: string
+  name: string
+  key: string
+  color: string
+  description: string | null
+  /** The project's own choice for the board's add-column button; null: follow the system setting */
+  showAddColumnButton: boolean | null
+  /** Whether the button is shown, the system setting taken into account */
+  effectiveShowAddColumnButton: boolean
+  createdAt: string
+  updatedAt: string
+  role: string
+  _count: { tickets: number; members: number }
+}
+
 export interface UserSummary {
   id: string
   username: string
@@ -287,6 +333,11 @@ export interface DataProvider {
   // Projects
   getProjects(): Promise<ProjectSummary[]>
   getProject(projectId: string): Promise<ProjectWithDetails | null>
+  /**
+   * One project with its board settings, by key (or id). Throws `HttpError`
+   * with the status when there is no such project or it may not be read.
+   */
+  getProjectDetail(projectKey: string): Promise<ProjectDetail>
   createProject(data: CreateProjectInput): Promise<ProjectSummary>
   updateProject(projectId: string, data: UpdateProjectInput): Promise<ProjectSummary>
   deleteProject(
@@ -306,7 +357,11 @@ export interface DataProvider {
    * Create several tickets together: all of them or none. They are numbered
    * and returned in the order given. Throws `TicketBatchError` when refused.
    */
-  createTickets(projectId: string, tickets: CreateTicketInput[]): Promise<TicketWithRelations[]>
+  createTickets(
+    projectId: string,
+    tickets: CreateTicketInput[],
+    options?: CreateTicketsOptions,
+  ): Promise<CreatedTickets>
   updateTicket(
     projectId: string,
     ticketId: string,
@@ -317,6 +372,8 @@ export interface DataProvider {
   /**
    * Undo the deletion of tickets, given the undo tokens of their deletes: all
    * of them or none. Each comes back as it was, under its own id and number.
+   * A token works once; sent again while its ticket is still there, the
+   * request succeeds and lists the ticket in `alreadyRestored`.
    * Throws `TicketBatchError` when refused.
    */
   restoreTickets(projectId: string, undoTokens: string[]): Promise<RestoredTickets>

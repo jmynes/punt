@@ -35,6 +35,7 @@ vi.mock('@/hooks/use-realtime', () => ({ getTabId: () => 'tab-stale-edit' }))
 
 import { useUpdateTicket } from '@/hooks/queries/use-tickets'
 import { apiFetch } from '@/lib/base-path'
+import { db } from '@/lib/db'
 import { useBoardStore } from '@/stores/board-store'
 import type { TicketWithRelations } from '@/types'
 import { updateTickets } from '../ticket-actions'
@@ -46,6 +47,19 @@ vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
 const h = parityHarness({ prefix: 'sedit', projectKey: 'SEDIT' })
 const { PROJECT_ID, COLUMNS, otherTab, ticketId } = h
 const TAB = 'tab-stale-edit'
+
+/**
+ * `name` was resolved a while ago. The server dates a resolution itself and
+ * takes no date from a request, so the test moves the date back in the
+ * database, where the other session's request left it at "now".
+ */
+const RESOLVED_ON = '2026-01-05T10:00:00.000Z'
+async function resolvedAWhileAgo(name: string) {
+  await db.ticket.update({
+    where: { id: ticketId(name) },
+    data: { resolvedAt: new Date(RESOLVED_ON) },
+  })
+}
 
 /** The context menu, the bulk edit dialog: fields through the `updateTickets` action. */
 const edit = (changes: Record<string, Partial<TicketWithRelations>>) =>
@@ -221,11 +235,8 @@ describe('an edit from a tab that is behind', () => {
 
     it('set on a ticket somebody else already moved to Done', async () => {
       // Somebody else finished b a while ago and ranked it above z
-      await otherTab.patchUnseen('b', {
-        columnId: COLUMNS.done,
-        beforeTicketId: ticketId('z'),
-        resolvedAt: '2026-01-05T10:00:00.000Z',
-      })
+      await otherTab.patchUnseen('b', { columnId: COLUMNS.done, beforeTicketId: ticketId('z') })
+      await resolvedAWhileAgo('b')
       const done = await h.serverTicket('b')
       expect(done.resolution).toBe('Done')
       expect(h.storeColumn('b')).toBe('todo')
@@ -241,7 +252,7 @@ describe('an edit from a tab that is behind', () => {
         column: 'done',
         priority: 'medium',
         resolution: 'Duplicate',
-        resolvedAt: new Date('2026-01-05T10:00:00.000Z').getTime(),
+        resolvedAt: new Date(RESOLVED_ON).getTime(),
       })
       expect(b.store).toEqual(b.server)
       expect((await h.serverTicket('b')).order).toBe(done.order)
@@ -302,10 +313,8 @@ describe('an edit from a tab that is behind', () => {
 
     it('a status change does not overwrite the resolution somebody else gave', async () => {
       // Somebody else closed b as "Won't Fix"; this tab still shows it open
-      await otherTab.patchUnseen('b', {
-        resolution: "Won't Fix",
-        resolvedAt: '2026-01-05T10:00:00.000Z',
-      })
+      await otherTab.patchUnseen('b', { resolution: "Won't Fix" })
+      await resolvedAWhileAgo('b')
 
       // Here it is dragged to Done in the drawer's status field
       await drawerSave('b', { columnId: COLUMNS.done })
@@ -317,7 +326,7 @@ describe('an edit from a tab that is behind', () => {
         column: 'done',
         priority: 'medium',
         resolution: "Won't Fix",
-        resolvedAt: new Date('2026-01-05T10:00:00.000Z').getTime(),
+        resolvedAt: new Date(RESOLVED_ON).getTime(),
       })
       expect(b.store).toEqual(b.server)
 

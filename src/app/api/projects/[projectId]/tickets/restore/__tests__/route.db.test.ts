@@ -18,7 +18,11 @@ import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { ALL_PERMISSIONS } from '@/lib/permissions'
 import { placeTickets } from '@/lib/ticket-positions'
-import { TICKET_SNAPSHOT_RELATIONS } from '@/lib/ticket-snapshot'
+import {
+  captureTicketSnapshot,
+  TICKET_SNAPSHOT_RELATIONS,
+  TICKET_SNAPSHOT_VERSION,
+} from '@/lib/ticket-snapshot'
 import { issueUndoToken, UNDO_TOKEN_TTL_MS } from '@/lib/undo-token'
 
 vi.mock('@/lib/auth', () => ({ auth: vi.fn() }))
@@ -470,6 +474,31 @@ afterAll(async () => {
   await cleanup()
 })
 
+/**
+ * The field names of a ticket snapshot, by snapshot version: everything an
+ * undo token of that version carries. One entry per version, kept for good.
+ */
+const SNAPSHOT_SHAPES: Record<number, Record<string, string>> = {
+  1: {
+    snapshot:
+      'activities attachments blockedTicketActivityIds childIds comments edits labels links names rankAboveId sprintHistory ticket watchers',
+    ticket:
+      'affectedVersion assigneeId carriedFromSprintId carriedOverCount columnId createdAt createdByAgentId createdByAgentIdSnapshot createdByAgentName createdByAgentOwnerName creatorId description dueDate environment estimate fixVersion id isCarriedOver number order parentId priority projectId resolution resolvedAt sprintId startDate storyPoints title type updatedAt',
+    labels: 'id name',
+    watchers: 'createdAt id ticketId userId',
+    comments:
+      'agentId agentName authorId content createdAt id isSystemGenerated source ticketId updatedAt',
+    attachments: 'createdAt filename id mimeType size ticketId uploaderId url',
+    links: 'createdAt fromTicketId id linkType toTicketId',
+    sprintHistory:
+      'addedAt carriedFromSprintId entryType exitStatus id removedAt sprintId ticketId',
+    activities:
+      'action agentId agentName createdAt field groupId id newValue oldValue ticketId userId',
+    edits: 'createdAt field id newValue oldValue ticketId userId',
+    names: 'assignee column parentNumber projectKey sprint sprintCompleted',
+  },
+}
+
 describe('what a snapshot covers', () => {
   it('is compared in full by these tests: every kind of row a snapshot holds is dumped', async () => {
     await seedFullTicket()
@@ -481,6 +510,40 @@ describe('what a snapshot covers', () => {
     for (const [key, rows] of Object.entries(dumped)) {
       expect(rows.length, `seeded ${key}`).toBeGreaterThan(0)
     }
+  })
+
+  it('has the shape recorded for its version: a change of shape needs a new version', async () => {
+    await seedFullTicket()
+    const snapshot = await db.$transaction((tx) => captureTicketSnapshot(tx, PROJECT, FULL))
+    if (!snapshot) throw new Error('expected a snapshot')
+
+    const keys = (value: object | undefined) =>
+      Object.keys(value ?? {})
+        .sort()
+        .join(' ')
+    const shape = {
+      snapshot: keys(snapshot),
+      ticket: keys(snapshot.ticket),
+      labels: keys(snapshot.labels[0]),
+      watchers: keys(snapshot.watchers[0]),
+      comments: keys(snapshot.comments[0]),
+      attachments: keys(snapshot.attachments[0]),
+      links: keys(snapshot.links[0]),
+      sprintHistory: keys(snapshot.sprintHistory[0]),
+      activities: keys(snapshot.activities[0]),
+      edits: keys(snapshot.edits[0]),
+      names: keys(snapshot.names),
+    }
+
+    // A token issued before a deploy can be redeemed after it. If this fails,
+    // the snapshot changed shape (a column was added, removed or renamed, or
+    // a field of TicketSnapshot was): raise TICKET_SNAPSHOT_VERSION, so that
+    // tokens of the old shape are refused instead of half-restored, and
+    // record the new shape under the new version. Never edit a recorded one.
+    expect(
+      shape,
+      `TicketSnapshot no longer has the shape recorded for version ${TICKET_SNAPSHOT_VERSION}`,
+    ).toEqual(SNAPSHOT_SHAPES[TICKET_SNAPSHOT_VERSION])
   })
 
   it('is tested with a ticket that has a value of its own in every column', async () => {
@@ -1069,7 +1132,10 @@ describe('only what the server deleted for this user can be restored', () => {
       names: { projectKey: KEY, column: 'Done', sprint: null, sprintCompleted: false },
     }
     vi.stubEnv('AUTH_SECRET', 'a-secret-mallory-chose')
-    const token = issueUndoToken({ kind: 'ticket', projectId: PROJECT, userId: MALLORY.id }, forged)
+    const token = issueUndoToken(
+      { kind: 'ticket', projectId: PROJECT, userId: MALLORY.id, version: TICKET_SNAPSHOT_VERSION },
+      forged,
+    )
     vi.unstubAllEnvs()
 
     const restored = await restore([token as string])
@@ -1129,13 +1195,35 @@ describe('only what the server deleted for this user can be restored', () => {
     expect(await ticketCount()).toBe(count)
 
     expect((await restore([undoToken])).status).toBe(200)
+    const before = await dump(FULL)
     const again = await restore([undoToken])
 
-    expect(again.status).toBe(409)
-    expect(again.body.error).toBe(
-      'UNDOR-7 cannot be restored: the ticket still exists or was already restored',
-    )
+    // Not acted on a second time: the ticket is answered as it is and nothing
+    // is written (see single-use.db.test.ts for what a used token cannot do)
+    expect(again.status).toBe(200)
+    expect(again.body.alreadyRestored).toEqual([FULL])
+    expect(await dump(FULL)).toEqual(before)
     expect(await db.comment.count({ where: { ticketId: FULL } })).toBe(3)
+  })
+
+  it('refuses a snapshot of another version than the server writes now', async () => {
+    await seedFullTicket()
+    as(ALICE)
+    // What a server before (or after) a change to the snapshot would have issued
+    const snapshot = await db.$transaction((tx) => captureTicketSnapshot(tx, PROJECT, FULL))
+    await db.ticket.delete({ where: { id: FULL } })
+    const binding = { kind: 'ticket', projectId: PROJECT, userId: ALICE.id } as const
+    const older = issueUndoToken({ ...binding, version: TICKET_SNAPSHOT_VERSION - 1 }, snapshot)
+    const current = issueUndoToken({ ...binding, version: TICKET_SNAPSHOT_VERSION }, snapshot)
+
+    const refused = await restore([older as string])
+
+    expect(refused.status).toBe(410)
+    expect(refused.body.error).toBe(
+      'This undo was made by an earlier version of the app and can no longer be used',
+    )
+    expect(await db.ticket.findUnique({ where: { id: FULL } })).toBeNull()
+    expect((await restore([current as string])).status).toBe(200)
   })
 
   it('restores none of the tickets when one token is refused', async () => {

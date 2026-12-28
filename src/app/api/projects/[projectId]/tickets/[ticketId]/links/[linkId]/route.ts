@@ -8,7 +8,12 @@ import {
   validationError,
 } from '@/lib/api-utils'
 import { logTicketActivity } from '@/lib/audit'
-import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
+import {
+  requireAuth,
+  requireMembership,
+  requireProjectByKey,
+  requireTicketPermission,
+} from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { equivalentLinkWhere, lockTicketPair } from '@/lib/ticket-link-pair'
@@ -21,7 +26,10 @@ const updateLinkSchema = z.object({
 /**
  * PATCH /api/projects/[projectId]/tickets/[ticketId]/links/[linkId]
  * Update the link type of an existing ticket link
- * Requires project membership
+ *
+ * Requires the right to edit the ticket in the path, which must be one end of
+ * the link: `tickets.manage_any`, or `tickets.manage_own` for a ticket the
+ * user created. No permission on the ticket at the other end is needed.
  */
 export async function PATCH(
   request: Request,
@@ -37,12 +45,15 @@ export async function PATCH(
     // Verify ticket exists and belongs to project
     const ticket = await db.ticket.findFirst({
       where: { id: ticketId, projectId },
-      select: { id: true },
+      select: { id: true, creatorId: true },
     })
 
     if (!ticket) {
       return notFoundError('Ticket')
     }
+
+    // Check ticket edit permission (own ticket or any ticket)
+    await requireTicketPermission(user.id, projectId, ticket.creatorId, 'edit')
 
     const body = await request.json()
     const parsed = updateLinkSchema.safeParse(body)
@@ -167,7 +178,10 @@ export async function PATCH(
 /**
  * DELETE /api/projects/[projectId]/tickets/[ticketId]/links/[linkId]
  * Delete a ticket link
- * Requires project membership
+ *
+ * Requires the right to edit the ticket in the path, which must be one end of
+ * the link: `tickets.manage_any`, or `tickets.manage_own` for a ticket the
+ * user created. No permission on the ticket at the other end is needed.
  */
 export async function DELETE(
   request: Request,
@@ -183,12 +197,15 @@ export async function DELETE(
     // Verify ticket exists and belongs to project
     const ticket = await db.ticket.findFirst({
       where: { id: ticketId, projectId },
-      select: { id: true },
+      select: { id: true, creatorId: true },
     })
 
     if (!ticket) {
       return notFoundError('Ticket')
     }
+
+    // Check ticket edit permission (own ticket or any ticket)
+    await requireTicketPermission(user.id, projectId, ticket.creatorId, 'edit')
 
     // Find the link (it could be either direction)
     const link = await db.ticketLink.findFirst({

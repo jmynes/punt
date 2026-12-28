@@ -8,14 +8,22 @@ import {
 } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
+import { ATTACHMENT_UNDO_VERSION, type AttachmentUndoData, issueUndoToken } from '@/lib/undo-token'
 
 /**
  * DELETE /api/projects/[projectId]/tickets/[ticketId]/attachments/[attachmentId]
- * Remove an attachment record from the database.
- * NOTE: The file on disk is intentionally NOT deleted. This allows undo-delete
- * to restore the DB record while the file still exists. Orphaned files from
- * non-undone deletes can be cleaned up by a future garbage collection process.
+ * Remove an attachment from a ticket.
  * Requires project membership, plus ownership or attachments.manage_any permission.
+ *
+ * Answers `{ success: true, undoToken }`. The token holds the row that was
+ * deleted, signed for the user who deleted it; POST .../attachments/restore
+ * takes it to put the attachment back exactly as it was (same id, date and
+ * uploader), once. It is null when the server cannot sign (no auth secret):
+ * the removal then cannot be undone.
+ *
+ * Only the row is deleted. The file stays in the upload storage, so the
+ * removal can be undone and a ticket that is restored later still finds its
+ * files; nothing removes it afterwards.
  */
 export async function DELETE(
   request: Request,
@@ -52,10 +60,15 @@ export async function DELETE(
     // Check permission: uploader can delete own, or need attachments.manage_any
     await requireAttachmentPermission(user.id, projectId, attachment.uploaderId, 'delete')
 
-    // Delete only the DB record; file on disk is kept for undo support
-    await db.attachment.delete({
+    // Delete only the row; the file stays in storage (see above). The row as
+    // it was deleted is what an undo puts back.
+    const deleted = await db.attachment.delete({
       where: { id: attachmentId },
     })
+    const undoToken = issueUndoToken(
+      { kind: 'attachment', projectId, userId: user.id, version: ATTACHMENT_UNDO_VERSION },
+      { attachment: deleted } satisfies AttachmentUndoData,
+    )
 
     // Emit SSE event so other clients refresh the ticket
     const tabId = request.headers.get('X-Tab-Id') || undefined
@@ -68,7 +81,7 @@ export async function DELETE(
       timestamp: Date.now(),
     })
 
-    return NextResponse.json({ success: true })
+    return NextResponse.json({ success: true, undoToken })
   } catch (error) {
     return handleApiError(error, 'delete attachment')
   }

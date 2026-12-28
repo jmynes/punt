@@ -42,7 +42,7 @@ describe('restore endpoints', () => {
     },
   )
 
-  it('has one restore endpoint under tickets, the one that takes undo tokens', () => {
+  it('has two restore endpoints under tickets, both of which take undo tokens and nothing else', () => {
     const api = path.join(process.cwd(), 'src/app/api')
     const found: string[] = []
     const walk = (dir: string) => {
@@ -56,6 +56,16 @@ describe('restore endpoints', () => {
 
     // A new restore endpoint must take what it restores from the server (an
     // undo token), never from the request: add it here with tests like these
-    expect(found).toEqual(['projects/[projectId]/tickets/restore/route.ts'])
+    expect(found.sort()).toEqual([
+      'projects/[projectId]/tickets/[ticketId]/attachments/restore/route.ts',
+      'projects/[projectId]/tickets/restore/route.ts',
+    ])
+    for (const route of found) {
+      const source = readFileSync(path.join(api, route), 'utf8')
+      // The body is the tokens; what is written comes out of a verified token
+      expect(source).toMatch(/z\.object\(\{\s*undoTokens: [^}]*\}\)/)
+      expect(source).toContain('verifyUndoToken')
+      expect(source).toContain('claimUndoTokens')
+    }
   })
 })

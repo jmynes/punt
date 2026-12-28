@@ -265,16 +265,30 @@ describe('cleanupExpiredRateLimits', () => {
     expect(deleted).toBe(4)
     const { where } = mockDb.rateLimit.deleteMany.mock.calls[0][0]
     const cutoffFor = (endpoint: string) =>
-      where.OR.find((clause: { endpoint: { in?: string[] } }) =>
-        clause.endpoint.in?.includes(endpoint),
+      where.OR.find((clause: { endpoint: { in?: string[] } | string }) =>
+        typeof clause.endpoint === 'string' ? false : clause.endpoint.in?.includes(endpoint),
       ).windowStart.lte
     expect(cutoffFor('admin/users')).toEqual(new Date(NOW.getTime() - 60 * 1000))
     expect(cutoffFor('auth/login')).toEqual(new Date(NOW.getTime() - 15 * 60 * 1000))
     expect(cutoffFor('auth/register')).toEqual(new Date(NOW.getTime() - 60 * 60 * 1000))
     // Counters left behind by endpoints that no longer exist
     expect(where.OR).toContainEqual({
-      endpoint: { notIn: Object.keys(RATE_LIMITS) },
+      endpoint: { notIn: [...Object.keys(RATE_LIMITS), 'undo-token/used'] },
       windowStart: { lte: new Date(NOW.getTime() - 60 * 60 * 1000) },
+    })
+  })
+
+  it('keeps the record of a used undo token until the token has expired', async () => {
+    mockDb.rateLimit.deleteMany.mockResolvedValue({ count: 0 })
+
+    await cleanupExpiredRateLimits()
+
+    // These rows are no counters: their windowStart is when the token expires,
+    // and a record must outlive its token or the token would work a second time
+    const { where } = mockDb.rateLimit.deleteMany.mock.calls[0][0]
+    expect(where.OR).toContainEqual({
+      endpoint: 'undo-token/used',
+      windowStart: { lte: NOW },
     })
   })
 })
