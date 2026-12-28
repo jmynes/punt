@@ -15,19 +15,13 @@ vi.mock('@/lib/toast', () => ({ showToast: { error: vi.fn(), info: vi.fn(), succ
 
 import { updateTicketAPI } from '@/hooks/queries/use-tickets'
 import { deleteActivityEntries } from '@/lib/actions/activity-utils'
+import { HttpError } from '@/lib/http-error'
 import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
 import { type UndoEntry, useUndoStore } from '@/stores/undo-store'
 import type { ColumnWithTickets } from '@/types'
-import {
-  putBackRedoneEntry,
-  putBackUndoneEntry,
-  redoEdit,
-  redoMove,
-  undoEdit,
-  undoMove,
-  undoSprintMove,
-} from '../undo-entries'
+import { redoEdit, redoMove, undoEdit, undoMove, undoSprintMove } from '../undo-entries'
+import { putBackRedoneEntry, putBackUndoneEntry } from '../undo-failure'
 
 const P = 'p1'
 
@@ -134,6 +128,62 @@ describe('a move entry that only knows the columns', () => {
     expect(stacks()).toEqual({ undo: [], redo: [entry] })
     expect(showToast.error).toHaveBeenCalledWith('Could not redo the move', {
       description: 'The server did not save it. Press Ctrl+Y to try again.',
+    })
+  })
+
+  it('redo registers an undo entry that names the columns the same way round', async () => {
+    const entry = pop('undo')
+    await undoMove(entry)
+
+    await redoMove(pop('redo'))
+
+    expect(stacks().undo[0].action).toMatchObject({ fromColumnName: 'todo', toColumnName: 'doing' })
+  })
+
+  it.each([
+    [410, 'This undo has expired'],
+    [404, 'Ticket not found'],
+    [403, 'Forbidden'],
+  ])(
+    'an undo the server refuses for good (%i) is dropped, with a message saying so',
+    async (status, reason) => {
+      vi.mocked(updateTicketAPI).mockRejectedValue(new HttpError(status, reason))
+      const entry = pop('undo')
+
+      expect(await undoMove(entry)).toBe(false)
+
+      expect(stacks()).toEqual({ undo: [], redo: [] })
+      expect(showToast.error).toHaveBeenCalledWith('Could not undo the move', {
+        description: `${reason}. It can no longer be undone.`,
+      })
+    },
+  )
+
+  it.each([401, 429, 500, 503])(
+    'an undo that failed with %i can be tried again',
+    async (status) => {
+      vi.mocked(updateTicketAPI).mockRejectedValue(new HttpError(status, 'no'))
+      const entry = pop('undo')
+
+      expect(await undoMove(entry)).toBe(false)
+
+      expect(stacks()).toEqual({ undo: [entry], redo: [] })
+      expect(showToast.error).toHaveBeenCalledWith('Could not undo the move', {
+        description: 'The server did not save it. Press Ctrl+Z to try again.',
+      })
+    },
+  )
+
+  it('a redo the server refuses for good is dropped from both stacks', async () => {
+    const entry = pop('undo')
+    await undoMove(entry)
+    vi.mocked(updateTicketAPI).mockRejectedValue(new HttpError(404, 'Ticket not found'))
+
+    expect(await redoMove(pop('redo'))).toBe(false)
+
+    expect(stacks()).toEqual({ undo: [], redo: [] })
+    expect(showToast.error).toHaveBeenCalledWith('Could not redo the move', {
+      description: 'Ticket not found. It can no longer be redone.',
     })
   })
 

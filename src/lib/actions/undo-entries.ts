@@ -10,9 +10,10 @@
  *      worked.
  *
  * When the server refuses or cannot be reached, the action was not undone
- * (or redone) there. Then the entry goes back on the stack it came from, a
- * toast says so, and the promise resolves to false: the caller refetches the
- * tickets, so the board shows what is stored and the same key tries again.
+ * (or redone) there. A toast says so and the promise resolves to false: the
+ * caller refetches the tickets, so the board shows what is stored. The entry
+ * goes back on the stack it came from when trying again could work, and is
+ * dropped when it never can (undo-failure.ts).
  *
  * A board move and a table reorder are the same entry (`move`) and go through
  * the same code; a row sent to another section (`sprintMove`) restores its
@@ -30,7 +31,7 @@ import {
 } from '@/lib/actions/column-restore'
 import { restoreTicketEdits } from '@/lib/actions/ticket-edits'
 import type { BoardPlaces } from '@/lib/actions/types'
-import { showToast } from '@/lib/toast'
+import { carryOut, lastRegistered, redoFailure, undoFailure } from '@/lib/actions/undo-failure'
 import { useBoardStore } from '@/stores/board-store'
 import { type UndoEntry, useUndoStore } from '@/stores/undo-store'
 
@@ -42,54 +43,6 @@ function actionOf<T extends UndoEntry['action']['type']>(entry: UndoEntry, type:
     throw new Error(`Expected a ${type} undo entry, got ${entry.action.type}`)
   }
   return entry.action as ActionOf<T>
-}
-
-/**
- * An undo did not reach the server: the action is still in effect, so its
- * entry leaves the redo stack and is the next thing to undo again. Nothing
- * happens when the entry is not on the redo stack any more (it was redone).
- */
-export function putBackUndoneEntry(entry: UndoEntry): void {
-  const store = useUndoStore.getState()
-  if (store.redoStack.includes(entry) && store.discardEntry(entry)) store.pushUndo(entry)
-}
-
-/**
- * A redo did not reach the server: the action is still undone, so the undo
- * entry the redo registered is dropped and the original is the next thing to
- * redo again. Nothing happens when that undo entry is gone already.
- */
-export function putBackRedoneEntry(entry: UndoEntry, registered: UndoEntry | undefined): void {
-  const store = useUndoStore.getState()
-  if (registered && store.undoStack.includes(registered) && store.discardEntry(registered)) {
-    store.pushRedo(entry)
-  }
-}
-
-/** Send an undo/redo to the server; on failure say so and put the entry back. */
-async function carryOut(
-  persist: () => Promise<void>,
-  failure: { title: string; retry: string; putBack: () => void },
-): Promise<boolean> {
-  try {
-    await persist()
-    return true
-  } catch (error) {
-    console.error(`${failure.title}:`, error)
-    failure.putBack()
-    showToast.error(failure.title, {
-      description: `The server did not save it. ${failure.retry}`,
-    })
-    return false
-  }
-}
-
-const RETRY_UNDO = 'Press Ctrl+Z to try again.'
-const RETRY_REDO = 'Press Ctrl+Y to try again.'
-
-/** The undo entry a redo just registered (the top of the undo stack). */
-function lastRegistered(): UndoEntry | undefined {
-  return useUndoStore.getState().undoStack.at(-1)
 }
 
 // ─── Moves (board drag, keyboard, Move > Top; table reorder) ─────────────────
@@ -129,11 +82,7 @@ export function undoMove(entry: UndoEntry): Promise<boolean> {
         }
       }
     },
-    {
-      title: 'Could not undo the move',
-      retry: RETRY_UNDO,
-      putBack: () => putBackUndoneEntry(entry),
-    },
+    undoFailure('Could not undo the move', entry),
   )
 }
 
@@ -160,8 +109,8 @@ export function redoMove(entry: UndoEntry): Promise<boolean> {
     .pushMove(
       projectId,
       action.moves,
-      action.toColumnName,
       action.fromColumnName,
+      action.toColumnName,
       boardBefore,
       action.placesAfter,
       true,
@@ -179,11 +128,7 @@ export function redoMove(entry: UndoEntry): Promise<boolean> {
         }
       }
     },
-    {
-      title: 'Could not redo the move',
-      retry: RETRY_REDO,
-      putBack: () => putBackRedoneEntry(entry, registered),
-    },
+    redoFailure('Could not redo the move', entry, registered),
   )
 }
 
@@ -204,11 +149,7 @@ export function undoEdit(entry: UndoEntry): Promise<boolean> {
       if (entry.activityMeta) await deleteActivityEntries(projectId, entry.activityMeta)
       await restore.persist()
     },
-    {
-      title: 'Could not undo the change',
-      retry: RETRY_UNDO,
-      putBack: () => putBackUndoneEntry(entry),
-    },
+    undoFailure('Could not undo the change', entry),
   )
 }
 
@@ -221,11 +162,10 @@ export function redoEdit(entry: UndoEntry): Promise<boolean> {
   useUndoStore.getState().pushUpdate(projectId, action.tickets, true, restore.placesBefore)
   const registered = lastRegistered()
 
-  return carryOut(() => restore.persist(), {
-    title: 'Could not redo the change',
-    retry: RETRY_REDO,
-    putBack: () => putBackRedoneEntry(entry, registered),
-  })
+  return carryOut(
+    () => restore.persist(),
+    redoFailure('Could not redo the change', entry, registered),
+  )
 }
 
 // ─── Sprint changes (rows sent to another section of the table) ──────────────
@@ -311,11 +251,7 @@ export function undoSprintMove(entry: UndoEntry): Promise<boolean> {
   const restore = restoreSprintMove(entry.projectId, actionOf(entry, 'sprintMove'), 'undo')
   useUndoStore.getState().pushRedo(entry)
 
-  return carryOut(() => restore.persist(), {
-    title: 'Could not undo the sprint move',
-    retry: RETRY_UNDO,
-    putBack: () => putBackUndoneEntry(entry),
-  })
+  return carryOut(() => restore.persist(), undoFailure('Could not undo the sprint move', entry))
 }
 
 /** Redo a sprint change that was undone. */
@@ -337,9 +273,8 @@ export function redoSprintMove(entry: UndoEntry): Promise<boolean> {
   )
   const registered = lastRegistered()
 
-  return carryOut(() => restore.persist(), {
-    title: 'Could not redo the sprint move',
-    retry: RETRY_REDO,
-    putBack: () => putBackRedoneEntry(entry, registered),
-  })
+  return carryOut(
+    () => restore.persist(),
+    redoFailure('Could not redo the sprint move', entry, registered),
+  )
 }

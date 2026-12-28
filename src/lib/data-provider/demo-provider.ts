@@ -384,8 +384,9 @@ export class DemoDataProvider implements DataProvider {
     )
     if (placements.length > 0) {
       const was = new Map(tickets.map((t) => [t.id, t.order]))
-      for (const { id, order } of applyPlacements(tickets, placements)) {
-        if (was.get(id) !== order) demoStorage.updateTicket(projectId, id, { order })
+      for (const { id, columnId, order } of applyPlacements(tickets, placements)) {
+        // A place, not an edit: a ticket the restored one moved past keeps its `updatedAt`
+        if (was.get(id) !== order) demoStorage.setTicketPlace(projectId, id, { columnId, order })
       }
       const placed = new Map(demoStorage.getTickets(projectId).map((t) => [t.id, t]))
       restored.tickets = restored.tickets.map((t) => placed.get(t.id) ?? t)

@@ -3,7 +3,7 @@
  * These types are used by the unified action implementations.
  */
 
-import type { ColumnWithTickets, TicketWithRelations } from '@/types'
+import type { TicketWithRelations } from '@/types'
 
 /**
  * Who sat where on a board at one moment: each column with its tickets, and of
@@ -48,21 +48,6 @@ export interface PasteResult {
 export interface DeleteResult {
   success: boolean
   deletedTickets: TicketWithColumn[]
-  error?: string
-}
-
-/**
- * Result of a move operation.
- */
-export interface MoveResult {
-  success: boolean
-  movedTickets: Array<{
-    ticketId: string
-    fromColumnId: string
-    toColumnId: string
-  }>
-  originalColumns?: ColumnWithTickets[]
-  afterColumns?: ColumnWithTickets[]
   error?: string
 }
 

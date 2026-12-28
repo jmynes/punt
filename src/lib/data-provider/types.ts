@@ -5,6 +5,7 @@
  * by either the API (production) or localStorage (demo mode).
  */
 
+import { isRetryableStatus } from '@/lib/http-error'
 import type {
   ColumnWithTickets,
   IssueType,
@@ -128,10 +129,11 @@ export class TicketBatchError extends Error {
 
   /**
    * Whether repeating the same request could succeed: the server did not
-   * answer or failed (5xx), as opposed to refusing the request (4xx).
+   * answer, failed (5xx), wants the user signed in again (401) or is rate
+   * limiting (429), as opposed to refusing the request (any other 4xx).
    */
   get retriable(): boolean {
-    return this.status === undefined || this.status >= 500
+    return isRetryableStatus(this.status)
   }
 }
 

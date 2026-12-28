@@ -18,6 +18,7 @@ vi.mock('@/lib/demo/demo-storage', () => ({
     getTicket: vi.fn(),
     createTicket: vi.fn((_pid, _col, data) => data),
     updateTicket: vi.fn(),
+    setTicketPlace: vi.fn(),
     deleteTicket: vi.fn(),
     restoreTicket: vi.fn(),
     getLabels: vi.fn(() => []),
@@ -594,11 +595,14 @@ describe('deleteTicket and restoreTickets', () => {
 
       await provider.restoreTickets('p1', [undoToken])
 
-      // last, above, the ticket, below: only the two that change rank are written
-      expect(store.updateTicket.mock.calls).toEqual([
-        ['p1', 'demo-ticket-7', { order: 2 }],
-        ['p1', 'below', { order: 3 }],
+      // last, above, the ticket, below: only the two that change rank are
+      // written, and as places. A ticket another one moved past was not
+      // edited: its `updatedAt` must stay (`updateTicket` would set it)
+      expect(store.setTicketPlace.mock.calls).toEqual([
+        ['p1', 'demo-ticket-7', { columnId: ticket.columnId, order: 2 }],
+        ['p1', 'below', { columnId: below.columnId, order: 3 }],
       ])
+      expect(store.updateTicket).not.toHaveBeenCalled()
     })
   })
 

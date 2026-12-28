@@ -38,6 +38,25 @@ export function isClientHttpError(error: unknown): boolean {
   return typeof status === 'number' && status >= 400 && status < 500
 }
 
+/**
+ * Whether sending the same request again could succeed.
+ *
+ * Yes when the server did not answer (no status), failed (5xx), wants the
+ * user signed in again (401) or is rate limiting (429). Every other 4xx is the
+ * server's final word on that request: it answers the same next time.
+ * Ticket undo keeps or drops an entry by this rule after a failed request;
+ * admin undo applies the same one (`isFinalFailure`, src/lib/admin-undo.ts).
+ */
+export function isRetryableStatus(status: number | undefined): boolean {
+  return status === undefined || status >= 500 || status === 401 || status === 429
+}
+
+/** The HTTP status an error carries (`HttpError`, `TicketBatchError`), if it carries one. */
+export function statusOfError(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null || !('status' in error)) return undefined
+  return typeof error.status === 'number' ? error.status : undefined
+}
+
 /** How many times a failed query is retried when the failure may be transient. */
 export const MAX_QUERY_RETRIES = 3
 

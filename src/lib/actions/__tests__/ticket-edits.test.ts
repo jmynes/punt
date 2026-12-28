@@ -343,7 +343,9 @@ describe('recordTicketEdit', () => {
  * the units tested above (and in undo-parity.db.test.ts).
  */
 describe('wiring', () => {
-  const shortcuts = readFileSync('src/components/keyboard-shortcuts.tsx', 'utf8')
+  // Ctrl+Z / Ctrl+Y: the key handler hands over to the dispatcher
+  const shortcuts = readFileSync('src/lib/actions/undo-dispatch.ts', 'utf8')
+  const keys = readFileSync('src/components/keyboard-shortcuts.tsx', 'utf8')
   const drawer = readFileSync('src/components/tickets/ticket-detail-drawer.tsx', 'utf8')
 
   const undoEntries = readFileSync('src/lib/actions/undo-entries.ts', 'utf8')
@@ -379,7 +381,18 @@ describe('wiring', () => {
   })
 
   it('a failed undo or redo of these refetches the tickets', () => {
-    expect(shortcuts.match(/\.then\(refetchIfNotSaved\(entry\.projectId\)\)/g)?.length).toBe(6)
+    expect(
+      shortcuts.match(/return announced\((undo|redo)(Edit|Move|SprintMove)\(entry\)/g)?.length,
+    ).toBe(6)
+    expect(shortcuts).toContain(
+      'queryClient?.invalidateQueries({ queryKey: ticketKeys.byProject(entry.projectId) })',
+    )
+  })
+
+  it('the key handler does nothing but hand over: no undo logic is left in the component', () => {
+    expect(keys).toContain('void runUndo(queryClient)')
+    expect(keys).toContain('void runRedo(queryClient)')
+    expect(keys).not.toMatch(/popUndo|popRedo|pushRedo|setProcessing/)
   })
 
   it('the drawer registers its edits through recordTicketEdit, with coupled changes', () => {

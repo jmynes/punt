@@ -416,6 +416,8 @@ export interface BatchDeleteResult {
   failed: string[]
   /** The undo token of each delete that succeeded, by ticket id (null: cannot be undone) */
   undoTokens: Map<string, string | null>
+  /** What each failed delete threw, by ticket id: its status says whether to try again */
+  errors: Map<string, unknown>
 }
 
 /**
@@ -429,6 +431,7 @@ export async function batchDeleteTicketsAPI(
   const succeeded: string[] = []
   const failed: string[] = []
   const undoTokens = new Map<string, string | null>()
+  const errors = new Map<string, unknown>()
 
   // Delete in parallel
   const settled = await Promise.allSettled(
@@ -442,11 +445,12 @@ export async function batchDeleteTicketsAPI(
       undoTokens.set(ticketIds[i], result.value)
     } else {
       failed.push(ticketIds[i])
+      errors.set(ticketIds[i], result.reason)
       console.error(`Failed to delete ticket ${ticketIds[i]}:`, result.reason)
     }
   }
 
-  return { succeeded, failed, undoTokens }
+  return { succeeded, failed, undoTokens, errors }
 }
 
 // ============================================================================

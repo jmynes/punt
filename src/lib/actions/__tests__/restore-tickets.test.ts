@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMockTicket } from '@/__tests__/utils/mocks'
 import { batchDeleteTicketsAPI, restoreTicketsAPI } from '@/hooks/queries/use-tickets'
 import { TicketBatchError, type TicketRestoreNote } from '@/lib/data-provider'
+import { HttpError } from '@/lib/http-error'
 import { showToast } from '@/lib/toast'
 import { showUndoRedoToast } from '@/lib/undo-toast'
 import { useBoardStore } from '@/stores/board-store'
@@ -97,14 +98,28 @@ function serverRestores(notes: TicketRestoreNote[] = []) {
 }
 
 /** The server deletes every ticket except those listed and issues a fresh token for each. */
-function serverDeletes({ except = [] as string[] } = {}) {
+function serverDeletes({
+  except = [] as string[],
+  status,
+}: {
+  except?: string[]
+  status?: number
+} = {}) {
   let issued = 0
   mockBatchDelete.mockImplementation(async (_projectId, ids) => {
     const succeeded = ids.filter((id) => !except.includes(id))
+    const failed = ids.filter((id) => except.includes(id))
     return {
       succeeded,
-      failed: ids.filter((id) => except.includes(id)),
+      failed,
       undoTokens: new Map(succeeded.map((id) => [id, `fresh-token-${++issued}-${id}`])),
+      // What each refused delete threw: no status means the server did not answer
+      errors: new Map(
+        failed.map((id) => [
+          id,
+          status === undefined ? new Error('offline') : new HttpError(status, 'no'),
+        ]),
+      ),
     }
   })
 }
@@ -294,6 +309,44 @@ describe('undoDeleteTickets', () => {
     expect(redoStack).toHaveLength(0)
   })
 
+  it.each([
+    [410, 'This undo has expired'],
+    [403, 'Forbidden'],
+  ])(
+    'drops the undo when the server refuses for good (%i), and says so',
+    async (status, reason) => {
+      mockRestore.mockRejectedValue(new TicketBatchError(reason, undefined, status))
+
+      await undoDeleteTickets(deletedEntry(), queryClient)
+
+      expect(boardIds()).toEqual(['kept'])
+      expect(showToast.error).toHaveBeenCalledWith(
+        '2 tickets could not be restored',
+        expect.objectContaining({
+          description: `${reason}. None of them was saved. It can no longer be undone.`,
+        }),
+      )
+      const { undoStack, redoStack } = useUndoStore.getState()
+      expect(undoStack).toHaveLength(0)
+      expect(redoStack).toHaveLength(0)
+    },
+  )
+
+  it.each([401, 429, 503])('keeps the undo when the request failed with %i', async (status) => {
+    mockRestore.mockRejectedValue(new TicketBatchError('no', undefined, status))
+    const entry = deletedEntry()
+
+    await undoDeleteTickets(entry, queryClient)
+
+    expect(useUndoStore.getState().undoStack).toEqual([entry])
+    expect(showToast.error).toHaveBeenCalledWith(
+      '2 tickets could not be restored',
+      expect.objectContaining({
+        description: 'no. None of them was saved. Press Ctrl+Z to try again.',
+      }),
+    )
+  })
+
   it('treats a retry as done when the first try restored the tickets and only its answer was lost', async () => {
     // The request timed out on the way back: the server restored the tickets
     mockRestore.mockRejectedValueOnce(new TicketBatchError('Failed to fetch'))
@@ -347,7 +400,7 @@ describe('undoDeleteTickets', () => {
       '2 tickets could not be restored',
       expect.objectContaining({
         description:
-          'PUNT-2 cannot be restored: its number is in use by another ticket. None of them was saved.',
+          'PUNT-2 cannot be restored: its number is in use by another ticket. None of them was saved. It can no longer be undone.',
       }),
     )
     expect(useUndoStore.getState().undoStack).toHaveLength(0)
@@ -363,7 +416,7 @@ describe('undoDeleteTickets', () => {
     expect(showToast.error).toHaveBeenCalledWith(
       '2 tickets could not be restored',
       expect.objectContaining({
-        description: 'This undo has expired. None of them was saved.',
+        description: 'This undo has expired. None of them was saved. It can no longer be undone.',
       }),
     )
     const { undoStack, redoStack } = useUndoStore.getState()
@@ -466,6 +519,48 @@ describe('redoDeleteTickets', () => {
     if (undone.type !== 'delete' || redo.type !== 'delete') throw new Error('expected deletes')
     expect(undone.tickets.map((t) => t.ticket.id)).toEqual(['real-2'])
     expect(redo.tickets.map((t) => t.ticket.id)).toEqual(['real-5'])
+  })
+
+  it('a ticket somebody else deleted already counts as deleted: nothing is left to redo', async () => {
+    serverDeletes({ except: ['real-5'], status: 404 })
+
+    await redoDeleteTickets(redoEntry())
+
+    expect(boardIds()).toEqual(['kept'])
+    expect(showToast.error).not.toHaveBeenCalled()
+    const { undoStack, redoStack } = useUndoStore.getState()
+    expect(redoStack).toHaveLength(0)
+    const undone = undoStack[0].action
+    if (undone.type !== 'delete') throw new Error('expected a delete')
+    // No token of ours for it: undo restores the other one
+    expect(undone.tickets.map((t) => [t.ticket.id, typeof t.undoToken])).toEqual([
+      ['real-2', 'string'],
+      ['real-5', 'object'],
+    ])
+  })
+
+  it('a ticket the server refuses to delete for good is shown again and its redo dropped', async () => {
+    serverDeletes({ except: ['real-5'], status: 403 })
+
+    await redoDeleteTickets(redoEntry())
+
+    expect(boardIds()).toEqual(['kept', 'real-5'])
+    expect(showToast.error).toHaveBeenCalledWith('Ticket could not be removed', {
+      description: expect.stringMatching(/It can no longer be redone\.$/),
+    })
+    expect(useUndoStore.getState().redoStack).toHaveLength(0)
+  })
+
+  it.each([401, 429, 500])('a delete that failed with %i can be redone again', async (status) => {
+    serverDeletes({ except: ['real-5'], status })
+
+    await redoDeleteTickets(redoEntry())
+
+    expect(boardIds()).toEqual(['kept', 'real-5'])
+    expect(showToast.error).toHaveBeenCalledWith('Ticket could not be removed', {
+      description: expect.stringMatching(/Press Ctrl\+Y to try again\.$/),
+    })
+    expect(useUndoStore.getState().redoStack).toHaveLength(1)
   })
 
   it('skips tickets that are no longer on the board', async () => {

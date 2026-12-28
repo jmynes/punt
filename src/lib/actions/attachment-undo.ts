@@ -17,8 +17,10 @@ import type { QueryClient } from '@tanstack/react-query'
 import { attachmentKeys } from '@/hooks/queries/use-attachments'
 import { ticketKeys } from '@/hooks/queries/use-tickets'
 import { getTabId } from '@/hooks/use-realtime'
+import { failureVerdict, type UndoDirection } from '@/lib/actions/undo-failure'
 import { apiFetch } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
+import { isRetryableStatus } from '@/lib/http-error'
 import { rawToast, showToast } from '@/lib/toast'
 import { showUndoRedoToast } from '@/lib/undo-toast'
 import { type AttachmentAction, type UndoEntry, useUndoStore } from '@/stores/undo-store'
@@ -32,7 +34,8 @@ export interface AttachmentStepResult {
   error?: string
   /**
    * Whether trying the failed ones again could work: the server did not
-   * answer or failed (5xx), as opposed to refusing (4xx, or no token to use).
+   * answer, failed (5xx), wants the user signed in again (401) or is rate
+   * limiting (429), as opposed to refusing (any other 4xx, or no token to use).
    */
   retriable: boolean
 }
@@ -89,7 +92,7 @@ export async function removeAttachments(
       } else {
         result.failed.push(item)
         result.error ??= await errorOf(response)
-        if (response.status >= 500) result.retriable = true
+        if (isRetryableStatus(response.status)) result.retriable = true
       }
     } catch (error) {
       console.error('Failed to remove attachment:', error)
@@ -143,7 +146,7 @@ export async function restoreAttachments(
       } else {
         result.failed.push(...group)
         result.error ??= await errorOf(response)
-        if (response.status >= 500) result.retriable = true
+        if (isRetryableStatus(response.status)) result.retriable = true
       }
     } catch (error) {
       console.error('Failed to restore attachments:', error)
@@ -157,6 +160,19 @@ export async function restoreAttachments(
 
 /** What the server kept nothing to restore from is reported with. */
 const NO_TOKEN = 'The server kept nothing to bring them back from.'
+
+/**
+ * What the toast of a failed step says: the server's reason when it gave one,
+ * and whether the same key can try again or the step is gone for good.
+ */
+function failureText(
+  reason: string | undefined,
+  retryable: boolean,
+  direction: UndoDirection,
+): string {
+  const verdict = failureVerdict(retryable, direction)
+  return reason ? `${reason.replace(/[.\s]+$/, '')}. ${verdict}` : verdict
+}
 
 /** `"a.png"` for one attachment, `3 files` for several. */
 function describe(items: AttachmentAction[]): string {
@@ -243,7 +259,9 @@ export async function undoAttachmentAdd(
     announce('error', countOf(done, 'removed'), `${describe(done)} from ${done[0].ticketKey}`)
   }
   if (failed.length > 0) {
-    showToast.error('Failed to undo attachment add', { description: error })
+    showToast.error('Failed to undo attachment add', {
+      description: failureText(error, retriable, 'undo'),
+    })
     if (retriable) {
       // Still attached, so adding them is still the action to undo
       useUndoStore
@@ -277,7 +295,7 @@ export async function redoAttachmentAdd(
       failed.length === 1
         ? 'Attachment could not be re-added'
         : `${failed.length} attachments could not be re-added`,
-      { description: error ?? (retriable ? undefined : NO_TOKEN) },
+      { description: failureText(error ?? (retriable ? undefined : NO_TOKEN), retriable, 'redo') },
     )
     if (retriable) {
       // Nothing was added: adding them is still the action to redo
@@ -316,7 +334,7 @@ export async function undoAttachmentDelete(
       failed.length === 1
         ? 'Attachment could not be restored'
         : `${failed.length} attachments could not be restored`,
-      { description: error ?? (retriable ? undefined : NO_TOKEN) },
+      { description: failureText(error ?? (retriable ? undefined : NO_TOKEN), retriable, 'undo') },
     )
     if (retriable) {
       // Still removed, and the removal is still the action to undo
@@ -348,7 +366,9 @@ export async function redoAttachmentDelete(
     announce('error', countOf(done, 'deleted'), `${describe(done)} from ${done[0].ticketKey}`)
   }
   if (failed.length > 0) {
-    showToast.error('Failed to redo attachment delete', { description: error })
+    showToast.error('Failed to redo attachment delete', {
+      description: failureText(error, retriable, 'redo'),
+    })
     if (retriable) {
       // Still attached, so removing them is still the action to redo
       useUndoStore
