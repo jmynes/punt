@@ -14,6 +14,7 @@ type RouteParams = { params: Promise<{ projectId: string; sprintId: string }> }
  * - Only works on completed sprints
  * - Fails if there's already an active sprint
  * - Sets sprint status back to 'active'
+ * - Reopens the sprint history of the tickets that are still in the sprint
  */
 export async function POST(request: Request, { params }: RouteParams) {
   try {
@@ -49,16 +50,33 @@ export async function POST(request: Request, { params }: RouteParams) {
       )
     }
 
-    // Reopen the sprint
-    const updatedSprint = await db.sprint.update({
-      where: { id: sprintId },
-      data: {
-        status: 'active',
-        // Clear completion metadata since sprint is no longer completed
-        completedAt: null,
-        completedById: null,
-      },
-      select: SPRINT_SELECT_FULL,
+    // Reopen the sprint and the history of the tickets that are still in it
+    const updatedSprint = await db.$transaction(async (tx) => {
+      const reopened = await tx.sprint.update({
+        where: { id: sprintId },
+        data: {
+          status: 'active',
+          // Clear completion metadata since sprint is no longer completed
+          completedAt: null,
+          completedById: null,
+        },
+        select: SPRINT_SELECT_FULL,
+      })
+
+      // Completing the sprint closed the history rows of its tickets. The
+      // ones that stayed in the sprint are active in it again, so their rows
+      // must be open. Tickets that were carried over or moved to the backlog
+      // are no longer in the sprint and keep their closed rows.
+      await tx.ticketSprintHistory.updateMany({
+        where: {
+          sprintId,
+          ticket: { sprintId },
+          OR: [{ exitStatus: { not: null } }, { removedAt: { not: null } }],
+        },
+        data: { exitStatus: null, removedAt: null },
+      })
+
+      return reopened
     })
 
     // Emit sprint reopened event

@@ -276,7 +276,8 @@ export async function resolveResolutionColumnCoupling(params: {
 
 /**
  * Track sprint history when a ticket's sprint assignment changes.
- * Closes the old sprint entry and creates a new one.
+ * Closes the old sprint entry and creates a new one (or reopens the existing
+ * entry when the ticket returns to a sprint it was in before).
  *
  * This was previously inline in the update ticket API route.
  */
@@ -314,6 +315,13 @@ export async function trackSprintChange(
           sprintId: newSprintId,
           entryType: 'added',
         },
+      })
+    } else if (existing.exitStatus !== null || existing.removedAt !== null) {
+      // The ticket was in this sprint before and is back: there is one row per
+      // ticket and sprint, so reopen it instead of leaving it closed
+      await db.ticketSprintHistory.update({
+        where: { id: existing.id },
+        data: { exitStatus: null, removedAt: null },
       })
     }
   }

@@ -5,6 +5,14 @@ import { db } from '@/lib/db'
 
 type RouteParams = { params: Promise<{ projectId: string; sprintId: string }> }
 
+/**
+ * Completing a sprint closes the history rows of its tickets (completed,
+ * carried over, or moved to the backlog) with timestamps taken moments before
+ * `completedAt`, inside the same transaction. Those exits are the end of the
+ * sprint, not scope changes, so the burndown ignores them.
+ */
+const COMPLETION_WINDOW_MS = 60_000
+
 interface TicketEntry {
   ticketId: string
   storyPoints: number
@@ -44,6 +52,7 @@ export async function GET(request: Request, { params }: RouteParams) {
         startDate: true,
         endDate: true,
         status: true,
+        completedAt: true,
       },
     })
 
@@ -97,13 +106,26 @@ export async function GET(request: Request, { params }: RouteParams) {
     // Build unified ticket entries, preferring history data when available
     const ticketEntries = new Map<string, TicketEntry>()
 
+    // Exits recorded when the sprint was completed are not scope changes:
+    // those tickets were in the sprint until it ended. Counting them as
+    // removed made a completed sprint lose its whole scope on its last day
+    // (every day, for a sprint completed on its start day).
+    const completionCutoff =
+      sprint.status === 'completed' && sprint.completedAt
+        ? sprint.completedAt.getTime() - COMPLETION_WINDOW_MS
+        : null
+
     for (const h of histories) {
+      const leftAtCompletion =
+        completionCutoff !== null &&
+        h.removedAt !== null &&
+        h.removedAt.getTime() >= completionCutoff
       ticketEntries.set(h.ticketId, {
         ticketId: h.ticketId,
         storyPoints: h.ticket.storyPoints ?? 0,
         resolvedAt: h.ticket.resolvedAt,
         addedAt: h.addedAt,
-        removedAt: h.removedAt,
+        removedAt: leftAtCompletion ? null : h.removedAt,
       })
     }
 
