@@ -205,10 +205,14 @@ export function DatabaseImportDialog({
   const isConfirmValid = confirmText === REQUIRED_CONFIRMATION
 
   const totalFilesRestored = result
-    ? result.files.attachmentsRestored + result.files.avatarsRestored
+    ? result.files.attachmentsRestored +
+      result.files.avatarsRestored +
+      (result.files.uploadsRestored ?? 0)
     : 0
   const totalFilesMissing = result
-    ? result.files.attachmentsMissing + result.files.avatarsMissing
+    ? result.files.attachmentsMissing +
+      result.files.avatarsMissing +
+      (result.files.uploadsMissing ?? 0)
     : 0
 
   return (
@@ -523,6 +527,12 @@ export function DatabaseImportDialog({
                       <>
                         <span className="text-zinc-400">Attachments restored:</span>
                         <span className="text-green-400">{result.files.attachmentsRestored}</span>
+                      </>
+                    )}
+                    {(result.files.uploadsRestored ?? 0) > 0 && (
+                      <>
+                        <span className="text-zinc-400">Embedded images restored:</span>
+                        <span className="text-green-400">{result.files.uploadsRestored}</span>
                       </>
                     )}
                     {result.files.avatarsRestored > 0 && (

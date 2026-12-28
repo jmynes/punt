@@ -3,12 +3,14 @@
  *
  * Exports all database models in a foreign-key safe order
  * that can be imported without constraint violations.
- * Optionally includes attachment files and profile pictures in a ZIP archive.
+ * Optionally includes uploaded files (attachments, and images embedded in
+ * descriptions and comments) and profile pictures in a ZIP archive.
  */
 
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
+import { type BackupFileKind, backupFileSegments } from '@/lib/backup-files'
 import { encrypt } from '@/lib/crypto'
 import { db } from '@/lib/db'
 import {
@@ -17,6 +19,8 @@ import {
   EXPORT_VERSION,
   type ExportData,
 } from '@/lib/schemas/database-export'
+import { getUploadRoot } from '@/lib/serve-upload'
+import { storedUploadUrl } from '@/lib/stored-uploads'
 
 export interface ExportOptions {
   includeAttachments?: boolean
@@ -29,6 +33,8 @@ export interface ExportOptions {
 
 export interface FileManifest {
   attachments: Array<{ url: string; exists: boolean }>
+  /** Stored files that are not attachments: images embedded in descriptions and comments */
+  uploads: Array<{ url: string; exists: boolean }>
   avatars: Array<{ url: string; exists: boolean }>
 }
 
@@ -54,6 +60,8 @@ export interface FileManifest {
  * 16. Attachments (depends on Tickets, Users)
  * 17. TicketSprintHistory (depends on Tickets, Sprints)
  * 18. Invitations (depends on Projects, Users)
+ * 19. Agents (depends on Users)
+ * 20. Uploads (depends on Users, Projects): who may read which stored file
  */
 export async function exportDatabase(options: ExportOptions = {}): Promise<ExportData> {
   const { includeComments = true, includeActivities = true, excludeProjectIds = [] } = options
@@ -84,6 +92,7 @@ export async function exportDatabase(options: ExportOptions = {}): Promise<Expor
     ticketSprintHistory,
     invitations,
     agents,
+    uploads,
   ] = await Promise.all([
     db.systemSettings.findUnique({ where: { id: 'system-settings' } }),
     db.user.findMany({
@@ -152,6 +161,15 @@ export async function exportDatabase(options: ExportOptions = {}): Promise<Expor
     }),
     db.agent.findMany({
       orderBy: { createdAt: 'asc' },
+    }),
+    // The files of the exported projects, and the ones that belong to no
+    // project (only their uploader reads those)
+    db.upload.findMany({
+      where:
+        excludeProjectIds.length > 0
+          ? { OR: [{ projectId: null }, { projectId: { notIn: excludeProjectIds } }] }
+          : {},
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     }),
   ])
 
@@ -280,17 +298,22 @@ export async function exportDatabase(options: ExportOptions = {}): Promise<Expor
       createdAt: a.createdAt.toISOString(),
       lastActiveAt: a.lastActiveAt?.toISOString() ?? null,
     })),
+    uploads: uploads.map((u) => ({
+      ...u,
+      createdAt: u.createdAt.toISOString(),
+    })),
   } as ExportData
 }
 
 /**
- * Converts a URL path to a filesystem path
- * e.g., /uploads/foo.jpg -> public/uploads/foo.jpg
+ * The file a URL of the database names, if it is one a backup carries: a
+ * stored upload (`/uploads/<name>`) or an avatar (`/uploads/avatars/<name>`).
+ * Null for any other URL: nothing outside the uploads directory is ever read
+ * into a backup, whatever a row points at.
  */
-function urlToFilePath(url: string): string {
-  // Remove leading slash and prepend public directory
-  const relativePath = url.startsWith('/') ? url.slice(1) : url
-  return join(process.cwd(), 'public', relativePath)
+function backupFilePath(url: string, kind: BackupFileKind): string | null {
+  const segments = backupFileSegments(url, kind)
+  return segments ? join(getUploadRoot(), ...segments) : null
 }
 
 /**
@@ -347,6 +370,7 @@ export async function createDatabaseExportZip(
 
   const manifest: FileManifest = {
     attachments: [],
+    uploads: [],
     avatars: [],
   }
 
@@ -356,20 +380,32 @@ export async function createDatabaseExportZip(
   // Add the JSON backup
   zip.file('backup.json', JSON.stringify(backupJson, null, 2))
 
-  // Add attachment files if requested
-  if (options.includeAttachments) {
-    for (const attachment of data.attachments) {
-      if (attachment.url) {
-        const filePath = urlToFilePath(attachment.url)
-        const exists = existsSync(filePath)
-        manifest.attachments.push({ url: attachment.url, exists })
+  /** Add one file to the archive, under `files` + its URL; says whether it was there. */
+  const addFile = (url: string, kind: BackupFileKind): boolean => {
+    const filePath = backupFilePath(url, kind)
+    if (!filePath || !existsSync(filePath)) return false
+    zip.file(`files${url}`, readFileSync(filePath))
+    return true
+  }
 
-        if (exists) {
-          // Store in files/ directory, preserving the URL structure
-          const archivePath = `files${attachment.url}`
-          const fileContent = readFileSync(filePath)
-          zip.file(archivePath, fileContent)
-        }
+  // Add uploaded files if requested: the attachments, then every other
+  // recorded upload (images embedded in descriptions and comments)
+  if (options.includeAttachments) {
+    const added = new Set<string>()
+    for (const attachment of data.attachments) {
+      if (attachment.url && !added.has(attachment.url)) {
+        added.add(attachment.url)
+        manifest.attachments.push({
+          url: attachment.url,
+          exists: addFile(attachment.url, 'upload'),
+        })
+      }
+    }
+    for (const upload of data.uploads ?? []) {
+      const url = storedUploadUrl(upload.path)
+      if (!added.has(url)) {
+        added.add(url)
+        manifest.uploads.push({ url, exists: addFile(url, 'upload') })
       }
     }
   }
@@ -378,16 +414,7 @@ export async function createDatabaseExportZip(
   if (options.includeAvatars) {
     for (const user of data.users) {
       if (user.avatar) {
-        const filePath = urlToFilePath(user.avatar)
-        const exists = existsSync(filePath)
-        manifest.avatars.push({ url: user.avatar, exists })
-
-        if (exists) {
-          // Store in files/ directory, preserving the URL structure
-          const archivePath = `files${user.avatar}`
-          const fileContent = readFileSync(filePath)
-          zip.file(archivePath, fileContent)
-        }
+        manifest.avatars.push({ url: user.avatar, exists: addFile(user.avatar, 'avatar') })
       }
     }
   }

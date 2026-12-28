@@ -156,6 +156,7 @@ const createTestTicket = (
 async function cleanupTestData() {
   await db.ticketSprintHistory.deleteMany()
   await db.attachment.deleteMany()
+  await db.upload.deleteMany()
   await db.ticketEdit.deleteMany()
   await db.comment.deleteMany()
   await db.ticketWatcher.deleteMany()
@@ -217,6 +218,8 @@ describe('Database Backup Comprehensiveness', () => {
       expect(data).toHaveProperty('attachments')
       expect(data).toHaveProperty('ticketSprintHistory')
       expect(data).toHaveProperty('invitations')
+      expect(data).toHaveProperty('agents')
+      expect(data).toHaveProperty('uploads')
 
       // All should be arrays (except systemSettings which can be null)
       expect(Array.isArray(data.users)).toBe(true)
@@ -235,6 +238,8 @@ describe('Database Backup Comprehensiveness', () => {
       expect(Array.isArray(data.attachments)).toBe(true)
       expect(Array.isArray(data.ticketSprintHistory)).toBe(true)
       expect(Array.isArray(data.invitations)).toBe(true)
+      expect(Array.isArray(data.agents)).toBe(true)
+      expect(Array.isArray(data.uploads)).toBe(true)
     })
 
     it('should NOT export ephemeral/security-sensitive models', async () => {
@@ -1161,6 +1166,67 @@ describe('Database Backup Comprehensiveness', () => {
       expect(attachments[0].mimeType).toBe('application/pdf')
       expect(attachments[0].size).toBe(1024000)
       expect(attachments[0].uploaderId).toBe(user.id)
+    })
+
+    it('should preserve upload records, with and without a project', async () => {
+      const user = await db.user.create({ data: createTestUser() })
+      const project = await db.project.create({ data: createTestProject() })
+      const createdAt = new Date('2026-03-04T05:06:07.890Z')
+      await db.upload.createMany({
+        data: [
+          {
+            id: 'upload-in-project',
+            path: 'diagram-1700000006001-aaaaaa.png',
+            uploaderId: user.id,
+            projectId: project.id,
+            createdAt,
+          },
+          {
+            id: 'upload-of-uploader',
+            path: 'draft-1700000006002-bbbbbb.png',
+            uploaderId: user.id,
+            projectId: null,
+            createdAt,
+          },
+          {
+            id: 'upload-from-backfill',
+            path: 'old-1700000006003-cccccc.png',
+            uploaderId: null,
+            projectId: project.id,
+            createdAt,
+          },
+        ],
+      })
+      const before = await db.upload.findMany({ orderBy: { id: 'asc' } })
+
+      const data = await exportDatabase()
+      expect(data.uploads).toHaveLength(3)
+      expect(ExportDataSchema.safeParse(data).success).toBe(true)
+
+      await cleanupTestData()
+      await importDatabase(data)
+
+      expect(await db.upload.findMany({ orderBy: { id: 'asc' } })).toEqual(before)
+    })
+
+    it('should leave out the upload records of an excluded project', async () => {
+      const user = await db.user.create({ data: createTestUser() })
+      const kept = await db.project.create({ data: createTestProject({ key: 'KEPT' }) })
+      const excluded = await db.project.create({ data: createTestProject({ key: 'EXCL' }) })
+      await db.upload.createMany({
+        data: [
+          { path: 'kept-1700000006004-dddddd.png', uploaderId: user.id, projectId: kept.id },
+          { path: 'gone-1700000006005-eeeeee.png', uploaderId: user.id, projectId: excluded.id },
+          { path: 'mine-1700000006006-ffffff.png', uploaderId: user.id, projectId: null },
+        ],
+      })
+
+      const data = await exportDatabase({ excludeProjectIds: [excluded.id] })
+
+      expect(data.uploads?.map((upload) => upload.path).sort()).toEqual([
+        'kept-1700000006004-dddddd.png',
+        'mine-1700000006006-ffffff.png',
+      ])
     })
 
     it('should preserve invitations', async () => {

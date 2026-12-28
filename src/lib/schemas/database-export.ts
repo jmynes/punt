@@ -311,6 +311,16 @@ export const AttachmentSchema = z.object({
   uploaderId: z.string().nullable(),
 })
 
+// A stored file and who may read it (src/lib/upload-access.ts): attachments
+// and images embedded in descriptions and comments alike
+export const UploadSchema = z.object({
+  id: z.string(),
+  path: z.string(),
+  createdAt: z.string().datetime(),
+  uploaderId: z.string().nullable(),
+  projectId: z.string().nullable(),
+})
+
 export const TicketSprintHistorySchema = z.object({
   id: z.string(),
   ticketId: z.string(),
@@ -366,6 +376,10 @@ export const ExportDataSchema = z.object({
   ticketEdits: z.array(TicketEditSchema),
   ticketActivities: z.array(TicketActivitySchema).optional().default([]),
   attachments: z.array(AttachmentSchema),
+  // Absent in a backup made before uploads were exported: the import then
+  // derives the rows from the imported tickets (upload-backfill.ts). Present,
+  // even empty, it is the whole truth and nothing is derived.
+  uploads: z.array(UploadSchema).optional(),
   ticketSprintHistory: z.array(TicketSprintHistorySchema),
   invitations: z.array(InvitationSchema),
   agents: z.array(AgentSchema).optional().default([]),

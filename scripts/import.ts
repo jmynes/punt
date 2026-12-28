@@ -86,19 +86,24 @@ async function main() {
   console.log(`  Total: ${totalRecords}`)
 
   // File restoration summary
-  const totalFiles = result.files.attachmentsRestored + result.files.avatarsRestored
+  const totalFiles =
+    result.files.attachmentsRestored + result.files.uploadsRestored + result.files.avatarsRestored
   if (totalFiles > 0) {
     console.log('')
     console.log('Files restored:')
     if (result.files.attachmentsRestored > 0) {
       console.log(`  Attachments: ${result.files.attachmentsRestored}`)
     }
+    if (result.files.uploadsRestored > 0) {
+      console.log(`  Embedded images: ${result.files.uploadsRestored}`)
+    }
     if (result.files.avatarsRestored > 0) {
       console.log(`  Avatars: ${result.files.avatarsRestored}`)
     }
   }
 
-  const missingFiles = result.files.attachmentsMissing + result.files.avatarsMissing
+  const missingFiles =
+    result.files.attachmentsMissing + result.files.uploadsMissing + result.files.avatarsMissing
   if (missingFiles > 0) {
     console.log('')
     console.log(`Warning: ${missingFiles} files could not be restored`)

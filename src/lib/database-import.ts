@@ -18,6 +18,7 @@ import {
   type TicketPriority,
   type TicketType,
 } from '@/generated/prisma/client'
+import { type BackupFileKind, backupFileSegments } from '@/lib/backup-files'
 import { decrypt } from '@/lib/crypto'
 import { db } from '@/lib/db'
 import {
@@ -32,11 +33,12 @@ import {
 } from '@/lib/schemas/database-export'
 import { getUploadRoot } from '@/lib/serve-upload'
 import { backfillSprintNumbers } from '@/lib/sprint-number'
-import { isStoredUploadName, storedUploadName } from '@/lib/stored-uploads'
+import { storedUploadUrl } from '@/lib/stored-uploads'
 import { syncTicketNumberCounter } from '@/lib/ticket-number'
 import { placeTickets } from '@/lib/ticket-positions'
 import { decryptTotpSecret, reencryptTotpSecret } from '@/lib/totp'
 import { backfillUploadRecords, markUploadRecordsBackfilled } from '@/lib/upload-backfill'
+import { isStoredUploadPath } from '@/lib/upload-paths'
 import { getFileStorage } from '@/lib/upload-storage'
 
 export interface ImportResult {
@@ -66,10 +68,13 @@ export interface ImportResult {
     attachmentsMissing: number
     avatarsRestored: number
     avatarsMissing: number
+    /** Stored files that are not attachments: images embedded in descriptions and comments */
+    uploadsRestored: number
+    uploadsMissing: number
     missingFiles: string[]
     /**
      * Files the backup names that were not written because the name is not
-     * one a stored upload or avatar can have (see `restoreDestination`)
+     * one a stored upload or avatar can have (see `backupFileSegments`)
      */
     rejectedFiles: string[]
   }
@@ -333,34 +338,9 @@ export function isExportEncrypted(content: string | Buffer): boolean {
   }
 }
 
-/** Where avatars are served from, and the folder of the uploads directory they are in. */
-const AVATAR_URL_PREFIX = '/uploads/avatars/'
-
-/**
- * Where below the uploads directory a file of a backup is restored to, as
- * path segments, or null when it must not be written at all.
- *
- * The URL comes from the backup, so it is trusted no more than a request: an
- * attachment is restored only as `/uploads/<name>` and an avatar only as
- * `/uploads/avatars/<name>`, where `<name>` is a name the upload routes can
- * have given a file (`isStoredUploadName`: no folder, no parent directory, no
- * hidden file, no more than 255 characters). Anything else (a path outside
- * the uploads directory, a subfolder, an attachment that names an avatar)
- * is refused.
- */
-export function restoreDestination(url: string, kind: 'attachment' | 'avatar'): string[] | null {
-  if (kind === 'attachment') {
-    const name = storedUploadName(url)
-    return name ? [name] : null
-  }
-  if (!url.startsWith(AVATAR_URL_PREFIX)) return null
-  const name = url.slice(AVATAR_URL_PREFIX.length)
-  return isStoredUploadName(name) ? ['avatars', name] : null
-}
-
 /**
  * Restores files from a ZIP archive to the uploads directory. A file whose
- * URL is not one `restoreDestination` accepts is skipped and listed in
+ * URL is not one `backupFileSegments` accepts is skipped and listed in
  * `rejectedFiles`.
  */
 async function restoreFilesFromZip(
@@ -373,6 +353,8 @@ async function restoreFilesFromZip(
     attachmentsMissing: 0,
     avatarsRestored: 0,
     avatarsMissing: 0,
+    uploadsRestored: 0,
+    uploadsMissing: 0,
     missingFiles: [],
     rejectedFiles: [],
   }
@@ -395,9 +377,9 @@ async function restoreFilesFromZip(
   /** Write one file of the archive; says whether it was restored, missing or refused. */
   const restore = async (
     url: string,
-    kind: 'attachment' | 'avatar',
+    kind: BackupFileKind,
   ): Promise<'restored' | 'missing' | 'rejected'> => {
-    const destination = restoreDestination(url, kind)
+    const destination = backupFileSegments(url, kind)
     if (!destination) {
       result.rejectedFiles.push(url)
       return 'rejected'
@@ -422,13 +404,24 @@ async function restoreFilesFromZip(
     }
   }
 
-  // Restore attachment files
+  // Restore uploaded files: the attachments, then every other recorded upload
+  // (images embedded in descriptions and comments)
   if (options?.includeAttachments) {
+    const handled = new Set<string>()
     for (const attachment of data.attachments) {
       if (!attachment.url) continue
-      const outcome = await restore(attachment.url, 'attachment')
+      handled.add(attachment.url)
+      const outcome = await restore(attachment.url, 'upload')
       if (outcome === 'restored') result.attachmentsRestored++
       if (outcome === 'missing') result.attachmentsMissing++
+    }
+    for (const upload of data.uploads ?? []) {
+      const url = storedUploadUrl(upload.path)
+      if (handled.has(url)) continue
+      handled.add(url)
+      const outcome = await restore(url, 'upload')
+      if (outcome === 'restored') result.uploadsRestored++
+      if (outcome === 'missing') result.uploadsMissing++
     }
   }
 
@@ -525,6 +518,8 @@ export async function importDatabase(
     attachmentsMissing: 0,
     avatarsRestored: 0,
     avatarsMissing: 0,
+    uploadsRestored: 0,
+    uploadsMissing: 0,
     missingFiles: [],
     rejectedFiles: [],
   }
@@ -1066,9 +1061,7 @@ export async function importDatabase(
         }
       }
 
-      // Step 20: Upload rows. An export does not carry them, and without one
-      // only system admins could open an imported attachment: derive them from
-      // the imported tickets, as for files from before the table existed.
+      // Step 20: Upload rows, which decide who may read each stored file.
       // (The table may not exist in a database that has not been pushed yet.)
       const uploadTableExists = await tx.$queryRaw<{ exists: boolean }[]>`
         SELECT EXISTS (
@@ -1077,7 +1070,38 @@ export async function importDatabase(
         ) as exists
       `
       if (uploadTableExists[0]?.exists) {
-        await backfillUploadRecords(tx)
+        if (dataToImport.uploads) {
+          // The backup carries them: restore them as they were, and derive
+          // nothing. A file the backup has no row for stays without one
+          // (system admins only), even if an imported text mentions it.
+          const userIds = new Set(dataToImport.users.map((user) => user.id))
+          const projectIds = new Set(dataToImport.projects.map((project) => project.id))
+          const rows = dataToImport.uploads
+            // Only paths a stored upload can have; a row for anything else
+            // (a folder, an avatar) would mean nothing to the access check
+            .filter((upload) => isStoredUploadPath(upload.path))
+            // A row of a project the backup leaves out would break the import
+            .filter((upload) => upload.projectId === null || projectIds.has(upload.projectId))
+            .map((upload) => ({
+              id: upload.id,
+              path: upload.path,
+              createdAt: new Date(upload.createdAt),
+              uploaderId:
+                upload.uploaderId && userIds.has(upload.uploaderId) ? upload.uploaderId : null,
+              projectId: upload.projectId,
+            }))
+          for (let start = 0; start < rows.length; start += 1000) {
+            await tx.upload.createMany({
+              data: rows.slice(start, start + 1000),
+              skipDuplicates: true,
+            })
+          }
+        } else {
+          // A backup from before uploads were exported: without rows only
+          // system admins could open an imported attachment. Derive them from
+          // the imported tickets, as for files from before the table existed.
+          await backfillUploadRecords(tx)
+        }
         if (existingColumns.has('uploadRecordsBackfilledAt')) {
           await markUploadRecordsBackfilled(tx)
         }
