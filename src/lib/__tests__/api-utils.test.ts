@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ApiError,
   ForbiddenError,
+  isAllowed,
   isApiError,
   NotFoundError,
   UnauthorizedError,
@@ -31,6 +32,21 @@ describe('typed API errors', () => {
     expect(isApiError(new Error('Project not found'))).toBe(false)
     expect(isApiError({ status: 404, message: 'Project not found' })).toBe(false)
     expect(isApiError(null)).toBe(false)
+  })
+})
+
+describe('isAllowed', () => {
+  it('is true when the check passes and false when it refuses', async () => {
+    expect(await isAllowed(Promise.resolve(true))).toBe(true)
+    expect(await isAllowed(Promise.reject(new ForbiddenError('Forbidden: nope')))).toBe(false)
+  })
+
+  it.each([
+    ['not signed in', new UnauthorizedError()],
+    ['a missing project', new NotFoundError('Project')],
+    ['a failure', new Error('database unavailable')],
+  ])('does not mistake %s for a refusal', async (_label, error) => {
+    await expect(isAllowed(Promise.reject(error))).rejects.toBe(error)
   })
 })
 

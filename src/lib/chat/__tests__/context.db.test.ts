@@ -39,7 +39,13 @@ async function seedProject(project: { id: string; key: string }, name: string, m
     data: { id: project.id, key: project.key, name, description: `${name} description` },
   })
   await db.role.create({
-    data: { id: `${project.id}-role`, name: 'Member', projectId: project.id },
+    data: {
+      id: `${project.id}-role`,
+      name: 'Member',
+      projectId: project.id,
+      // The tools that write check the same permissions as the API
+      permissions: ['tickets.create', 'tickets.manage_own'],
+    },
   })
   await db.projectMember.createMany({
     data: members.map((userId) => ({

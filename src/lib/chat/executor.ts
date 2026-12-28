@@ -1,10 +1,20 @@
 /**
  * Tool executor for Claude Chat
- * Executes tool calls against PUNT's internal API
+ * Executes tool calls against PUNT's database for the user who is chatting.
+ *
+ * A tool must never do what that user could not do through the API. The read
+ * tools require project membership, like the read routes; the tools that write
+ * also require the permission of the route that does the same:
+ *   create_ticket  tickets.create (POST tickets)
+ *   update_ticket  tickets.manage_any, or tickets.manage_own for the user's own
+ *                  ticket (PATCH tickets/[ticketId])
  */
 
 import type { Prisma } from '@/generated/prisma/client'
+import { isAllowed } from '@/lib/api-errors'
+import { requirePermission, requireTicketPermission } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import { PERMISSIONS } from '@/lib/permissions'
 import {
   allocateTicketNumberAndOrder,
   TICKET_ALLOCATION_TRANSACTION_OPTIONS,
@@ -225,6 +235,13 @@ async function createTicket(input: ToolInput, userId: string): Promise<ToolResul
     return { success: false, result: `Project ${projectKey} not found or access denied` }
   }
 
+  if (!(await isAllowed(requirePermission(userId, project.id, PERMISSIONS.TICKETS_CREATE)))) {
+    return {
+      success: false,
+      result: `You do not have permission to create tickets in ${project.key}`,
+    }
+  }
+
   if (project.columns.length === 0) {
     return { success: false, result: 'Project has no columns configured' }
   }
@@ -333,6 +350,15 @@ async function updateTicket(input: ToolInput, userId: string): Promise<ToolResul
 
   if (!ticket) {
     return { success: false, result: `Ticket ${key} not found or access denied` }
+  }
+
+  if (
+    !(await isAllowed(requireTicketPermission(userId, ticket.projectId, ticket.creatorId, 'edit')))
+  ) {
+    return {
+      success: false,
+      result: `You do not have permission to edit ${ticket.project.key}-${ticket.number}`,
+    }
   }
 
   const data: Prisma.TicketUpdateInput = {}
