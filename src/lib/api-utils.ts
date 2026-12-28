@@ -10,8 +10,9 @@ import { isApiError } from '@/lib/api-errors'
  * unauthenticated, forbidden, project not found) is answered with its own
  * status and message. A Prisma write to a row that no longer exists (`P2025`,
  * see `isRecordNotFoundError`) is answered with 404; a write that refers to
- * another row that no longer exists (the same code, see
- * `missingRelatedRecord`) with 400. Anything else is logged and answered
+ * another row that no longer exists with 400 (the same code when the row is
+ * connected, see `missingRelatedRecord`; `P2003` when it is named by its id,
+ * see `missingReferencedRecord`). Anything else is logged and answered
  * with 500.
  *
  * @param error - The caught error
@@ -31,6 +32,11 @@ export function handleApiError(error: unknown, action: string): NextResponse {
     // Not a server fault, but worth a trace: a wrong id in our own code looks the same
     console.warn(`Failed to ${action}: the record no longer exists (P2025)`)
     return recordNotFoundResponse()
+  }
+  const referenced = missingReferencedRecord(error)
+  if (referenced) {
+    console.warn(`Failed to ${action}: the ${referenced.what} no longer exists (P2003)`)
+    return NextResponse.json({ error: referenced.message }, { status: 400 })
   }
   // Plain errors with the helpers' messages: kept for callers that still throw
   // them (and tests that mock the helpers with them).
@@ -94,6 +100,70 @@ export function missingRelatedRecord(error: unknown): { what: string; message: s
     return { what: 'record', message: 'One of the selected items no longer exists' }
   }
   return null
+}
+
+/**
+ * What a foreign key column is called where the user picks its value, when
+ * that is not the column's name without "Id".
+ */
+const REFERENCE_NAMES: Record<string, string> = {
+  'Ticket.creatorId': 'reporter',
+  'Ticket.parentId': 'parent ticket',
+  'TicketWatcher.userId': 'watcher',
+}
+
+/**
+ * Says what is missing when a write names another row by its id
+ * (`assigneeId: '...'`) and that row was deleted after the route checked it:
+ * the database refuses the foreign key and Prisma reports `P2003`. Null for
+ * anything else.
+ *
+ * `P2003` has no field for the column any more. What Prisma 7 reports with
+ * the node-postgres adapter (pinned by `api-utils-missing-relation.db.test.ts`):
+ *
+ *   meta: { modelName: 'Ticket', driverAdapterError: { cause: {
+ *     kind: 'ForeignKeyConstraintViolation', originalCode: '23503',
+ *     originalMessage: 'insert or update on table "Ticket" violates foreign
+ *       key constraint "Ticket_assigneeId_fkey"',
+ *     constraint: { index: 'Ticket_assigneeId_fkey' } } } }
+ *
+ * The constraint is named `<Table>_<column>_fkey` by Prisma; the column says
+ * what is missing.
+ *
+ * The same code is reported when a row cannot be deleted because others still
+ * point at it. That is not a missing row and stays a server error: it is the
+ * `RestrictViolation` kind on PostgreSQL 18, and on older servers the same
+ * kind as above with a message that starts "update or delete on table".
+ */
+export function missingReferencedRecord(error: unknown): { what: string; message: string } | null {
+  if (typeof error !== 'object' || error === null) return null
+  if (!('code' in error) || error.code !== 'P2003') return null
+  const meta = (error as { meta?: unknown }).meta
+  if (typeof meta !== 'object' || meta === null) return null
+  const cause = (meta as { driverAdapterError?: { cause?: unknown } }).driverAdapterError?.cause
+  if (typeof cause !== 'object' || cause === null) return null
+  const { kind, originalMessage, constraint } = cause as Record<string, unknown>
+
+  if (kind !== 'ForeignKeyConstraintViolation') return null
+  if (typeof originalMessage === 'string' && originalMessage.startsWith('update or delete')) {
+    return null
+  }
+  const name =
+    typeof constraint === 'object' && constraint !== null
+      ? (constraint as { index?: unknown }).index
+      : undefined
+  const parsed = typeof name === 'string' ? /^([A-Za-z0-9]+)_([A-Za-z0-9]+)_fkey$/.exec(name) : null
+  if (!parsed) return null
+  const [, table, column] = parsed
+
+  const what =
+    REFERENCE_NAMES[`${table}.${column}`] ??
+    // "carriedFromSprintId" -> "carried from sprint"
+    column
+      .replace(/Id$/, '')
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .toLowerCase()
+  return { what, message: `The selected ${what} no longer exists` }
 }
 
 /** The 404 for a row that was deleted between a route's check and its write. */
