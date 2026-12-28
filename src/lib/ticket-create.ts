@@ -35,6 +35,7 @@ import {
   nextTicketOrder,
   TICKET_ALLOCATION_TRANSACTION_OPTIONS,
 } from '@/lib/ticket-number'
+import { claimEmbeddedUploads } from '@/lib/upload-access'
 import { type IssueType, type Priority, RESOLUTIONS } from '@/types'
 
 type Tx = Prisma.TransactionClient
@@ -393,6 +394,9 @@ export async function createTicket(
   // Create the ticket with the next number in the project
   const ticket = await db.$transaction(async (tx) => {
     const [newTicket] = await insertTickets(tx, user, projectId, [data])
+    // A file the creator uploaded without a project and embeds in the
+    // description becomes this project's
+    await claimEmbeddedUploads(tx, data.description, user.id, projectId)
     return newTicket
   }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
 

@@ -16,6 +16,11 @@
  * never deleted here, so an attachment that is removed and then restored by
  * undo is served again.
  *
+ * A file without a project gets one in exactly one way: its uploader puts it
+ * on a ticket, by saving a description or comment that embeds it
+ * (`claimEmbeddedUploads`). Nobody else can, and a file that has a project
+ * keeps it.
+ *
  * IMPORTANT: server-side only.
  */
 
@@ -59,6 +64,38 @@ export async function recordUploads(
   await db.upload.createMany({
     data: paths.map((path) => ({ path, uploaderId, projectId })),
   })
+}
+
+/**
+ * Give the files a saved text embeds to the project of the ticket it is saved
+ * on: only files that belong to no project yet and that `userId`, who saves
+ * the text, uploaded. Call it wherever a description or a comment is saved,
+ * with the project of its ticket (which the caller has checked the user may
+ * write to).
+ *
+ * This is for files uploaded without a project (a tab opened before uploads
+ * were private, an older MCP server): only their uploader can open them until
+ * the uploader says where they belong, which saving them into a ticket does.
+ * A URL of somebody else's file, or of a file of another project, changes
+ * nothing.
+ *
+ * @param client the transaction that saves the text, or `db`
+ * @returns how many files were given to the project
+ */
+export async function claimEmbeddedUploads(
+  client: Prisma.TransactionClient | typeof db,
+  text: string | null | undefined,
+  userId: string,
+  projectId: string,
+): Promise<number> {
+  const paths = extractUploadPaths(text)
+  if (paths.length === 0) return 0
+
+  const { count } = await client.upload.updateMany({
+    where: { path: { in: paths }, projectId: null, uploaderId: userId },
+    data: { projectId },
+  })
+  return count
 }
 
 /**
