@@ -611,7 +611,7 @@ export function TicketDetailDrawer({ ticket, projectKey, onClose }: TicketDetail
 
       // Registered before the mutation touches the board, so that an edit
       // that changes the column remembers where the ticket sat
-      recordTicketEdit(projectId, oldTicket, changes)
+      const undoEntry = recordTicketEdit(projectId, oldTicket, changes)
 
       // The request carries what the user changed and nothing else: the
       // server couples resolution and status for the ticket as it is stored,
@@ -622,6 +622,7 @@ export function TicketDetailDrawer({ ticket, projectKey, onClose }: TicketDetail
         ticketId: oldTicket.id,
         updates,
         previousTicket: oldTicket,
+        undoEntry,
       })
     },
     [projectId, updateTicketMutation],

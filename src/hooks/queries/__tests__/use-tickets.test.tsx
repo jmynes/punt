@@ -3,10 +3,12 @@ import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMockTicket } from '@/__tests__/utils/mocks'
+import { recordTicketEdit } from '@/lib/actions/ticket-edits'
 import { apiFetch } from '@/lib/base-path'
 import { getDataProvider } from '@/lib/data-provider'
 import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
+import { useUndoStore } from '@/stores/undo-store'
 import type { ColumnWithTickets, TicketWithRelations } from '@/types'
 import {
   batchCreateTicketsAPI,
@@ -352,7 +354,7 @@ describe('ticket mutations', () => {
       projectId: P,
       ticketId: 't1',
       updates: { priority: 'high' },
-      previousTicket: createMockTicket({ id: 't1' }),
+      previousTicket: createMockTicket({ id: 't1', columnId: 'col-1', priority: 'low' }),
     })
 
     await waitFor(() => expect(result.current.isError).toBe(true))
@@ -363,6 +365,44 @@ describe('ticket mutations', () => {
       .find((t) => t.id === 't1')
     expect(t?.priority).toBe('low') // restored
     expect(showToast.error).toHaveBeenCalledWith('nope')
+  })
+
+  it('useUpdateTicket takes back its own change only, and drops the undo entry of a failed edit', async () => {
+    const ticket = createMockTicket({ id: 't1', columnId: 'col-1', priority: 'low' })
+    seedBoard([ticket, createMockTicket({ id: 't2', columnId: 'col-1', priority: 'low' })])
+    let refuse: (error: Error) => void = () => {}
+    provider.updateTicket.mockReturnValue(
+      new Promise<TicketWithRelations>((_resolve, reject) => {
+        refuse = reject
+      }),
+    )
+    useUndoStore.setState({ undoStack: [], redoStack: [] })
+    const undoEntry = recordTicketEdit(P, ticket, { priority: 'high' })
+
+    const { result } = renderHook(() => useUpdateTicket(), { wrapper })
+    result.current.mutate({
+      projectId: P,
+      ticketId: 't1',
+      updates: { priority: 'high' },
+      previousTicket: ticket,
+      undoEntry,
+    })
+    await waitFor(() => expect(provider.updateTicket).toHaveBeenCalled())
+    // Meanwhile: another ticket changes, and so does another field of this one
+    useBoardStore.getState().updateTicket(P, 't2', { priority: 'critical' })
+    useBoardStore.getState().updateTicket(P, 't1', { storyPoints: 13 })
+    refuse(new Error('nope'))
+
+    await waitFor(() => expect(result.current.isError).toBe(true))
+    const shown = Object.fromEntries(
+      useBoardStore
+        .getState()
+        .getColumns(P)
+        .flatMap((c) => c.tickets)
+        .map((t) => [t.id, [t.priority, t.storyPoints]]),
+    )
+    expect(shown).toEqual({ t1: ['low', 13], t2: ['critical', 5] })
+    expect(useUndoStore.getState().undoStack).toEqual([])
   })
 
   describe('useUpdateTicket sends what the user changed (PUNT-466)', () => {

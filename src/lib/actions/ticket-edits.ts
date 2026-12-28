@@ -30,7 +30,7 @@ import { demoStorage } from '@/lib/demo/demo-storage'
 import { effectiveTicketChanges } from '@/lib/ticket-coupling'
 import { toUpdateTicketInput } from '@/lib/ticket-mutations'
 import { useBoardStore } from '@/stores/board-store'
-import { useUndoStore } from '@/stores/undo-store'
+import { type UndoEntry, useUndoStore } from '@/stores/undo-store'
 import type { ColumnWithTickets, TicketWithRelations } from '@/types'
 
 export { effectiveTicketChanges }
@@ -52,7 +52,8 @@ function timeOf(value: unknown): number {
   return value instanceof Date ? value.getTime() : new Date(String(value)).getTime()
 }
 
-function sameValue(a: unknown, b: unknown): boolean {
+/** Equal as far as an edit is concerned: dates by their moment, objects by their content. */
+export function sameValue(a: unknown, b: unknown): boolean {
   if (a === b) return true
   if (a == null || b == null) return a == null && b == null
   if (a instanceof Date || b instanceof Date) return timeOf(a) === timeOf(b)
@@ -98,21 +99,24 @@ export function placesForEdits(
  * drawer saves through its own mutation) so that Ctrl+Z can take it back.
  * Call it before the edit is applied to the board store: an edit that changes
  * the column remembers where the ticket sat.
+ *
+ * @returns the entry, for the mutation that saves the edit: it drops the
+ *          entry when the server refuses the edit
  */
 export function recordTicketEdit(
   projectId: string,
   before: TicketWithRelations,
   changes: Partial<TicketWithRelations>,
-): void {
+): UndoEntry | undefined {
   const tickets = [{ ticketId: before.id, before: { ...before }, after: { ...before, ...changes } }]
-  useUndoStore
-    .getState()
-    .pushUpdate(
-      projectId,
-      tickets,
-      false,
-      placesForEdits(tickets, useBoardStore.getState().getColumns(projectId)),
-    )
+  const store = useUndoStore.getState()
+  store.pushUpdate(
+    projectId,
+    tickets,
+    false,
+    placesForEdits(tickets, useBoardStore.getState().getColumns(projectId)),
+  )
+  return useUndoStore.getState().undoStack.at(-1)
 }
 
 export interface EditRestoreStep {
@@ -166,7 +170,7 @@ export function buildEditRestoreSteps(
 }
 
 /** Apply the steps to the board store, in the order the server gets them. */
-function applyEditRestoreSteps(projectId: string, steps: EditRestoreStep[]): void {
+export function applyEditRestoreSteps(projectId: string, steps: EditRestoreStep[]): void {
   const board = useBoardStore.getState()
 
   const placements = steps

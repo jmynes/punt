@@ -396,13 +396,15 @@ describe('wiring', () => {
   })
 
   it('the drawer registers its edits through recordTicketEdit, with coupled changes', () => {
-    expect(drawer).toContain('recordTicketEdit(projectId, oldTicket, changes)')
+    expect(drawer).toContain('const undoEntry = recordTicketEdit(projectId, oldTicket, changes)')
     expect(drawer).toContain('effectiveTicketChanges(')
     expect(drawer).not.toContain('pushUpdate(')
   })
 
   it('the drawer sends what the user changed, not the coupled change', () => {
-    expect(drawer).toMatch(/ticketId: oldTicket\.id,\s*updates,\s*previousTicket: oldTicket,/)
+    expect(drawer).toMatch(
+      /ticketId: oldTicket\.id,\s*updates,\s*previousTicket: oldTicket,\s*undoEntry,/,
+    )
     expect(drawer).not.toMatch(/updates: changes/)
     // The date a ticket was resolved on is the server's to set
     expect(drawer).not.toMatch(/updates\.resolvedAt\s*=/)

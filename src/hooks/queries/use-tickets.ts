@@ -3,7 +3,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { getTabId } from '@/hooks/use-realtime'
+import { rollbackEdits } from '@/lib/actions/rollback'
 import { applyServerCoupling, shownCoupling } from '@/lib/actions/server-coupling'
+import { placesForEdits } from '@/lib/actions/ticket-edits'
 import { apiFetch } from '@/lib/base-path'
 import { getDataProvider, type TicketCreateNote, type TicketRestoreNote } from '@/lib/data-provider'
 import { isDemoMode } from '@/lib/demo'
@@ -13,6 +15,7 @@ import { effectiveTicketChanges } from '@/lib/ticket-coupling'
 import { toCreateTicketInput, toUpdateTicketInput } from '@/lib/ticket-mutations'
 import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
+import { type UndoEntry, useUndoStore } from '@/stores/undo-store'
 import type {
   Column,
   ColumnWithTickets,
@@ -173,6 +176,8 @@ interface UpdateTicketMutationInput {
   updates: Partial<TicketWithRelations>
   /** The ticket as this tab showed it before the edit */
   previousTicket: TicketWithRelations
+  /** The undo entry registered for the edit (`recordTicketEdit`): dropped if the edit fails */
+  undoEntry?: UndoEntry
 }
 
 /**
@@ -199,31 +204,32 @@ export function useUpdateTicket() {
       // Cancel outgoing refetches
       await queryClient.cancelQueries({ queryKey: ticketKeys.byProject(projectId) })
 
-      // Get snapshot before update
+      // What a failure takes back: this edit, and where the ticket sat if
+      // the edit moves it to another column
       const columns = useBoardStore.getState().getColumns(projectId)
-      const previousColumns = columns.map((col) => ({
-        ...col,
-        tickets: col.tickets.map((t) => ({ ...t })),
-      }))
+      const effective = effectiveTicketChanges(previousTicket, updates, columns)
+      const edit = {
+        ticketId,
+        before: { ...previousTicket },
+        after: { ...previousTicket, ...effective },
+      }
+      const placesBefore = placesForEdits([edit], columns)
 
       // Optimistic update: the change with resolution and status coupled
-      updateTicketInStore(
-        projectId,
-        ticketId,
-        effectiveTicketChanges(previousTicket, updates, columns),
-      )
+      updateTicketInStore(projectId, ticketId, effective)
 
-      return { previousColumns, shown: shownCoupling(projectId, ticketId) }
+      return { edit, placesBefore, shown: shownCoupling(projectId, ticketId) }
     },
     onSuccess: (saved, { projectId }, context) => {
       // What the server made of it: the status and resolution it coupled
       applyServerCoupling(projectId, saved, context?.shown ?? null)
     },
-    onError: (err, { projectId }, context) => {
-      // Rollback on error
-      if (context?.previousColumns) {
-        useBoardStore.getState().setColumns(projectId, context.previousColumns)
-      }
+    onError: (err, { projectId, undoEntry }, context) => {
+      // Take this edit back, and only it: whatever else changed on the board
+      // while the request was on its way stays (rollback.ts)
+      if (context) rollbackEdits(projectId, [context.edit], context.placesBefore)
+      // It did not happen: there is nothing to undo
+      if (undoEntry) useUndoStore.getState().discardEntry(undoEntry)
       showToast.error(err.message)
     },
     onSettled: (_data, _error, { projectId }) => {

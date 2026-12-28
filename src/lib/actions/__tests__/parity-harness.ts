@@ -65,6 +65,8 @@ export function parityHarness(config: { prefix: string; projectKey: string }) {
   let requests: RecordedRequest[] = []
   let nextNumber = 1
   let refuse: ((request: RecordedRequest) => boolean) | null = null
+  let refuseStatus = 500
+  let whileInFlight: ((request: RecordedRequest) => Promise<void> | void) | null = null
 
   const ticketId = (name: string) => createdIds.get(name) ?? `${prefix}-${name}`
   const ticketName = (id: string) =>
@@ -83,8 +85,12 @@ export function parityHarness(config: { prefix: string; projectKey: string }) {
     }
     if (record) {
       requests.push(recorded)
+      // What happens elsewhere while this request is on its way
+      await whileInFlight?.(recorded)
       // The server is down, or says no
-      if (refuse?.(recorded)) return Response.json({ error: 'Server said no' }, { status: 500 })
+      if (refuse?.(recorded)) {
+        return Response.json({ error: 'Server said no' }, { status: refuseStatus })
+      }
     }
 
     const project = { projectId: projectKey }
@@ -163,6 +169,8 @@ export function parityHarness(config: { prefix: string; projectKey: string }) {
     nextNumber = 1
     requests = []
     refuse = null
+    refuseStatus = 500
+    whileInFlight = null
     createdIds = new Map()
     useUndoStore.setState({ undoStack: [], redoStack: [], isProcessing: false })
     await db.user.create({
@@ -417,8 +425,29 @@ export function parityHarness(config: { prefix: string; projectKey: string }) {
       requests = []
     },
     /** Answer the matching requests of the actions under test with a 500 (null: none). */
-    refuseRequests: (matching: ((request: RecordedRequest) => boolean) | null) => {
+    refuseRequests: (matching: ((request: RecordedRequest) => boolean) | null, status = 500) => {
       refuse = matching
+      refuseStatus = status
+    },
+    /**
+     * Run `happens` once, while the next request of the actions under test is
+     * on its way: after it was sent, before the server answers it.
+     */
+    whileNextRequestIsInFlight: (happens: () => Promise<void>) => {
+      whileInFlight = async () => {
+        whileInFlight = null
+        await happens()
+      }
+    },
+    /** A ticket's history as the database has it, oldest first: "field: old > new". */
+    serverActivity: async (name: string) => {
+      const entries = await db.ticketActivity.findMany({
+        where: { ticketId: ticketId(name) },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      })
+      return entries.map(
+        (entry) => `${entry.field ?? entry.action}: ${entry.oldValue} > ${entry.newValue}`,
+      )
     },
   }
 }
