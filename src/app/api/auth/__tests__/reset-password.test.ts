@@ -17,7 +17,9 @@ vi.mock('@/lib/db', () => ({
 }))
 
 vi.mock('@/lib/rate-limit', () => ({
-  checkRateLimit: vi.fn().mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() }),
+  consumeRateLimit: vi
+    .fn()
+    .mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() }),
   getClientIp: vi.fn().mockReturnValue('127.0.0.1'),
 }))
 
@@ -34,11 +36,11 @@ vi.mock('@/lib/password', () => ({
 import { db } from '@/lib/db'
 import { isTokenExpired } from '@/lib/email'
 import { validatePasswordStrength } from '@/lib/password'
-import { checkRateLimit } from '@/lib/rate-limit'
+import { consumeRateLimit } from '@/lib/rate-limit'
 
 // biome-ignore lint/suspicious/noExplicitAny: partial mock for testing
 const mockDb = vi.mocked(db) as any
-const mockCheckRateLimit = vi.mocked(checkRateLimit)
+const mockConsumeRateLimit = vi.mocked(consumeRateLimit)
 const mockIsTokenExpired = vi.mocked(isTokenExpired)
 const mockValidatePassword = vi.mocked(validatePasswordStrength)
 
@@ -150,7 +152,7 @@ describe('Reset Password API - Token Validation (GET)', () => {
 describe('Reset Password API - Password Reset (POST)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockCheckRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
+    mockConsumeRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
     mockIsTokenExpired.mockReturnValue(false)
     mockValidatePassword.mockReturnValue({ valid: true, errors: [] })
     mockDb.$transaction.mockResolvedValue([])
@@ -224,7 +226,7 @@ describe('Reset Password API - Password Reset (POST)', () => {
   })
 
   it('should be rate limited', async () => {
-    mockCheckRateLimit.mockResolvedValue({
+    mockConsumeRateLimit.mockResolvedValue({
       allowed: false,
       remaining: 0,
       resetAt: new Date(Date.now() + 900000),
@@ -267,7 +269,7 @@ describe('Reset Password API - Password Reset (POST)', () => {
 describe('Reset Password API - Input Validation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockCheckRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
+    mockConsumeRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
   })
 
   it('should reject missing token', async () => {
@@ -319,7 +321,7 @@ describe('Reset Password API - Input Validation', () => {
 describe('Reset Password API - Security Edge Cases', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockCheckRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
+    mockConsumeRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
     mockIsTokenExpired.mockReturnValue(false)
     mockValidatePassword.mockReturnValue({ valid: true, errors: [] })
   })

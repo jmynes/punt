@@ -15,7 +15,9 @@ vi.mock('@/lib/db', () => ({
 }))
 
 vi.mock('@/lib/rate-limit', () => ({
-  checkRateLimit: vi.fn().mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() }),
+  consumeRateLimit: vi
+    .fn()
+    .mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() }),
   getClientIp: vi.fn().mockReturnValue('127.0.0.1'),
 }))
 
@@ -31,11 +33,11 @@ vi.mock('@/lib/email', () => ({
 
 import { db } from '@/lib/db'
 import { sendPasswordResetEmail } from '@/lib/email'
-import { checkRateLimit } from '@/lib/rate-limit'
+import { consumeRateLimit } from '@/lib/rate-limit'
 
 // biome-ignore lint/suspicious/noExplicitAny: partial mock for testing
 const mockDb = vi.mocked(db) as any
-const mockCheckRateLimit = vi.mocked(checkRateLimit)
+const mockConsumeRateLimit = vi.mocked(consumeRateLimit)
 const mockSendEmail = vi.mocked(sendPasswordResetEmail)
 
 function createRequest(body: unknown): Request {
@@ -49,7 +51,7 @@ function createRequest(body: unknown): Request {
 describe('Forgot Password API - Email Enumeration Prevention', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockCheckRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
+    mockConsumeRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
   })
 
   it('should return same response for existing email', async () => {
@@ -129,8 +131,8 @@ describe('Forgot Password API - Rate Limiting', () => {
     mockDb.user.findFirst.mockResolvedValue(null)
   })
 
-  it('should rate limit by email', async () => {
-    mockCheckRateLimit.mockResolvedValueOnce({
+  it('should rate limit by IP, without counting toward the email limit', async () => {
+    mockConsumeRateLimit.mockResolvedValueOnce({
       allowed: false,
       remaining: 0,
       resetAt: new Date(Date.now() + 3600000),
@@ -141,25 +143,31 @@ describe('Forgot Password API - Rate Limiting', () => {
     expect(response.status).toBe(429)
     const data = await response.json()
     expect(data.error).toContain('Too many requests')
+    expect(mockConsumeRateLimit).toHaveBeenCalledTimes(1)
+    expect(mockConsumeRateLimit).toHaveBeenCalledWith('127.0.0.1', 'auth/forgot-password')
   })
 
-  it('should rate limit by IP after email check passes', async () => {
-    mockCheckRateLimit
-      .mockResolvedValueOnce({ allowed: true, remaining: 2, resetAt: new Date() }) // email check
+  it('should rate limit by email after IP check passes', async () => {
+    mockConsumeRateLimit
+      .mockResolvedValueOnce({ allowed: true, remaining: 2, resetAt: new Date() }) // IP check
       .mockResolvedValueOnce({
         allowed: false,
         remaining: 0,
         resetAt: new Date(Date.now() + 3600000),
-      }) // IP check
+      }) // email check
 
     const response = await POST(createRequest({ email: 'test@example.com' }))
 
     expect(response.status).toBe(429)
+    expect(mockConsumeRateLimit).toHaveBeenLastCalledWith(
+      'test@example.com',
+      'auth/forgot-password',
+    )
   })
 
   it('should set rate limit headers on 429', async () => {
     const resetAt = new Date(Date.now() + 3600000)
-    mockCheckRateLimit.mockResolvedValue({
+    mockConsumeRateLimit.mockResolvedValue({
       allowed: false,
       remaining: 0,
       resetAt,
@@ -175,7 +183,7 @@ describe('Forgot Password API - Rate Limiting', () => {
 describe('Forgot Password API - Input Validation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockCheckRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
+    mockConsumeRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
   })
 
   it('should reject invalid email format', async () => {
@@ -217,7 +225,7 @@ describe('Forgot Password API - Input Validation', () => {
 describe('Forgot Password API - Token Security', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockCheckRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
+    mockConsumeRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
     mockDb.user.findFirst.mockResolvedValue({
       id: 'user-1',
       name: 'Test User',

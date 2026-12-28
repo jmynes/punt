@@ -10,7 +10,7 @@ import {
 import { db } from '@/lib/db'
 import { hashToken, isTokenExpired } from '@/lib/email'
 import { hashPassword, validatePasswordStrength } from '@/lib/password'
-import { checkRateLimit, getClientIp } from '@/lib/rate-limit'
+import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
 
 const resetPasswordSchema = z.object({
   token: z.string().min(1, 'Token is required'),
@@ -87,7 +87,7 @@ export async function POST(request: Request) {
   try {
     // Rate limit by IP
     const clientIp = getClientIp(request)
-    const rateLimit = await checkRateLimit(clientIp, 'auth/reset-password')
+    const rateLimit = await consumeRateLimit(clientIp, 'auth/reset-password')
     if (!rateLimit.allowed) {
       return rateLimitExceeded(rateLimit)
     }

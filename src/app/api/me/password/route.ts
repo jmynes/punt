@@ -5,7 +5,7 @@ import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
 import { projectEvents } from '@/lib/events'
 import { hashPassword, validatePasswordStrength, verifyPassword } from '@/lib/password'
-import { checkRateLimit, getClientIp } from '@/lib/rate-limit'
+import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
 import {
   decryptTotpSecret,
   markRecoveryCodeUsed,
@@ -112,7 +112,7 @@ export async function PATCH(request: Request) {
 
     // Rate limiting
     const ip = getClientIp(request)
-    const rateLimit = await checkRateLimit(ip, 'me/password')
+    const rateLimit = await consumeRateLimit(ip, 'me/password')
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: 'Too many requests. Please try again later.' },

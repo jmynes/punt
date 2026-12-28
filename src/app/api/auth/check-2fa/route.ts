@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { rateLimitExceeded } from '@/lib/api-utils'
 import { db } from '@/lib/db'
 import { verifyPassword } from '@/lib/password'
-import { checkRateLimit, getClientIp, recordFailedAttempt } from '@/lib/rate-limit'
+import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
 
 const checkSchema = z.object({
   username: z.string().min(1),
@@ -16,7 +16,8 @@ const checkSchema = z.object({
  * Returns { requires2FA: boolean } after verifying credentials.
  *
  * Rate limiting strategy:
- * - Only counts failed attempts (invalid credentials)
+ * - Only counts failed attempts (invalid credentials): each attempt takes a slot
+ *   before the password is checked, and a successful one gives it back
  * - Invalid usernames: IP-based (prevents enumeration from single source)
  * - Valid usernames: username-based (protects specific accounts, can't be bypassed by VPN)
  */
@@ -46,25 +47,26 @@ export async function POST(request: Request) {
     // Rate limit by username if user exists, otherwise by IP
     // This prevents username enumeration while still protecting valid accounts
     const rateLimitIdentifier = user ? user.username : getClientIp(request)
-    const rateLimit = await checkRateLimit(rateLimitIdentifier, 'auth/login')
+    const rateLimit = await consumeRateLimit(rateLimitIdentifier, 'auth/login', {
+      countOnly: 'failures',
+    })
     if (!rateLimit.allowed) {
       return rateLimitExceeded(rateLimit)
     }
 
     if (!user?.passwordHash || !user.isActive) {
-      // Record failed attempt for invalid/inactive user
-      await recordFailedAttempt(rateLimitIdentifier, 'auth/login')
+      // Failed attempt for invalid/inactive user: counted (the slot is not refunded)
       return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
     }
 
     const isValidPassword = await verifyPassword(password, user.passwordHash)
     if (!isValidPassword) {
-      // Record failed attempt for wrong password
-      await recordFailedAttempt(rateLimitIdentifier, 'auth/login')
+      // Failed attempt for wrong password: counted (the slot is not refunded)
       return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
     }
 
-    // Success - don't record anything, rate limit cleared on actual login success
+    // Success - not counted. Earlier failures are cleared on actual login success
+    await rateLimit.refund()
     return NextResponse.json({ requires2FA: user.totpEnabled })
   } catch {
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

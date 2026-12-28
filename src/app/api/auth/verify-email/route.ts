@@ -8,7 +8,7 @@ import {
 } from '@/lib/api-utils'
 import { db } from '@/lib/db'
 import { hashToken, isTokenExpired } from '@/lib/email'
-import { checkRateLimit, getClientIp } from '@/lib/rate-limit'
+import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
 
 const verifyTokenSchema = z.object({
   token: z.string().min(1, 'Token is required'),
@@ -78,7 +78,7 @@ export async function POST(request: Request) {
   try {
     // Rate limit by IP
     const clientIp = getClientIp(request)
-    const rateLimit = await checkRateLimit(clientIp, 'auth/verify-email')
+    const rateLimit = await consumeRateLimit(clientIp, 'auth/verify-email')
     if (!rateLimit.allowed) {
       return rateLimitExceeded(rateLimit)
     }

@@ -6,7 +6,7 @@ import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { DEFAULT_ROLE_NAMES } from '@/lib/permissions'
 import { createDefaultRolesForProject } from '@/lib/permissions/create-default-roles'
-import { checkRateLimit, getClientIp } from '@/lib/rate-limit'
+import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
 import { getSystemSettings } from '@/lib/system-settings'
 
 const createProjectSchema = z.object({
@@ -105,7 +105,7 @@ export async function POST(request: Request) {
 
     // Rate limit project creation to prevent resource exhaustion
     const clientIp = getClientIp(request)
-    const rateLimit = await checkRateLimit(`${clientIp}:${user.id}`, 'projects/create')
+    const rateLimit = await consumeRateLimit(`${clientIp}:${user.id}`, 'projects/create')
     if (!rateLimit.allowed) {
       return rateLimitExceeded(rateLimit)
     }

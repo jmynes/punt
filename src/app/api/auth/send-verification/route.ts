@@ -12,7 +12,7 @@ import {
   sendVerificationEmail,
   TOKEN_EXPIRY,
 } from '@/lib/email'
-import { checkRateLimit } from '@/lib/rate-limit'
+import { consumeRateLimit } from '@/lib/rate-limit'
 
 const sendVerificationSchema = z.object({
   email: z.string().email('Invalid email address').optional(),
@@ -38,7 +38,7 @@ export async function POST(request: Request) {
     }
 
     // Rate limit by user ID (3 per hour)
-    const rateLimit = await checkRateLimit(currentUser.id, 'auth/send-verification')
+    const rateLimit = await consumeRateLimit(currentUser.id, 'auth/send-verification')
     if (!rateLimit.allowed) {
       return rateLimitExceeded(rateLimit)
     }

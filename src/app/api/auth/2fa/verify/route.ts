@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { handleApiError, rateLimitExceeded, validationError } from '@/lib/api-utils'
 import { db } from '@/lib/db'
 import { verifyPassword } from '@/lib/password'
-import { checkRateLimit, getClientIp, recordFailedAttempt } from '@/lib/rate-limit'
+import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
 import { decryptTotpSecret, isTotpReplay, verifyRecoveryCode, verifyTotpToken } from '@/lib/totp'
 
 const verifySchema = z.object({
@@ -23,7 +23,9 @@ const verifySchema = z.object({
  * is marked used, and the TOTP replay marker set, by authorize() in auth.ts.
  *
  * Rate limiting strategy:
- * - Only counts failed attempts (invalid code, replay, etc.)
+ * - Only counts failed attempts (wrong password, invalid code): each attempt takes
+ *   a slot before anything is verified, and every outcome that is not a failed
+ *   guess gives it back with refund()
  * - Invalid usernames: IP-based (prevents enumeration from single source)
  * - Valid usernames: username-based (protects specific accounts, can't be bypassed by VPN)
  * - Rate limit cleared on successful login (in auth.ts)
@@ -60,29 +62,31 @@ export async function POST(request: Request) {
     // Rate limit by username if user exists, otherwise by IP
     // This prevents username enumeration while still protecting valid accounts
     const rateLimitIdentifier = user ? user.username : getClientIp(request)
-    const rateLimit = await checkRateLimit(rateLimitIdentifier, 'auth/2fa')
+    const rateLimit = await consumeRateLimit(rateLimitIdentifier, 'auth/2fa', {
+      countOnly: 'failures',
+    })
     if (!rateLimit.allowed) {
       return rateLimitExceeded(rateLimit)
     }
 
     if (!user?.passwordHash || !user.isActive) {
-      await recordFailedAttempt(rateLimitIdentifier, 'auth/2fa')
       return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
     }
 
     const isValidPassword = await verifyPassword(password, user.passwordHash)
     if (!isValidPassword) {
-      await recordFailedAttempt(user.username, 'auth/2fa')
       return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
     }
 
     if (!user.totpEnabled || !user.totpSecret) {
+      await rateLimit.refund()
       return NextResponse.json({ error: '2FA is not enabled for this account' }, { status: 400 })
     }
 
     if (isRecoveryCode) {
       // Verify recovery code
       if (!user.totpRecoveryCodes) {
+        await rateLimit.refund()
         return NextResponse.json({ error: 'No recovery codes available' }, { status: 400 })
       }
 
@@ -91,7 +95,6 @@ export async function POST(request: Request) {
 
       const matchIndex = await verifyRecoveryCode(normalizedCode, user.totpRecoveryCodes)
       if (matchIndex === -1) {
-        await recordFailedAttempt(user.username, 'auth/2fa')
         return NextResponse.json({ error: 'Invalid recovery code' }, { status: 401 })
       }
 
@@ -99,6 +102,7 @@ export async function POST(request: Request) {
       // code to signIn next, and authorize() in auth.ts is the one place that
       // consumes it. Marking it here made that sign-in fail and wasted the code.
       // Rate limit will be cleared by auth.ts on actual signIn
+      await rateLimit.refund()
       return NextResponse.json({ verified: true })
     }
 
@@ -107,13 +111,13 @@ export async function POST(request: Request) {
     const isValid = verifyTotpToken(code, secret)
 
     if (!isValid) {
-      await recordFailedAttempt(user.username, 'auth/2fa')
       return NextResponse.json({ error: 'Invalid verification code' }, { status: 401 })
     }
 
     // Replay protection: reject if the same time window was already used
     if (isTotpReplay(user.totpLastUsedAt)) {
       // Don't count replay as failed attempt - it's not a brute force attack
+      await rateLimit.refund()
       return NextResponse.json(
         { error: 'This code was already used. Please wait for a new code.' },
         { status: 401 },
@@ -123,6 +127,7 @@ export async function POST(request: Request) {
     // Don't update totpLastUsedAt here - let the signIn callback handle it
     // This endpoint is just for pre-validation to get proper error messages
     // Rate limit will be cleared by auth.ts on actual signIn
+    await rateLimit.refund()
     return NextResponse.json({ verified: true })
   } catch (error) {
     return handleApiError(error, 'verify 2FA login')

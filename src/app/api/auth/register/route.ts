@@ -11,7 +11,7 @@ import {
   TOKEN_EXPIRY,
 } from '@/lib/email'
 import { hashPassword, validatePasswordStrength } from '@/lib/password'
-import { checkRateLimit, getClientIp } from '@/lib/rate-limit'
+import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
 
 const registerSchema = z.object({
   username: z
@@ -36,7 +36,7 @@ export async function POST(request: Request) {
   try {
     // Rate limiting
     const ip = getClientIp(request)
-    const rateLimit = await checkRateLimit(ip, 'auth/register')
+    const rateLimit = await consumeRateLimit(ip, 'auth/register')
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: 'Too many registration attempts. Please try again later.' },

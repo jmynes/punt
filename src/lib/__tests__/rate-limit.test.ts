@@ -1,20 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as rateLimitModule from '../rate-limit'
 import {
-  checkRateLimit,
+  cleanupExpiredRateLimits,
   clearRateLimit,
+  consumeRateLimit,
   getClientIp,
   RATE_LIMITS,
-  recordFailedAttempt,
 } from '../rate-limit'
 
-// Mock the database
+// Unit tests with a mocked database: how results are mapped and which queries
+// are issued. Counting, windows and concurrency are tested against a real
+// database in rate-limit.db.test.ts.
 vi.mock('@/lib/db', () => ({
   db: {
+    $queryRaw: vi.fn(),
     rateLimit: {
       deleteMany: vi.fn(),
       findUnique: vi.fn(),
-      upsert: vi.fn(),
-      update: vi.fn(),
+      updateMany: vi.fn(),
     },
   },
 }))
@@ -23,6 +26,8 @@ import { db } from '@/lib/db'
 
 // biome-ignore lint/suspicious/noExplicitAny: partial mock for testing
 const mockDb = vi.mocked(db) as any
+
+const NOW = new Date('2026-12-28T12:00:00.000Z')
 
 describe('Rate Limit Configuration', () => {
   it('should have rate limits for login', () => {
@@ -68,167 +73,208 @@ describe('Rate Limit Configuration', () => {
   })
 })
 
-describe('checkRateLimit', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-  })
-
-  it('should allow first request (no record exists)', async () => {
-    mockDb.rateLimit.deleteMany.mockResolvedValue({ count: 0 })
-    mockDb.rateLimit.findUnique.mockResolvedValue(null)
-
-    const result = await checkRateLimit('127.0.0.1', 'auth/login')
-
-    expect(result.allowed).toBe(true)
-    expect(result.remaining).toBe(10) // Full limit available (check-only, no increment)
-    expect(mockDb.rateLimit.upsert).not.toHaveBeenCalled() // Should not modify
-  })
-
-  it('should allow requests within limit', async () => {
-    const windowStart = new Date()
-    mockDb.rateLimit.deleteMany.mockResolvedValue({ count: 0 })
-    mockDb.rateLimit.findUnique.mockResolvedValue({
-      identifier: '127.0.0.1',
-      endpoint: 'auth/login',
-      count: 5,
-      windowStart,
-    })
-
-    const result = await checkRateLimit('127.0.0.1', 'auth/login')
-
-    expect(result.allowed).toBe(true)
-    expect(result.remaining).toBe(5) // 10 - 5 (check-only, no increment)
-    expect(mockDb.rateLimit.update).not.toHaveBeenCalled() // Should not modify
-  })
-
-  it('should deny requests exceeding limit', async () => {
-    const windowStart = new Date()
-    mockDb.rateLimit.deleteMany.mockResolvedValue({ count: 0 })
-    mockDb.rateLimit.findUnique.mockResolvedValue({
-      identifier: '127.0.0.1',
-      endpoint: 'auth/login',
-      count: 10, // At limit
-      windowStart,
-    })
-
-    const result = await checkRateLimit('127.0.0.1', 'auth/login')
-
-    expect(result.allowed).toBe(false)
-    expect(result.remaining).toBe(0)
-  })
-
-  it('should allow after window expires', async () => {
-    const expiredWindowStart = new Date(Date.now() - 20 * 60 * 1000) // 20 minutes ago
-    mockDb.rateLimit.deleteMany.mockResolvedValue({ count: 0 })
-    mockDb.rateLimit.findUnique.mockResolvedValue({
-      identifier: '127.0.0.1',
-      endpoint: 'auth/login',
-      count: 10, // At limit
-      windowStart: expiredWindowStart, // But window expired
-    })
-
-    const result = await checkRateLimit('127.0.0.1', 'auth/login')
-
-    expect(result.allowed).toBe(true)
-    expect(result.remaining).toBe(10) // Full limit available (window expired)
-  })
-
-  it('should use default rate limit for unknown endpoints', async () => {
-    mockDb.rateLimit.deleteMany.mockResolvedValue({ count: 0 })
-    mockDb.rateLimit.findUnique.mockResolvedValue(null)
-
-    const result = await checkRateLimit('127.0.0.1', 'unknown/endpoint')
-
-    expect(result.allowed).toBe(true)
-    expect(result.remaining).toBe(100) // Default limit
-  })
-
-  it('should clean up old rate limit entries', async () => {
-    mockDb.rateLimit.deleteMany.mockResolvedValue({ count: 5 })
-    mockDb.rateLimit.findUnique.mockResolvedValue(null)
-
-    await checkRateLimit('127.0.0.1', 'auth/login')
-
-    expect(mockDb.rateLimit.deleteMany).toHaveBeenCalledWith({
-      where: { windowStart: { lt: expect.any(Date) } },
-    })
-  })
-
-  it('should return correct resetAt time', async () => {
-    const windowStart = new Date()
-    mockDb.rateLimit.deleteMany.mockResolvedValue({ count: 0 })
-    mockDb.rateLimit.findUnique.mockResolvedValue({
-      identifier: '127.0.0.1',
-      endpoint: 'auth/login',
-      count: 10,
-      windowStart,
-    })
-
-    const result = await checkRateLimit('127.0.0.1', 'auth/login')
-
-    expect(result.resetAt.getTime()).toBe(
-      windowStart.getTime() + RATE_LIMITS['auth/login'].windowMs,
-    )
+describe('module surface', () => {
+  it('offers no way to look at a limit without counting toward it', () => {
+    // PUNT-448: a check-only function let 15 call sites check a limit that
+    // nothing ever incremented. Checking and counting are one call now.
+    expect(Object.keys(rateLimitModule).sort()).toEqual([
+      'RATE_LIMITS',
+      'cleanupExpiredRateLimits',
+      'clearRateLimit',
+      'consumeRateLimit',
+      'getClientIp',
+    ])
   })
 })
 
-describe('recordFailedAttempt', () => {
+describe('consumeRateLimit', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
+    mockDb.rateLimit.deleteMany.mockResolvedValue({ count: 0 })
+    mockDb.rateLimit.updateMany.mockResolvedValue({ count: 1 })
   })
 
-  it('should create new record on first failure', async () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('allows the request when the statement returns the updated counter', async () => {
+    const windowStart = new Date(NOW.getTime() - 60_000)
+    mockDb.$queryRaw.mockResolvedValue([{ count: 3, windowStartMs: windowStart.getTime() }])
+
+    const result = await consumeRateLimit('127.0.0.1', 'auth/login')
+
+    expect(result).toEqual({
+      allowed: true,
+      remaining: 7,
+      resetAt: new Date(windowStart.getTime() + RATE_LIMITS['auth/login'].windowMs),
+    })
+    expect(mockDb.$queryRaw).toHaveBeenCalledTimes(1)
+    expect(mockDb.rateLimit.findUnique).not.toHaveBeenCalled()
+  })
+
+  it('passes the key, the limit and UTC timestamps to a single statement', async () => {
+    mockDb.$queryRaw.mockResolvedValue([{ count: 1, windowStartMs: NOW.getTime() }])
+
+    await consumeRateLimit('user-1', 'auth/register')
+
+    const [strings, ...values] = mockDb.$queryRaw.mock.calls[0]
+    const sql = strings.join('?')
+    expect(sql).toContain('UPDATE "RateLimit" SET')
+    expect(sql).toContain('INSERT INTO "RateLimit"')
+    expect(sql).toContain('ON CONFLICT ("identifier", "endpoint") DO NOTHING')
+    expect(values).toEqual(
+      expect.arrayContaining([
+        'user-1',
+        'auth/register',
+        RATE_LIMITS['auth/register'].limit,
+        '2026-12-28 12:00:00.000', // window start: now
+        '2026-12-28 11:00:00.000', // windows that started by then have expired
+      ]),
+    )
+  })
+
+  it('denies the request when no slot is taken and the live counter is at its limit', async () => {
+    const windowStart = new Date(NOW.getTime() - 5 * 60_000)
+    mockDb.$queryRaw.mockResolvedValue([])
+    mockDb.rateLimit.findUnique.mockResolvedValue({ count: 10, windowStart })
+
+    const result = await consumeRateLimit('127.0.0.1', 'auth/login')
+
+    expect(result).toEqual({
+      allowed: false,
+      remaining: 0,
+      resetAt: new Date(windowStart.getTime() + RATE_LIMITS['auth/login'].windowMs),
+    })
+  })
+
+  it.each([
+    ['another request created the counter first', { count: 1, windowStart: NOW }],
+    ['the counter was cleared in between', null],
+    [
+      'the window ended in between',
+      { count: 10, windowStart: new Date(NOW.getTime() - 15 * 60_000) },
+    ],
+  ])('tries again when no slot is taken because %s', async (_reason, counter) => {
+    mockDb.$queryRaw
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ count: 2, windowStartMs: NOW.getTime() }])
+    mockDb.rateLimit.findUnique.mockResolvedValue(counter)
+
+    const result = await consumeRateLimit('127.0.0.1', 'auth/login')
+
+    expect(result.allowed).toBe(true)
+    expect(result.remaining).toBe(8)
+    expect(mockDb.$queryRaw).toHaveBeenCalledTimes(2)
+  })
+
+  it('denies, rather than letting a request through uncounted, if it never gets a slot', async () => {
+    mockDb.$queryRaw.mockResolvedValue([])
     mockDb.rateLimit.findUnique.mockResolvedValue(null)
-    mockDb.rateLimit.upsert.mockResolvedValue({})
 
-    await recordFailedAttempt('127.0.0.1', 'auth/login')
+    const result = await consumeRateLimit('127.0.0.1', 'auth/login')
 
-    expect(mockDb.rateLimit.upsert).toHaveBeenCalledWith({
-      where: { identifier_endpoint: { identifier: '127.0.0.1', endpoint: 'auth/login' } },
-      create: {
-        identifier: '127.0.0.1',
-        endpoint: 'auth/login',
-        count: 1,
-        windowStart: expect.any(Date),
-      },
-      update: { count: 1, windowStart: expect.any(Date) },
+    expect(result).toEqual({
+      allowed: false,
+      remaining: 0,
+      resetAt: new Date(NOW.getTime() + RATE_LIMITS['auth/login'].windowMs),
+    })
+    expect(mockDb.$queryRaw).toHaveBeenCalledTimes(3)
+  })
+
+  it('has no refund unless only failures are being counted', async () => {
+    mockDb.$queryRaw.mockResolvedValue([{ count: 1, windowStartMs: NOW.getTime() }])
+
+    const result = await consumeRateLimit('127.0.0.1', 'auth/register')
+
+    expect(result).not.toHaveProperty('refund')
+  })
+
+  it('sweeps expired counters at most once a minute, and survives the sweep failing', async () => {
+    mockDb.$queryRaw.mockResolvedValue([{ count: 1, windowStartMs: NOW.getTime() }])
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    vi.setSystemTime(new Date(NOW.getTime() + 10 * 60_000))
+    await consumeRateLimit('127.0.0.1', 'auth/register')
+    await consumeRateLimit('127.0.0.1', 'auth/register')
+    expect(mockDb.rateLimit.deleteMany).toHaveBeenCalledTimes(1)
+
+    vi.setSystemTime(new Date(NOW.getTime() + 11 * 60_000 + 1))
+    mockDb.rateLimit.deleteMany.mockRejectedValueOnce(new Error('connection lost'))
+    const result = await consumeRateLimit('127.0.0.1', 'auth/register')
+
+    expect(mockDb.rateLimit.deleteMany).toHaveBeenCalledTimes(2)
+    expect(result.allowed).toBe(true)
+    warn.mockRestore()
+  })
+})
+
+describe("consumeRateLimit with countOnly: 'failures'", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockDb.rateLimit.deleteMany.mockResolvedValue({ count: 0 })
+    mockDb.rateLimit.updateMany.mockResolvedValue({ count: 1 })
+  })
+
+  it('refunds the slot from the window it was taken in, once', async () => {
+    const windowStart = new Date(Date.now() - 60_000)
+    mockDb.$queryRaw.mockResolvedValue([{ count: 4, windowStartMs: windowStart.getTime() }])
+
+    const attempt = await consumeRateLimit('alice', 'auth/login', { countOnly: 'failures' })
+    await attempt.refund()
+    await attempt.refund()
+
+    expect(attempt.allowed).toBe(true)
+    expect(mockDb.rateLimit.updateMany).toHaveBeenCalledTimes(1)
+    expect(mockDb.rateLimit.updateMany).toHaveBeenCalledWith({
+      where: { identifier: 'alice', endpoint: 'auth/login', windowStart, count: { gt: 0 } },
+      data: { count: { decrement: 1 } },
     })
   })
 
-  it('should increment existing record', async () => {
-    const windowStart = new Date()
-    mockDb.rateLimit.findUnique.mockResolvedValue({
-      identifier: '127.0.0.1',
-      endpoint: 'auth/login',
-      count: 3,
-      windowStart,
-    })
-    mockDb.rateLimit.update.mockResolvedValue({})
+  it('has nothing to refund when the attempt was denied', async () => {
+    mockDb.$queryRaw.mockResolvedValue([])
+    mockDb.rateLimit.findUnique.mockResolvedValue({ count: 10, windowStart: new Date() })
 
-    await recordFailedAttempt('127.0.0.1', 'auth/login')
+    const attempt = await consumeRateLimit('alice', 'auth/login', { countOnly: 'failures' })
+    await attempt.refund()
 
-    expect(mockDb.rateLimit.update).toHaveBeenCalledWith({
-      where: { identifier_endpoint: { identifier: '127.0.0.1', endpoint: 'auth/login' } },
-      data: { count: { increment: 1 } },
-    })
+    expect(attempt.allowed).toBe(false)
+    expect(mockDb.rateLimit.updateMany).not.toHaveBeenCalled()
+  })
+})
+
+describe('cleanupExpiredRateLimits', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.useFakeTimers()
+    vi.setSystemTime(NOW)
   })
 
-  it('should reset window if expired', async () => {
-    const expiredWindowStart = new Date(Date.now() - 20 * 60 * 1000) // 20 minutes ago
-    mockDb.rateLimit.findUnique.mockResolvedValue({
-      identifier: '127.0.0.1',
-      endpoint: 'auth/login',
-      count: 5,
-      windowStart: expiredWindowStart,
-    })
-    mockDb.rateLimit.upsert.mockResolvedValue({})
+  afterEach(() => {
+    vi.useRealTimers()
+  })
 
-    await recordFailedAttempt('127.0.0.1', 'auth/login')
+  it("judges every counter by its own endpoint's window", async () => {
+    mockDb.rateLimit.deleteMany.mockResolvedValue({ count: 4 })
 
-    expect(mockDb.rateLimit.upsert).toHaveBeenCalledWith({
-      where: { identifier_endpoint: { identifier: '127.0.0.1', endpoint: 'auth/login' } },
-      create: expect.objectContaining({ count: 1 }),
-      update: expect.objectContaining({ count: 1 }),
+    const deleted = await cleanupExpiredRateLimits()
+
+    expect(deleted).toBe(4)
+    const { where } = mockDb.rateLimit.deleteMany.mock.calls[0][0]
+    const cutoffFor = (endpoint: string) =>
+      where.OR.find((clause: { endpoint: { in?: string[] } }) =>
+        clause.endpoint.in?.includes(endpoint),
+      ).windowStart.lte
+    expect(cutoffFor('admin/users')).toEqual(new Date(NOW.getTime() - 60 * 1000))
+    expect(cutoffFor('auth/login')).toEqual(new Date(NOW.getTime() - 15 * 60 * 1000))
+    expect(cutoffFor('auth/register')).toEqual(new Date(NOW.getTime() - 60 * 60 * 1000))
+    // Counters left behind by endpoints that no longer exist
+    expect(where.OR).toContainEqual({
+      endpoint: { notIn: Object.keys(RATE_LIMITS) },
+      windowStart: { lte: new Date(NOW.getTime() - 60 * 60 * 1000) },
     })
   })
 })
@@ -238,7 +284,7 @@ describe('clearRateLimit', () => {
     vi.clearAllMocks()
   })
 
-  it('should delete rate limit record', async () => {
+  it('should delete rate limit record for identifier and endpoint', async () => {
     mockDb.rateLimit.deleteMany.mockResolvedValue({ count: 1 })
 
     await clearRateLimit('testuser', 'auth/login')
@@ -352,81 +398,5 @@ describe('getClientIp', () => {
     const ip2 = getClientIp(request2)
 
     expect(ip1).toBe(ip2)
-  })
-})
-
-describe('Rate Limiting Security', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-  })
-
-  it('should track different endpoints separately', async () => {
-    mockDb.rateLimit.deleteMany.mockResolvedValue({ count: 0 })
-    mockDb.rateLimit.findUnique.mockResolvedValue(null)
-    mockDb.rateLimit.upsert.mockResolvedValue({})
-
-    // Record failures for different endpoints
-    await recordFailedAttempt('127.0.0.1', 'auth/login')
-    await recordFailedAttempt('127.0.0.1', 'auth/register')
-
-    // Should have created two separate records
-    expect(mockDb.rateLimit.upsert).toHaveBeenCalledTimes(2)
-    expect(mockDb.rateLimit.upsert).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        where: { identifier_endpoint: { identifier: '127.0.0.1', endpoint: 'auth/login' } },
-      }),
-    )
-    expect(mockDb.rateLimit.upsert).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        where: { identifier_endpoint: { identifier: '127.0.0.1', endpoint: 'auth/register' } },
-      }),
-    )
-  })
-
-  it('should track different identifiers separately', async () => {
-    mockDb.rateLimit.deleteMany.mockResolvedValue({ count: 0 })
-    mockDb.rateLimit.findUnique.mockResolvedValue(null)
-    mockDb.rateLimit.upsert.mockResolvedValue({})
-
-    await recordFailedAttempt('127.0.0.1', 'auth/login')
-    await recordFailedAttempt('192.168.1.1', 'auth/login')
-
-    expect(mockDb.rateLimit.upsert).toHaveBeenCalledTimes(2)
-  })
-
-  it('should increment count atomically on failure', async () => {
-    const windowStart = new Date()
-    mockDb.rateLimit.findUnique.mockResolvedValue({
-      identifier: '127.0.0.1',
-      endpoint: 'auth/login',
-      count: 5,
-      windowStart,
-    })
-    mockDb.rateLimit.update.mockResolvedValue({})
-
-    await recordFailedAttempt('127.0.0.1', 'auth/login')
-
-    expect(mockDb.rateLimit.update).toHaveBeenCalledWith({
-      where: { identifier_endpoint: { identifier: '127.0.0.1', endpoint: 'auth/login' } },
-      data: { count: { increment: 1 } },
-    })
-  })
-
-  it('checkRateLimit should not modify records (check-only)', async () => {
-    const windowStart = new Date()
-    mockDb.rateLimit.deleteMany.mockResolvedValue({ count: 0 })
-    mockDb.rateLimit.findUnique.mockResolvedValue({
-      identifier: '127.0.0.1',
-      endpoint: 'auth/login',
-      count: 5,
-      windowStart,
-    })
-
-    await checkRateLimit('127.0.0.1', 'auth/login')
-
-    expect(mockDb.rateLimit.update).not.toHaveBeenCalled()
-    expect(mockDb.rateLimit.upsert).not.toHaveBeenCalled()
   })
 })
