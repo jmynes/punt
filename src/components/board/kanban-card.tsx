@@ -22,6 +22,7 @@ import { TypeBadge } from '@/components/common/type-badge'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
+import { formatTicketKey } from '@/lib/ticket-format'
 import { cn, getAvatarColor, getInitials, getLabelStyles } from '@/lib/utils'
 import { useSelectionStore } from '@/stores/selection-store'
 import { useUIStore } from '@/stores/ui-store'
@@ -132,7 +133,7 @@ export function KanbanCard({ ticket, projectKey, allTicketIds = [] }: KanbanCard
           <div className="flex items-center gap-2 mb-2 min-w-0">
             <TypeBadge type={ticket.type as IssueType} size="sm" />
             <span className="text-xs font-mono text-zinc-500">
-              {projectKey}-{ticket.number}
+              {formatTicketKey(projectKey, ticket)}
             </span>
             {isBlocked && (
               <Badge variant="destructive" className="text-[10px] px-1 py-0 h-4">

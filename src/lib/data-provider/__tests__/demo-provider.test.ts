@@ -19,6 +19,7 @@ vi.mock('@/lib/demo/demo-storage', () => ({
     createTicket: vi.fn((_pid, _col, data) => data),
     updateTicket: vi.fn(),
     deleteTicket: vi.fn(),
+    restoreTicket: vi.fn(),
     getLabels: vi.fn(() => []),
     createLabel: vi.fn(),
     updateLabel: vi.fn(),
@@ -430,38 +431,145 @@ describe('createTickets', () => {
     expect(store.createTicket.mock.calls.map((call) => call[1])).toEqual(['c1', 'c2'])
   })
 
-  it('passes the identity of a restored ticket on to storage', async () => {
-    await new DemoDataProvider().createTickets('p1', [
-      { title: 'A', columnId: 'c1', restore: { id: 'demo-ticket-7', number: 7 } },
-      { title: 'B', columnId: 'c1' },
+  it('creates new tickets only: it passes storage no id or number', async () => {
+    await new DemoDataProvider().createTickets('p1', [{ title: 'A', columnId: 'c1' }])
+
+    expect(store.createTicket.mock.calls[0]).toHaveLength(3)
+    expect(store.createTicket.mock.calls[0][2]).not.toHaveProperty('id')
+    expect(store.createTicket.mock.calls[0][2]).not.toHaveProperty('number')
+  })
+})
+
+describe('deleteTicket and restoreTickets', () => {
+  const deleted = createMockTicket({ id: 'demo-ticket-7', number: 7, title: 'Deleted' })
+
+  beforeEach(() => {
+    store.deleteTicket.mockReturnValue(deleted)
+    store.getProject.mockReturnValue({ id: 'p1', key: 'DEMO' } as never)
+    store.restoreTicket.mockImplementation((_pid, ticket) => ({ ticket, notes: [] }))
+  })
+
+  it('answers a delete with an undo token, and with none when nothing was deleted', async () => {
+    const provider = new DemoDataProvider()
+
+    const { undoToken } = await provider.deleteTicket('p1', 'demo-ticket-7')
+    expect(undoToken).toEqual(expect.any(String))
+    expect(store.deleteTicket).toHaveBeenCalledWith('p1', 'demo-ticket-7')
+
+    store.deleteTicket.mockReturnValue(null)
+    expect(await provider.deleteTicket('p1', 'gone')).toEqual({ undoToken: null })
+  })
+
+  it('restores the deleted ticket from its token', async () => {
+    const provider = new DemoDataProvider()
+    const { undoToken } = await provider.deleteTicket('p1', 'demo-ticket-7')
+
+    const restored = await provider.restoreTickets('p1', [undoToken as string])
+
+    expect(store.restoreTicket).toHaveBeenCalledWith('p1', deleted)
+    expect(restored).toEqual({ tickets: [deleted], notes: [] })
+  })
+
+  it('reports what a ticket was restored without', async () => {
+    store.restoreTicket.mockImplementation((_pid, ticket) => ({
+      ticket,
+      notes: ['without label "gone" (deleted)'],
+    }))
+    const provider = new DemoDataProvider()
+    const { undoToken } = await provider.deleteTicket('p1', 'demo-ticket-7')
+
+    const restored = await provider.restoreTickets('p1', [undoToken as string])
+
+    expect(restored.notes).toEqual([
+      { ticketId: 'demo-ticket-7', key: 'DEMO-7', notes: ['without label "gone" (deleted)'] },
     ])
-
-    expect(store.createTicket.mock.calls[0][3]).toEqual({ id: 'demo-ticket-7', number: 7 })
-    expect(store.createTicket.mock.calls[1][3]).toBeUndefined()
   })
 
-  it('creates nothing when a restored ticket still exists', async () => {
-    store.getTickets.mockReturnValue([createMockTicket({ id: 'demo-ticket-7', number: 7 })])
+  it('refuses a token it did not issue, one of another project, and one already used', async () => {
+    const provider = new DemoDataProvider()
+    const { undoToken } = await provider.deleteTicket('p1', 'demo-ticket-7')
 
-    await expect(
-      new DemoDataProvider().createTickets('p1', [
-        { title: 'new', columnId: 'c1' },
-        { title: 'A', columnId: 'c1', restore: { id: 'demo-ticket-7', number: 7 } },
-      ]),
-    ).rejects.toThrow('cannot be restored')
+    await expect(provider.restoreTickets('p1', ['made-up'])).rejects.toMatchObject({
+      status: 400,
+      retriable: false,
+    })
+    await expect(provider.restoreTickets('p2', [undoToken as string])).rejects.toMatchObject({
+      status: 400,
+    })
+    expect(store.restoreTicket).not.toHaveBeenCalled()
 
-    expect(store.createTicket).not.toHaveBeenCalled()
+    await provider.restoreTickets('p1', [undoToken as string])
+    await expect(provider.restoreTickets('p1', [undoToken as string])).rejects.toMatchObject({
+      status: 400,
+    })
+    expect(store.restoreTicket).toHaveBeenCalledTimes(1)
   })
 
-  it('creates nothing when the number of a restored ticket is in use', async () => {
-    store.getTickets.mockReturnValue([createMockTicket({ id: 'other', number: 7 })])
+  describe('position of the restored ticket', () => {
+    const above = createMockTicket({ id: 'above', number: 1, order: 0 })
+    const below = createMockTicket({ id: 'below', number: 2, order: 2 })
+    const last = createMockTicket({ id: 'last', number: 3, order: 3 })
+    const ticket = { ...deleted, order: 1 }
+
+    /** Delete the ticket from between `above` and `below`. */
+    async function deleteFromTheMiddle(provider: DemoDataProvider) {
+      store.getTickets.mockReturnValue([above, ticket, below, last])
+      store.deleteTicket.mockReturnValue(ticket)
+      const { undoToken } = await provider.deleteTicket('p1', 'demo-ticket-7')
+      return undoToken as string
+    }
+    /** What the storage holds when the restore starts, and once the ticket is back. */
+    function storageHolds(others: (typeof above)[]) {
+      store.getTickets.mockReset()
+      store.getTickets.mockReturnValueOnce(others).mockReturnValue([...others, ticket])
+    }
+
+    it('leaves every other ticket alone when the ticket is back where it was', async () => {
+      const provider = new DemoDataProvider()
+      const undoToken = await deleteFromTheMiddle(provider)
+      storageHolds([above, below, last])
+
+      await provider.restoreTickets('p1', [undoToken])
+
+      expect(store.updateTicket).not.toHaveBeenCalled()
+    })
+
+    it('goes back below the ticket it was below when tickets were moved meanwhile', async () => {
+      const provider = new DemoDataProvider()
+      const undoToken = await deleteFromTheMiddle(provider)
+      // `last` was sent to the top: last, above, below
+      storageHolds([
+        { ...last, order: 0 },
+        { ...above, order: 1 },
+        { ...below, order: 2 },
+      ])
+
+      await provider.restoreTickets('p1', [undoToken])
+
+      // last, above, the ticket, below: only the two that change rank are written
+      expect(store.updateTicket.mock.calls).toEqual([
+        ['p1', 'demo-ticket-7', { order: 2 }],
+        ['p1', 'below', { order: 3 }],
+      ])
+    })
+  })
+
+  it('restores nothing when the id or number of one ticket is in use', async () => {
+    const other = createMockTicket({ id: 'demo-ticket-8', number: 8 })
+    const provider = new DemoDataProvider()
+    const first = await provider.deleteTicket('p1', 'demo-ticket-7')
+    store.deleteTicket.mockReturnValue(other)
+    const second = await provider.deleteTicket('p1', 'demo-ticket-8')
+    store.getTickets.mockReturnValue([createMockTicket({ id: 'someone-else', number: 8 })])
 
     await expect(
-      new DemoDataProvider().createTickets('p1', [
-        { title: 'A', columnId: 'c1', restore: { id: 'demo-ticket-7', number: 7 } },
-      ]),
-    ).rejects.toThrow('cannot be restored')
+      provider.restoreTickets('p1', [first.undoToken as string, second.undoToken as string]),
+    ).rejects.toMatchObject({
+      message: 'DEMO-8 cannot be restored: its number is in use or the ticket still exists',
+      status: 409,
+      retriable: false,
+    })
 
-    expect(store.createTicket).not.toHaveBeenCalled()
+    expect(store.restoreTicket).not.toHaveBeenCalled()
   })
 })

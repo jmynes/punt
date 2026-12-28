@@ -4,15 +4,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
-import { getDataProvider, type RestoreTicketIdentity } from '@/lib/data-provider'
+import { getDataProvider, type TicketRestoreNote } from '@/lib/data-provider'
 import { isDemoMode } from '@/lib/demo'
 import { HttpError } from '@/lib/http-error'
-import { areServerIds } from '@/lib/temp-id'
-import {
-  toCreateTicketInput,
-  toRestoreTicketInput,
-  toUpdateTicketInput,
-} from '@/lib/ticket-mutations'
+import { areServerIds, isTempId } from '@/lib/temp-id'
+import { toCreateTicketInput, toUpdateTicketInput } from '@/lib/ticket-mutations'
 import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
 import type {
@@ -278,17 +274,22 @@ export async function createTicketAPI(
 }
 
 /**
- * Delete a ticket via API (imperative, for undo/redo operations)
+ * Delete a ticket via API (imperative, for delete and undo/redo operations).
+ *
+ * @returns the undo token of the delete: what `restoreTicketsAPI` needs to
+ *          bring the ticket back. Null when the delete cannot be undone.
  */
-export async function deleteTicketAPI(projectId: string, ticketId: string): Promise<void> {
-  // Skip API call for temp IDs (pasted tickets not yet synced)
-  if (ticketId.startsWith('ticket-')) {
+export async function deleteTicketAPI(projectId: string, ticketId: string): Promise<string | null> {
+  // A placeholder id is not on the server. Callers wait for the create that is
+  // in flight (`settlePendingCreates`) and delete the saved ticket instead.
+  if (isTempId(ticketId)) {
     console.warn('Skipping API delete for temp ticket ID:', ticketId)
-    return
+    return null
   }
 
   const provider = getDataProvider(getTabId())
-  await provider.deleteTicket(projectId, ticketId)
+  const receipt = await provider.deleteTicket(projectId, ticketId)
+  return receipt.undoToken
 }
 
 /**
@@ -319,17 +320,12 @@ export interface BatchCreateTicket {
   tempId: string
   columnId: string
   ticketData: Partial<TicketWithRelations> & { title: string }
-  /**
-   * Set to bring a deleted ticket back under the id and number it had
-   * (undo of a delete, redo of a create or paste) instead of creating a new one
-   */
-  restore?: RestoreTicketIdentity
 }
 
 /**
- * Create or restore several tickets with one request (paste, redo of a paste
- * or create, undo of a delete). All of them are saved, numbered in the order
- * given, or none is: on failure this throws and nothing was created.
+ * Create several new tickets with one request (paste). All of them are saved,
+ * numbered in the order given, or none is: on failure this throws and nothing
+ * was created.
  *
  * Returns map of temp ID -> server ticket for replacing optimistic tickets
  */
@@ -340,45 +336,79 @@ export async function batchCreateTicketsAPI(
   if (tickets.length === 0) return new Map()
 
   const provider = getDataProvider(getTabId())
-  const inputs = tickets.map(({ columnId, ticketData, restore }) =>
-    restore
-      ? toRestoreTicketInput(columnId, ticketData, restore)
-      : toCreateTicketInput(columnId, ticketData),
+  const inputs = tickets.map(({ columnId, ticketData }) =>
+    toCreateTicketInput(columnId, ticketData),
   )
   const serverTickets = await provider.createTickets(projectId, inputs)
 
   return new Map(tickets.map(({ tempId }, index) => [tempId, serverTickets[index]]))
 }
 
+/** Deleted tickets brought back by `restoreTicketsAPI`. */
+export interface RestoredTicketsResult {
+  /** The restored tickets by id */
+  tickets: Map<string, TicketWithRelations>
+  /** What was left out of a ticket because it no longer exists (a deleted label, ...) */
+  notes: TicketRestoreNote[]
+}
+
 /**
- * Batch delete tickets via API (for redo delete operations)
+ * Undo the deletion of tickets with one request (undo of a delete, redo of a
+ * paste or create), given the undo tokens their deletes answered with. Each
+ * ticket comes back exactly as it was, under its own id and number. All of
+ * them are restored or none is: on failure this throws `TicketBatchError`.
+ */
+export async function restoreTicketsAPI(
+  projectId: string,
+  undoTokens: string[],
+): Promise<RestoredTicketsResult> {
+  if (undoTokens.length === 0) return { tickets: new Map(), notes: [] }
+
+  const provider = getDataProvider(getTabId())
+  const restored = await provider.restoreTickets(projectId, undoTokens)
+  return {
+    tickets: new Map(restored.tickets.map((ticket) => [ticket.id, ticket])),
+    notes: restored.notes,
+  }
+}
+
+/** The outcome of `batchDeleteTicketsAPI`. */
+export interface BatchDeleteResult {
+  succeeded: string[]
+  failed: string[]
+  /** The undo token of each delete that succeeded, by ticket id (null: cannot be undone) */
+  undoTokens: Map<string, string | null>
+}
+
+/**
+ * Batch delete tickets via API (delete, undo of a paste, redo of a delete).
+ * Never rejects: tickets that could not be deleted are listed in `failed`.
  */
 export async function batchDeleteTicketsAPI(
   projectId: string,
   ticketIds: string[],
-): Promise<{ succeeded: string[]; failed: string[] }> {
+): Promise<BatchDeleteResult> {
   const succeeded: string[] = []
   const failed: string[] = []
+  const undoTokens = new Map<string, string | null>()
 
   // Delete in parallel
-  const promises = ticketIds.map(async (ticketId) => {
-    await deleteTicketAPI(projectId, ticketId)
-    return ticketId
-  })
-
-  const settled = await Promise.allSettled(promises)
+  const settled = await Promise.allSettled(
+    ticketIds.map((ticketId) => deleteTicketAPI(projectId, ticketId)),
+  )
 
   for (let i = 0; i < settled.length; i++) {
     const result = settled[i]
     if (result.status === 'fulfilled') {
-      succeeded.push(result.value)
+      succeeded.push(ticketIds[i])
+      undoTokens.set(ticketIds[i], result.value)
     } else {
       failed.push(ticketIds[i])
       console.error(`Failed to delete ticket ${ticketIds[i]}:`, result.reason)
     }
   }
 
-  return { succeeded, failed }
+  return { succeeded, failed, undoTokens }
 }
 
 // ============================================================================

@@ -13,6 +13,7 @@ import {
   batchDeleteTicketsAPI,
   createTicketAPI,
   deleteTicketAPI,
+  restoreTicketsAPI,
   updateTicketAPI,
   useColumnsByProject,
   useCreateTicket,
@@ -57,7 +58,7 @@ beforeEach(() => {
     getTickets: vi.fn().mockResolvedValue([]),
     createTicket: vi.fn(),
     updateTicket: vi.fn(),
-    deleteTicket: vi.fn().mockResolvedValue(undefined),
+    deleteTicket: vi.fn().mockResolvedValue({ undoToken: null }),
     getSprints: vi.fn().mockResolvedValue([]),
     getLabels: vi.fn().mockResolvedValue([]),
     searchTickets: vi.fn().mockResolvedValue([]),
@@ -76,7 +77,8 @@ describe('imperative API helpers', () => {
 
   it('deleteTicketAPI skips the API for temp ticket ids', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
-    await deleteTicketAPI(P, 'ticket-temp-1')
+    await deleteTicketAPI(P, 'ticket-1766000000000-ab12cd3')
+    await deleteTicketAPI(P, 'temp-1766000000000')
     expect(provider.deleteTicket).not.toHaveBeenCalled()
   })
 
@@ -121,39 +123,33 @@ describe('imperative API helpers', () => {
     expect(map.get('tmp-b')?.id).toBe('srv-b')
   })
 
-  it('batchCreateTicketsAPI sends the identity and full content of a restored ticket', async () => {
-    const deleted = createMockTicket({
+  it('batchCreateTicketsAPI sends the full content of a ticket, and no id, number or date', async () => {
+    const copied = createMockTicket({
       id: 'real-7',
       number: 7,
-      title: 'Deleted',
+      title: 'Copied',
       environment: 'Production',
       affectedVersion: '1.0',
       fixVersion: '1.1',
       creatorId: 'user-9',
       watchers: [{ id: 'user-2' }, { id: 'user-3' }] as never,
     })
-    provider.createTickets = vi.fn().mockResolvedValue([deleted])
+    provider.createTickets = vi.fn().mockResolvedValue([copied])
 
-    await batchCreateTicketsAPI(P, [
-      {
-        tempId: deleted.id,
-        columnId: 'col-1',
-        ticketData: deleted,
-        restore: { id: deleted.id, number: deleted.number },
-      },
-    ])
+    await batchCreateTicketsAPI(P, [{ tempId: 'tmp-a', columnId: 'col-1', ticketData: copied }])
 
     const [, inputs] = provider.createTickets.mock.calls[0]
     expect(inputs[0]).toMatchObject({
-      title: 'Deleted',
+      title: 'Copied',
       columnId: 'col-1',
-      restore: { id: 'real-7', number: 7 },
-      reporterId: 'user-9',
       environment: 'Production',
       affectedVersion: '1.0',
       fixVersion: '1.1',
       watcherIds: ['user-2', 'user-3'],
     })
+    for (const key of ['id', 'number', 'restore', 'createdAt', 'resolvedAt']) {
+      expect(inputs[0]).not.toHaveProperty(key)
+    }
   })
 
   it('batchCreateTicketsAPI fails as a whole when the request fails', async () => {
@@ -176,12 +172,49 @@ describe('imperative API helpers', () => {
     expect(provider.createTickets).not.toHaveBeenCalled()
   })
 
-  it('batchDeleteTicketsAPI splits succeeded and failed ids', async () => {
+  it('batchDeleteTicketsAPI splits succeeded and failed ids and keeps each undo token', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    provider.deleteTicket.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('nope'))
-    const result = await batchDeleteTicketsAPI(P, ['srv-1', 'srv-2'])
-    expect(result.succeeded).toEqual(['srv-1'])
+    provider.deleteTicket
+      .mockResolvedValueOnce({ undoToken: 'token-1' })
+      .mockRejectedValueOnce(new Error('nope'))
+      .mockResolvedValueOnce({ undoToken: null })
+    const result = await batchDeleteTicketsAPI(P, ['srv-1', 'srv-2', 'srv-3'])
+    expect(result.succeeded).toEqual(['srv-1', 'srv-3'])
     expect(result.failed).toEqual(['srv-2'])
+    expect([...result.undoTokens]).toEqual([
+      ['srv-1', 'token-1'],
+      ['srv-3', null],
+    ])
+  })
+
+  it('deleteTicketAPI returns the undo token, and asks nothing for a ticket that was never saved', async () => {
+    provider.deleteTicket.mockResolvedValue({ undoToken: 'token-1' })
+
+    expect(await deleteTicketAPI(P, 'srv-1')).toBe('token-1')
+    expect(await deleteTicketAPI(P, 'ticket-1766000000000-abc')).toBeNull()
+    expect(provider.deleteTicket).toHaveBeenCalledTimes(1)
+  })
+
+  it('restoreTicketsAPI sends only the tokens and maps the restored tickets by id', async () => {
+    const restored = createMockTicket({ id: 'srv-1', number: 4 })
+    const notes = [{ ticketId: 'srv-1', key: 'PUNT-4', notes: ['without label "x" (deleted)'] }]
+    provider.restoreTickets = vi.fn().mockResolvedValue({ tickets: [restored], notes })
+
+    const result = await restoreTicketsAPI(P, ['token-1'])
+
+    expect(provider.restoreTickets).toHaveBeenCalledWith(P, ['token-1'])
+    expect(result.tickets.get('srv-1')).toBe(restored)
+    expect(result.notes).toEqual(notes)
+  })
+
+  it('restoreTicketsAPI makes no request for an empty list', async () => {
+    provider.restoreTickets = vi.fn()
+
+    const result = await restoreTicketsAPI(P, [])
+
+    expect(result.tickets.size).toBe(0)
+    expect(result.notes).toEqual([])
+    expect(provider.restoreTickets).not.toHaveBeenCalled()
   })
 })
 

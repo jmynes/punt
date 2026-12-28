@@ -391,3 +391,79 @@ describe('APIDataProvider.createTickets', () => {
     }
   })
 })
+
+describe('APIDataProvider.deleteTicket', () => {
+  it('returns the undo token the server answered the delete with', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse({ success: true, undoToken: 'signed' }))
+
+    expect(await new APIDataProvider().deleteTicket('p1', 't1')).toEqual({ undoToken: 'signed' })
+  })
+
+  it('returns no token when the server sent none', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse({ success: true, undoToken: null }))
+    expect(await new APIDataProvider().deleteTicket('p1', 't1')).toEqual({ undoToken: null })
+
+    fetchMock.mockImplementation(async () => jsonResponse({ success: true }))
+    expect(await new APIDataProvider().deleteTicket('p1', 't1')).toEqual({ undoToken: null })
+  })
+})
+
+describe('APIDataProvider.restoreTickets', () => {
+  const restored = [{ id: 't1', number: 4 }]
+
+  it('posts the undo tokens, and nothing else, to the restore endpoint', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse({ tickets: restored, notes: [] }))
+
+    const result = await new APIDataProvider('tab-3').restoreTickets('p1', ['token-1'])
+
+    const [url, init] = lastCall()
+    expect(url).toBe('/api/projects/p1/tickets/restore')
+    expect(init.method).toBe('POST')
+    expect((init.headers as Record<string, string>)['X-Tab-Id']).toBe('tab-3')
+    expect(JSON.parse(init.body as string)).toEqual({ undoTokens: ['token-1'] })
+    expect(result).toEqual({ tickets: restored, notes: [] })
+  })
+
+  it('passes on what the server left out of a restored ticket', async () => {
+    const notes = [{ ticketId: 't1', key: 'PUNT-4', notes: ['without label "x" (deleted)'] }]
+    fetchMock.mockImplementation(async () => jsonResponse({ tickets: restored, notes }))
+
+    expect((await new APIDataProvider().restoreTickets('p1', ['token-1'])).notes).toEqual(notes)
+  })
+
+  it.each([
+    [400, 'This undo is not valid'],
+    [403, 'Forbidden: this undo belongs to another user'],
+    [409, 'PUNT-4 cannot be restored: the ticket still exists or was already restored'],
+    [410, 'This undo has expired'],
+  ])('reports a refusal (%i) as final: asking again cannot help', async (status, message) => {
+    fetchMock.mockImplementation(async () => jsonResponse({ error: message }, status))
+
+    const error = await new APIDataProvider().restoreTickets('p1', ['token-1']).catch((e) => e)
+
+    expect(error).toBeInstanceOf(TicketBatchError)
+    expect(error).toMatchObject({ message, status, retriable: false })
+  })
+
+  it('reports a server failure and an unreachable server as worth trying again', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse({ error: 'Internal server error' }, 500))
+    const failed = await new APIDataProvider().restoreTickets('p1', ['token-1']).catch((e) => e)
+
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))
+    const unreachable = await new APIDataProvider()
+      .restoreTickets('p1', ['token-1'])
+      .catch((e) => e)
+
+    expect(failed).toMatchObject({ status: 500, retriable: true })
+    expect(unreachable).toBeInstanceOf(TicketBatchError)
+    expect(unreachable).toMatchObject({ message: 'Failed to fetch', retriable: true })
+  })
+
+  it('refuses an answer that does not hold one ticket per token', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse({ tickets: [] }))
+
+    await expect(new APIDataProvider().restoreTickets('p1', ['token-1'])).rejects.toThrow(
+      TicketBatchError,
+    )
+  })
+})

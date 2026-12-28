@@ -3,55 +3,7 @@
  * These types are used by the unified action implementations.
  */
 
-import type { ColumnWithTickets, LinkType, TicketWithRelations } from '@/types'
-
-/**
- * Comment data for storage during delete operations.
- * Includes authorId to preserve original author when restoring.
- */
-export interface CommentForRestore {
-  content: string
-  authorId: string
-  isSystemGenerated: boolean
-  source: string | null
-  agentId?: string | null
-  agentName?: string | null
-  createdAt: string // ISO date string
-}
-
-/**
- * Ticket link data for storage during delete operations.
- */
-export interface LinkForRestore {
-  linkType: LinkType
-  linkedTicketId: string
-  direction: 'outward' | 'inward'
-}
-
-/**
- * Activity data for storage during delete operations.
- * Preserves the audit trail when a ticket is deleted and restored.
- */
-export interface ActivityForRestore {
-  action: string
-  field: string | null
-  oldValue: string | null
-  newValue: string | null
-  groupId: string | null
-  userId: string | null
-  agentId?: string | null
-  agentName?: string | null
-  createdAt: string // ISO date string
-}
-
-/**
- * Extended ticket data that includes comments, links, and activities for restoration.
- */
-export interface TicketRestoreData {
-  comments: CommentForRestore[]
-  links: LinkForRestore[]
-  activities: ActivityForRestore[]
-}
+import type { ColumnWithTickets, TicketWithRelations } from '@/types'
 
 /**
  * Ticket with its column ID, used for paste and delete operations.
@@ -62,10 +14,11 @@ export interface TicketWithColumn {
 }
 
 /**
- * Ticket with column ID and restore data (comments, links) for undo.
+ * A deleted ticket with what brings it back: the undo token the server
+ * answered the delete with (null when the delete cannot be undone).
  */
-export interface TicketWithRestoreData extends TicketWithColumn {
-  restoreData?: TicketRestoreData
+export interface DeletedTicketWithToken extends TicketWithColumn {
+  undoToken?: string | null
 }
 
 /**

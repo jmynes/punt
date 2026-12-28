@@ -1,10 +1,11 @@
 /**
- * Integration tests for permanent ticket numbers and the batch create/restore
+ * Integration tests for permanent ticket numbers and the batch create
  * endpoint (real test database, auth mocked).
  *
  * A ticket key identifies one ticket forever: a number is never handed out
  * twice, and a deleted ticket that is restored comes back under its own
- * number and id.
+ * number and id. (What else a restore brings back, and who may ask for one,
+ * is tested in ../restore/__tests__/route.db.test.ts.)
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -40,6 +41,7 @@ import { executeTool } from '@/lib/chat/executor'
 import { POST as MOVE } from '../[ticketId]/move/route'
 import { DELETE } from '../[ticketId]/route'
 import { POST as BATCH } from '../batch/route'
+import { POST as RESTORE } from '../restore/route'
 import { POST as CREATE } from '../route'
 
 function jsonRequest(body: unknown, headers: Record<string, string> = {}) {
@@ -59,11 +61,13 @@ async function createTicket(title: string, extra: Record<string, unknown> = {}) 
   return { status: response.status, body: await response.json() }
 }
 
+/** Delete a ticket. Answers with the status and the undo token of the delete. */
 async function deleteTicket(ticketId: string) {
   const response = await DELETE(new Request('http://localhost/api', { method: 'DELETE' }), {
     params: Promise.resolve({ projectId: PROJECT_KEY, ticketId }),
   })
-  return response.status
+  const body = await response.json()
+  return { status: response.status, undoToken: body.undoToken as string }
 }
 
 async function batch(tickets: unknown[], headers: Record<string, string> = {}) {
@@ -71,14 +75,10 @@ async function batch(tickets: unknown[], headers: Record<string, string> = {}) {
   return { status: response.status, body: await response.json() }
 }
 
-/** The request the client sends to bring a deleted ticket back. */
-function restoreItem(ticket: { id: string; number: number; title: string }, extra = {}) {
-  return {
-    title: ticket.title,
-    columnId: COLUMN_ID,
-    restore: { id: ticket.id, number: ticket.number },
-    ...extra,
-  }
+/** Undo deletes: the request the client sends to bring deleted tickets back. */
+async function restore(undoTokens: string[]) {
+  const response = await RESTORE(jsonRequest({ undoTokens }), projectParams)
+  return { status: response.status, body: await response.json() }
 }
 
 async function storedNumbers(projectId = PROJECT_ID) {
@@ -139,7 +139,7 @@ describe('permanent ticket numbers', { timeout: 120_000 }, () => {
     it('gives a new ticket a higher number after the highest ticket was deleted', async () => {
       await createTicket('a')
       const b = await createTicket('b')
-      expect(await deleteTicket(b.body.id)).toBe(200)
+      expect((await deleteTicket(b.body.id)).status).toBe(200)
 
       const c = await createTicket('c')
 
@@ -240,13 +240,11 @@ describe('permanent ticket numbers', { timeout: 120_000 }, () => {
       await createTicket('a')
       const b = await createTicket('b', { description: 'the middle one', storyPoints: 5 })
       await createTicket('c')
-      await deleteTicket(b.body.id)
+      const { undoToken } = await deleteTicket(b.body.id)
 
-      const restored = await batch([
-        restoreItem(b.body, { description: 'the middle one', storyPoints: 5 }),
-      ])
+      const restored = await restore([undoToken])
 
-      expect(restored.status).toBe(201)
+      expect(restored.status).toBe(200)
       expect(restored.body.tickets).toHaveLength(1)
       expect(restored.body.tickets[0]).toMatchObject({
         id: b.body.id,
@@ -265,9 +263,9 @@ describe('permanent ticket numbers', { timeout: 120_000 }, () => {
       await createTicket('a')
       const b = await createTicket('b')
       await createTicket('c')
-      await deleteTicket(b.body.id)
+      const { undoToken } = await deleteTicket(b.body.id)
 
-      await batch([restoreItem(b.body)])
+      await restore([undoToken])
       const next = await createTicket('next')
 
       expect(next.body.number).toBe(4)
@@ -279,14 +277,15 @@ describe('permanent ticket numbers', { timeout: 120_000 }, () => {
         created.push((await createTicket(title)).body)
       }
       const deleted = created.slice(1, 7) // numbers 2..7
-      for (const ticket of deleted) await deleteTicket(ticket.id)
+      const tokens = []
+      for (const ticket of deleted) tokens.push((await deleteTicket(ticket.id)).undoToken)
       expect(await storedNumbers()).toEqual([1, 8])
 
       // In an order that is not the order of the numbers
       const request = [...deleted].reverse()
-      const restored = await batch(request.map((t) => restoreItem(t)))
+      const restored = await restore([...tokens].reverse())
 
-      expect(restored.status).toBe(201)
+      expect(restored.status).toBe(200)
       expect(restored.body.tickets.map((t: { id: string }) => t.id)).toEqual(
         request.map((t) => t.id),
       )
@@ -305,11 +304,11 @@ describe('permanent ticket numbers', { timeout: 120_000 }, () => {
     it('restores the highest-numbered ticket under its number', async () => {
       await createTicket('a')
       const b = await createTicket('b')
-      await deleteTicket(b.body.id)
+      const { undoToken } = await deleteTicket(b.body.id)
 
-      const restored = await batch([restoreItem(b.body)])
+      const restored = await restore([undoToken])
 
-      expect(restored.status).toBe(201)
+      expect(restored.status).toBe(200)
       expect(restored.body.tickets[0].number).toBe(2)
       expect((await createTicket('next')).body.number).toBe(3)
     })
@@ -319,68 +318,28 @@ describe('permanent ticket numbers', { timeout: 120_000 }, () => {
         columnId: DONE_COLUMN_ID,
         resolution: 'Done',
       })
-      await deleteTicket(done.body.id)
+      const before = await db.ticket.findUniqueOrThrow({ where: { id: done.body.id } })
+      const { undoToken } = await deleteTicket(done.body.id)
 
-      const restored = await batch([
-        restoreItem(done.body, {
-          columnId: DONE_COLUMN_ID,
-          resolution: 'Done',
-          resolvedAt: '2026-03-01T10:00:00.000Z',
-          createdAt: '2026-02-01T09:00:00.000Z',
-          reporterId: null,
-        }),
-      ])
+      const restored = await restore([undoToken])
 
-      expect(restored.status).toBe(201)
+      expect(restored.status).toBe(200)
       const row = await db.ticket.findUniqueOrThrow({ where: { id: done.body.id } })
-      expect(row.createdAt.toISOString()).toBe('2026-02-01T09:00:00.000Z')
-      expect(row.resolvedAt?.toISOString()).toBe('2026-03-01T10:00:00.000Z')
+      expect(row.createdAt).toEqual(before.createdAt)
+      expect(row.resolvedAt).toEqual(before.resolvedAt)
       expect(row.resolution).toBe('Done')
       expect(row.creatorId).toBe(USER_ID)
-    })
-
-    it('lets comments, links and attachments be re-attached under the original id', async () => {
-      const a = await createTicket('a')
-      const b = await createTicket('b')
-      await db.comment.create({
-        data: { content: 'note', ticketId: b.body.id, authorId: USER_ID },
-      })
-      await db.ticketLink.create({
-        data: { fromTicketId: a.body.id, toTicketId: b.body.id, linkType: 'blocks' },
-      })
-      await deleteTicket(b.body.id)
-      expect(await db.ticketLink.count({ where: { toTicketId: b.body.id } })).toBe(0)
-
-      await batch([restoreItem(b.body)])
-      // What the restore routes do for the client afterwards
-      await db.comment.create({
-        data: { content: 'note', ticketId: b.body.id, authorId: USER_ID },
-      })
-      await db.ticketLink.create({
-        data: { fromTicketId: a.body.id, toTicketId: b.body.id, linkType: 'blocks' },
-      })
-
-      const row = await db.ticket.findUniqueOrThrow({
-        where: { id: b.body.id },
-        include: { comments: true, linkedTo: true },
-      })
-      expect(row.number).toBe(2)
-      expect(row.comments.map((c) => c.content)).toEqual(['note'])
-      expect(row.linkedTo.map((l) => l.fromTicketId)).toEqual([a.body.id])
     })
 
     it('restores a parent and its subtask together, whichever comes first in the request', async () => {
       const parent = await createTicket('parent', { type: 'story' })
       const child = await createTicket('child', { type: 'subtask', parentId: parent.body.id })
-      await deleteTicket(child.body.id)
-      await deleteTicket(parent.body.id)
+      const childToken = (await deleteTicket(child.body.id)).undoToken
+      const parentToken = (await deleteTicket(parent.body.id)).undoToken
 
-      const restored = await batch([
-        restoreItem(child.body, { type: 'subtask', parentId: parent.body.id }),
-        restoreItem(parent.body, { type: 'story' }),
-      ])
+      const restored = await restore([childToken, parentToken])
 
-      expect(restored.status).toBe(201)
+      expect(restored.status).toBe(200)
       expect(restored.body.tickets.map((t: { number: number }) => t.number)).toEqual([2, 1])
       const row = await db.ticket.findUniqueOrThrow({ where: { id: child.body.id } })
       expect(row.parentId).toBe(parent.body.id)
@@ -389,7 +348,7 @@ describe('permanent ticket numbers', { timeout: 120_000 }, () => {
     it('refuses with a clear error, and renumbers nothing, when the number is in use', async () => {
       const a = await createTicket('a')
       const b = await createTicket('b')
-      await deleteTicket(b.body.id)
+      const { undoToken } = await deleteTicket(b.body.id)
       // Something took the number in the meantime (a restored backup, say)
       await db.ticket.create({
         data: {
@@ -401,7 +360,7 @@ describe('permanent ticket numbers', { timeout: 120_000 }, () => {
         },
       })
 
-      const restored = await batch([restoreItem(b.body)])
+      const restored = await restore([undoToken])
 
       expect(restored.status).toBe(409)
       expect(restored.body.error).toContain('TPERM-2')
@@ -414,7 +373,8 @@ describe('permanent ticket numbers', { timeout: 120_000 }, () => {
     it('restores none of the tickets when one of them conflicts', async () => {
       const created = []
       for (const title of ['a', 'b', 'c']) created.push((await createTicket(title)).body)
-      for (const ticket of created) await deleteTicket(ticket.id)
+      const tokens = []
+      for (const ticket of created) tokens.push((await deleteTicket(ticket.id)).undoToken)
       await db.ticket.create({
         data: {
           title: 'squatter',
@@ -425,63 +385,23 @@ describe('permanent ticket numbers', { timeout: 120_000 }, () => {
         },
       })
 
-      const restored = await batch(created.map((t) => restoreItem(t)))
+      const restored = await restore(tokens)
 
       expect(restored.status).toBe(409)
       expect(await storedNumbers()).toEqual([3])
     })
 
-    it('refuses to restore a ticket whose id still exists', async () => {
-      const a = await createTicket('a')
+    it('refuses to restore a ticket that still exists', async () => {
+      await createTicket('a')
       const b = await createTicket('b')
-      await deleteTicket(b.body.id)
+      const { undoToken } = await deleteTicket(b.body.id)
+      expect((await restore([undoToken])).status).toBe(200)
 
-      const restored = await batch([restoreItem({ id: a.body.id, number: 2, title: 'b' })])
+      const again = await restore([undoToken])
 
-      expect(restored.status).toBe(409)
-      expect(restored.body.error).toContain('TPERM-2')
-      expect(await storedNumbers()).toEqual([1])
-    })
-
-    it('refuses a number the project has never issued', async () => {
-      await createTicket('a')
-
-      const restored = await batch([
-        restoreItem({ id: 'ticket-perm-test-forged', number: 500, title: 'forged' }),
-      ])
-
-      expect(restored.status).toBe(409)
-      expect(restored.body.error).toContain('TPERM-500')
-      expect(await storedNumbers()).toEqual([1])
-      expect(await counter()).toBe(2)
-    })
-
-    it('rejects a request that restores the same number or id twice', async () => {
-      const a = await createTicket('a')
-      await deleteTicket(a.body.id)
-
-      const sameNumber = await batch([
-        restoreItem(a.body),
-        restoreItem({ id: 'ticket-perm-test-twin', number: 1, title: 'twin' }),
-      ])
-      const sameId = await batch([
-        restoreItem(a.body),
-        restoreItem({ id: a.body.id, number: 2, title: 'twin' }),
-      ])
-
-      expect(sameNumber.status).toBe(400)
-      expect(sameId.status).toBe(400)
-      expect(await storedNumbers()).toEqual([])
-    })
-
-    it('rejects an id that is not a plain identifier', async () => {
-      await createTicket('a')
-
-      const restored = await batch([
-        restoreItem({ id: '../../etc/passwd', number: 1, title: 'forged' }),
-      ])
-
-      expect(restored.status).toBe(400)
+      expect(again.status).toBe(409)
+      expect(again.body.error).toContain('TPERM-2')
+      expect(await storedNumbers()).toEqual([1, 2])
     })
   })
 
@@ -550,7 +470,7 @@ describe('permanent ticket numbers', { timeout: 120_000 }, () => {
       expect(await storedNumbers()).toEqual(range(1, 20))
     })
 
-    it('creates new tickets and restores deleted ones in the same request', async () => {
+    it('creates none of the tickets when one of them asks to be a restored ticket', async () => {
       await createTicket('a')
       const b = await createTicket('b')
       await createTicket('c')
@@ -558,13 +478,15 @@ describe('permanent ticket numbers', { timeout: 120_000 }, () => {
 
       const result = await batch([
         { title: 'new 1', columnId: COLUMN_ID },
-        restoreItem(b.body),
+        { title: 'b', columnId: COLUMN_ID, restore: { id: b.body.id, number: 2 } },
         { title: 'new 2', columnId: COLUMN_ID },
       ])
 
-      expect(result.status).toBe(201)
-      expect(result.body.tickets.map((t: { number: number }) => t.number)).toEqual([4, 2, 5])
-      expect(await storedNumbers()).toEqual([1, 2, 3, 4, 5])
+      // Deleted tickets come back through POST /tickets/restore only
+      expect(result.status).toBe(400)
+      expect(result.body.index).toBe(1)
+      expect(await storedNumbers()).toEqual([1, 3])
+      expect(await counter()).toBe(4)
     })
 
     it('rejects an empty batch and a batch over the limit', async () => {

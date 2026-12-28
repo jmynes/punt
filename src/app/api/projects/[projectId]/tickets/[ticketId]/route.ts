@@ -32,6 +32,8 @@ import {
 import { retireTicketNumber, TICKET_ALLOCATION_TRANSACTION_OPTIONS } from '@/lib/ticket-number'
 import type { TicketPlacement } from '@/lib/ticket-order'
 import { placeTickets } from '@/lib/ticket-positions'
+import { captureTicketSnapshot } from '@/lib/ticket-snapshot'
+import { type ActivityUndoData, issueUndoToken } from '@/lib/undo-token'
 import { type IssueType, type Priority, RESOLUTIONS } from '@/types'
 
 const updateTicketSchema = z.object({
@@ -630,6 +632,16 @@ export async function PATCH(
       _activity: {
         activityIds,
         groupId: activityGroupId,
+        // Lets this user take these entries back when the change is undone
+        // (POST activity/batch-delete accepts nothing else)
+        undoToken:
+          activityIds.length > 0 || activityGroupId
+            ? issueUndoToken({ kind: 'activity', projectId, userId: user.id }, {
+                ticketId,
+                activityIds,
+                groupId: activityGroupId,
+              } satisfies ActivityUndoData)
+            : null,
       },
     })
   } catch (error) {
@@ -640,6 +652,11 @@ export async function PATCH(
 /**
  * DELETE /api/projects/[projectId]/tickets/[ticketId] - Delete a ticket
  * Requires project membership
+ *
+ * Answers `{ success: true, undoToken }`. The token holds the deleted ticket
+ * and everything that was deleted with it, signed for the user who deleted it;
+ * POST /tickets/restore takes it to undo the delete. It is null when the
+ * server cannot sign (no auth secret): the delete then cannot be undone.
  */
 export async function DELETE(
   request: Request,
@@ -683,18 +700,39 @@ export async function DELETE(
       ...isBlockedByLinks.map((l) => l.fromTicketId),
     ]
 
-    // The number goes with the ticket for good: make sure the project's counter
-    // is past it, so it is never handed to another ticket
-    await retireTicketNumber(db, projectId, ticket.number)
+    // Capture everything the delete removes, then delete (cascades to watchers,
+    // comments, attachments, links, etc.), in one transaction so the snapshot
+    // is exactly what was deleted.
+    const snapshot = await db.$transaction(async (tx) => {
+      const captured = await captureTicketSnapshot(tx, projectId, ticketId)
+      if (!captured) return null
+      // The number goes with the ticket for good: make sure the project's
+      // counter is past it, so it is never handed to another ticket
+      await retireTicketNumber(tx, projectId, ticket.number)
+      await tx.ticket.delete({ where: { id: ticketId } })
+      return captured
+      // Tickets deleted together arrive as one request each: let them queue
+      // for a connection rather than fail
+    }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
+    if (!snapshot) {
+      // Deleted by another request in the meantime
+      return notFoundError('Ticket')
+    }
 
-    // Delete the ticket (cascades to watchers, comments, attachments, links, etc.)
-    await db.ticket.delete({
-      where: { id: ticketId },
-    })
+    // What the delete writes on other tickets. Awaited, and remembered in the
+    // snapshot: undoing the delete takes these entries back.
+    const logOnBlockedTicket = async (
+      blockedId: string,
+      action: string,
+      options: Parameters<typeof logTicketActivity>[3],
+    ) => {
+      const activityId = await logTicketActivity(blockedId, user.id, action, options)
+      if (activityId) snapshot.blockedTicketActivityIds.push(activityId)
+    }
 
-    // Log blocker_deleted on all previously blocked tickets (fire-and-forget)
+    // Log blocker_deleted on all previously blocked tickets
     for (const blockedId of blockedTicketIds) {
-      logTicketActivity(blockedId, user.id, 'blocker_deleted', {
+      await logOnBlockedTicket(blockedId, 'blocker_deleted', {
         agent: user,
         field: 'blocker',
         oldValue: JSON.stringify({ ticketKey, ticketId }),
@@ -719,7 +757,7 @@ export async function DELETE(
 
       if (allRemainingBlockerIds.length === 0) {
         // No more blockers at all
-        logTicketActivity(blockedId, user.id, 'unblocked', {
+        await logOnBlockedTicket(blockedId, 'unblocked', {
           agent: user,
           field: 'blocker',
         })
@@ -732,13 +770,17 @@ export async function DELETE(
           },
         })
         if (unresolvedBlockers === 0) {
-          logTicketActivity(blockedId, user.id, 'unblocked', {
+          await logOnBlockedTicket(blockedId, 'unblocked', {
             agent: user,
             field: 'blocker',
           })
         }
       }
     }
+
+    // The only thing that can bring the ticket back: the snapshot, signed for
+    // this user (see POST /tickets/restore)
+    const undoToken = issueUndoToken({ kind: 'ticket', projectId, userId: user.id }, snapshot)
 
     // Emit real-time event for other clients
     // Include tabId from header so the originating tab can skip the event
@@ -752,7 +794,7 @@ export async function DELETE(
       timestamp: Date.now(),
     })
 
-    return NextResponse.json({ success: true })
+    return NextResponse.json({ success: true, undoToken })
   } catch (error) {
     return handleApiError(error, 'delete ticket')
   }

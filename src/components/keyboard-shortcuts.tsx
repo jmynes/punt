@@ -13,13 +13,7 @@ import {
 } from '@/components/ui/dialog'
 import { attachmentKeys } from '@/hooks/queries/use-attachments'
 import { ticketLinkKeys } from '@/hooks/queries/use-ticket-links'
-import {
-  batchDeleteTicketsAPI,
-  columnKeys,
-  deleteTicketAPI,
-  ticketKeys,
-  updateTicketAPI,
-} from '@/hooks/queries/use-tickets'
+import { columnKeys, ticketKeys, updateTicketAPI } from '@/hooks/queries/use-tickets'
 import { getTabId } from '@/hooks/use-realtime'
 import {
   moveTickets as moveTicketsAction,
@@ -30,9 +24,12 @@ import {
 import { deleteActivityEntries } from '@/lib/actions/activity-utils'
 import { deleteTickets } from '@/lib/actions/delete-tickets'
 import {
+  redoDeleteTickets,
   redoPasteTickets,
   redoTicketCreate,
   undoDeleteTickets,
+  undoPasteTickets,
+  undoTicketCreate,
 } from '@/lib/actions/restore-tickets'
 import { apiFetch, withBasePath } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
@@ -551,70 +548,18 @@ export function KeyboardShortcuts() {
             duration: 3000,
           })
         } else if (entry.action.type === 'paste') {
-          const action = entry.action
-          // Remove all pasted tickets from store and database
-          const { removeTicket } = useBoardStore.getState()
-          const ticketIdsToDelete: string[] = []
-
-          for (const { ticket } of action.tickets) {
-            // Use the stored ticket ID (which is now the server ID after updatePastedTicketId)
-            removeTicket(entry.projectId, ticket.id)
-            ticketIdsToDelete.push(ticket.id)
-          }
-
-          // Close drawer if viewing one of the deleted tickets
-          const pasteActiveId = useUIStore.getState().activeTicketId
-          if (pasteActiveId && ticketIdsToDelete.includes(pasteActiveId)) {
-            useUIStore.getState().setActiveTicketId(null)
-          }
-          useSelectionStore.getState().clearSelection()
-          undoStore.pushRedo(entry)
-
-          // Delete from database. Holds the lock until the deletes are done:
-          // a redo brings the same tickets back, and must not overtake them.
-          batchDeleteTicketsAPI(entry.projectId, ticketIdsToDelete)
-            .catch((err) => {
-              console.error('Failed to delete pasted tickets on undo:', err)
-            })
-            .finally(() => {
-              useUndoStore.getState().setProcessing(false)
-            })
-
-          // Format ticket IDs for notification
-          const pasteTicketKeys = action.tickets.map(({ ticket }) => formatTicketId(ticket))
-
-          showUndoRedoToast('success', {
-            title:
-              action.tickets.length === 1
-                ? 'Paste undone'
-                : `${action.tickets.length} pastes undone`,
-            description:
-              action.tickets.length === 1 ? pasteTicketKeys[0] : pasteTicketKeys.join(', '),
-            duration: 3000,
+          // Undo paste = delete the pasted tickets, waiting first for a paste
+          // the server has not answered yet. Holds the lock until the deletes
+          // are done: a redo brings the same tickets back, and needs their
+          // undo tokens.
+          undoPasteTickets(entry).finally(() => {
+            useUndoStore.getState().setProcessing(false)
           })
         } else if (entry.action.type === 'ticketCreate') {
-          const action = entry.action
-          // Undo ticket creation = delete the ticket
-          const { removeTicket } = useBoardStore.getState()
-          removeTicket(entry.projectId, action.ticket.id)
-          undoStore.pushRedo(entry)
-
-          // Delete from server (await to block next undo/redo)
-          undoStore.setProcessing(true)
-          deleteTicketAPI(entry.projectId, action.ticket.id)
-            .catch((err) => {
-              console.error('Failed to delete ticket on undo:', err)
-            })
-            .finally(() => {
-              useUndoStore.getState().setProcessing(false)
-            })
-
-          const ticketKey = formatTicketId(action.ticket)
-
-          showUndoRedoToast('success', {
-            title: 'Ticket creation undone',
-            description: ticketKey,
-            duration: 3000,
+          // Undo ticket creation = delete the ticket (holds the lock to block
+          // the next undo/redo until the server has answered)
+          undoTicketCreate(entry).finally(() => {
+            useUndoStore.getState().setProcessing(false)
           })
         } else if (entry.action.type === 'sprintMove') {
           const action = entry.action
@@ -1254,44 +1199,12 @@ export function KeyboardShortcuts() {
         }
 
         if (entry.action.type === 'delete') {
-          const action = entry.action
-          const { removeTicket } = useBoardStore.getState()
-
-          // Find and delete tickets. A restored ticket keeps its id, so the
-          // entry names exactly the tickets that came back.
-          const boardState = useBoardStore.getState()
-          const ticketIdsToDelete: string[] = []
-          for (const { ticket } of action.tickets) {
-            const cols = boardState.getColumns(entry.projectId)
-            const foundTicket = cols.flatMap((c) => c.tickets).find((t) => t.id === ticket.id)
-            if (foundTicket) {
-              removeTicket(entry.projectId, foundTicket.id)
-              ticketIdsToDelete.push(foundTicket.id)
-            }
-          }
-
-          // Delete from database. Holds the lock until the deletes are done:
-          // an undo restores the same tickets, and must not overtake them.
-          batchDeleteTicketsAPI(entry.projectId, ticketIdsToDelete)
-            .catch((err) => {
-              console.error('Failed to delete tickets on redo:', err)
-            })
-            .finally(() => {
-              useUndoStore.getState().setProcessing(false)
-            })
-
-          const delTicketKeys = action.tickets.map(({ ticket }) => formatTicketId(ticket))
-
-          showUndoRedoToast('error', {
-            title:
-              action.tickets.length === 1
-                ? 'Ticket deleted'
-                : `${action.tickets.length} tickets deleted`,
-            description: action.tickets.length === 1 ? delTicketKeys[0] : delTicketKeys.join(', '),
-            duration: getEffectiveDuration(5000),
+          // Redo delete = delete the restored tickets again. Holds the lock
+          // until the deletes are done: an undo restores the same tickets,
+          // and needs the undo tokens of these deletes.
+          redoDeleteTickets(entry).finally(() => {
+            useUndoStore.getState().setProcessing(false)
           })
-
-          redoStore.pushDeletedBatch(entry.projectId, action.tickets, true)
         } else if (entry.action.type === 'update') {
           const action = entry.action
           const boardStore = useBoardStore.getState()
@@ -1418,13 +1331,13 @@ export function KeyboardShortcuts() {
           // Redo paste = bring the pasted tickets back under the numbers they
           // had. Holds the lock until the server has answered: a failed redo
           // puts the entry back on the redo stack.
-          redoPasteTickets(entry).finally(() => {
+          redoPasteTickets(entry, queryClient).finally(() => {
             useUndoStore.getState().setProcessing(false)
           })
         } else if (entry.action.type === 'ticketCreate') {
           // Redo ticket creation = bring the ticket back under its own id and
           // number (holds the lock to block the next undo/redo)
-          redoTicketCreate(entry).finally(() => {
+          redoTicketCreate(entry, queryClient).finally(() => {
             useUndoStore.getState().setProcessing(false)
           })
         } else if (entry.action.type === 'sprintMove') {

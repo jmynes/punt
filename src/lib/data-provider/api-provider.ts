@@ -17,13 +17,14 @@ import {
   type CreateProjectInput,
   type CreateSprintInput,
   type CreateTicketInput,
-  type CreateTicketsItem,
   type DashboardStats,
   type DataProvider,
+  type DeletedTicketReceipt,
   type ExtendSprintInput,
   type MoveTicketInput,
   type ProjectSummary,
   type ProjectWithDetails,
+  type RestoredTickets,
   type SearchTicketsParams,
   type SprintSettings,
   type StartSprintInput,
@@ -140,26 +141,41 @@ export class APIDataProvider implements DataProvider {
     })
   }
 
-  async createTickets(
-    projectId: string,
-    tickets: CreateTicketsItem[],
-  ): Promise<TicketWithRelations[]> {
-    const res = await apiFetch(`/api/projects/${projectId}/tickets/batch`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(this.tabId && { 'X-Tab-Id': this.tabId }),
-      },
-      body: JSON.stringify({ tickets }),
-    })
+  /** POST a batch that the server saves as a whole or refuses as a whole. */
+  private async postTicketBatch<T>(url: string, body: unknown): Promise<T> {
+    let res: Response
+    try {
+      res = await apiFetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(this.tabId && { 'X-Tab-Id': this.tabId }),
+        },
+        body: JSON.stringify(body),
+      })
+    } catch (error) {
+      // No answer at all: the request may be repeated
+      throw new TicketBatchError(error instanceof Error ? error.message : 'Request failed')
+    }
     if (!res.ok) {
       const error = await res.json().catch(() => ({ error: 'Request failed' }))
       throw new TicketBatchError(
         error.error || `HTTP ${res.status}`,
         typeof error.index === 'number' ? error.index : undefined,
+        res.status,
       )
     }
-    const body: { tickets?: TicketWithRelations[] } = await res.json()
+    return res.json()
+  }
+
+  async createTickets(
+    projectId: string,
+    tickets: CreateTicketInput[],
+  ): Promise<TicketWithRelations[]> {
+    const body = await this.postTicketBatch<{ tickets?: TicketWithRelations[] }>(
+      `/api/projects/${projectId}/tickets/batch`,
+      { tickets },
+    )
     if (!Array.isArray(body.tickets) || body.tickets.length !== tickets.length) {
       throw new TicketBatchError('The server did not answer with the tickets that were sent')
     }
@@ -177,10 +193,23 @@ export class APIDataProvider implements DataProvider {
     })
   }
 
-  async deleteTicket(projectId: string, ticketId: string): Promise<void> {
-    await this.fetchJson(`/api/projects/${projectId}/tickets/${ticketId}`, {
-      method: 'DELETE',
-    })
+  async deleteTicket(projectId: string, ticketId: string): Promise<DeletedTicketReceipt> {
+    const body = await this.fetchJson<{ undoToken?: string | null }>(
+      `/api/projects/${projectId}/tickets/${ticketId}`,
+      { method: 'DELETE' },
+    )
+    return { undoToken: typeof body?.undoToken === 'string' ? body.undoToken : null }
+  }
+
+  async restoreTickets(projectId: string, undoTokens: string[]): Promise<RestoredTickets> {
+    const body = await this.postTicketBatch<Partial<RestoredTickets>>(
+      `/api/projects/${projectId}/tickets/restore`,
+      { undoTokens },
+    )
+    if (!Array.isArray(body.tickets) || body.tickets.length !== undoTokens.length) {
+      throw new TicketBatchError('The server did not answer with the tickets that were restored')
+    }
+    return { tickets: body.tickets, notes: Array.isArray(body.notes) ? body.notes : [] }
   }
 
   async moveTicket(

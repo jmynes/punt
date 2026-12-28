@@ -300,37 +300,6 @@ describe('Undo Store', () => {
     })
   })
 
-  describe('updateTicketCreateEntry', () => {
-    it('should update ticket in ticketCreate entry', () => {
-      const oldTicket = createMockTicket({ id: 'temp-1', title: 'Old' })
-      useUndoStore.getState().pushTicketCreate(PROJECT_ID, oldTicket, 'col-1')
-
-      const newTicket = createMockTicket({ id: 'server-1', title: 'New' })
-      useUndoStore.getState().updateTicketCreateEntry('temp-1', newTicket)
-
-      const entry = useUndoStore.getState().undoStack[0]
-      if (entry?.action.type === 'ticketCreate') {
-        expect(entry.action.ticket.id).toBe('server-1')
-        expect(entry.action.ticket.title).toBe('New')
-      }
-    })
-
-    it('should update ticket in redo stack as well', () => {
-      const oldTicket = createMockTicket({ id: 'temp-1', title: 'Old' })
-      useUndoStore.getState().pushTicketCreate(PROJECT_ID, oldTicket, 'col-1')
-      const entry = useUndoStore.getState().popUndo()
-      if (entry) useUndoStore.getState().pushRedo(entry)
-
-      const newTicket = createMockTicket({ id: 'server-1', title: 'New' })
-      useUndoStore.getState().updateTicketCreateEntry('temp-1', newTicket)
-
-      const redoEntry = useUndoStore.getState().redoStack[0]
-      if (redoEntry?.action.type === 'ticketCreate') {
-        expect(redoEntry.action.ticket.id).toBe('server-1')
-      }
-    })
-  })
-
   describe('pushAttachmentAdd', () => {
     const makeAttachmentAction = (id: string) => ({
       projectId: PROJECT_ID,

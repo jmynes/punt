@@ -40,6 +40,19 @@ describe('extractActivityMeta', () => {
     })
   })
 
+  it('carries the undo token the server issued for the entries', () => {
+    const meta = extractActivityMeta(
+      { _activity: { activityIds: ['a1'], groupId: null, undoToken: 'signed-token' } },
+      'ticket-1',
+    )
+    expect(meta).toEqual({
+      ticketId: 'ticket-1',
+      activityIds: ['a1'],
+      groupId: undefined,
+      undoToken: 'signed-token',
+    })
+  })
+
   it('defaults activityIds to an empty array when only groupId is present', () => {
     const meta = extractActivityMeta({ _activity: { groupId: 'group-1' } }, 'ticket-1')
     expect(meta).toEqual({ ticketId: 'ticket-1', activityIds: [], groupId: 'group-1' })
@@ -66,26 +79,35 @@ describe('deleteActivityEntries', () => {
   })
 
   it('does nothing when ticketId is missing', async () => {
-    await deleteActivityEntries('PUNT', { ticketId: '', groupId: 'g1', activityIds: ['a1'] })
+    await deleteActivityEntries('PUNT', { ticketId: '', activityIds: ['a1'], undoToken: 'token' })
     expect(mockApiFetch).not.toHaveBeenCalled()
   })
 
-  it('does nothing when there is no groupId and no activityIds', async () => {
-    await deleteActivityEntries('PUNT', { ticketId: 'ticket-1', activityIds: [] })
+  it('does nothing without an undo token: ids alone are not a permission to delete', async () => {
+    await deleteActivityEntries('PUNT', {
+      ticketId: 'ticket-1',
+      groupId: 'g1',
+      activityIds: ['a1', 'a2'],
+    })
     expect(mockApiFetch).not.toHaveBeenCalled()
   })
 
   it('does nothing in demo mode even with valid metadata', async () => {
     mockIsDemoMode.mockReturnValue(true)
-    await deleteActivityEntries('PUNT', { ticketId: 'ticket-1', groupId: 'g1' })
+    await deleteActivityEntries('PUNT', {
+      ticketId: 'ticket-1',
+      activityIds: ['a1'],
+      undoToken: 'token',
+    })
     expect(mockApiFetch).not.toHaveBeenCalled()
   })
 
-  it('posts to the batch-delete endpoint with groupId and activityIds', async () => {
+  it('posts the undo token, and only the token, to the batch-delete endpoint', async () => {
     await deleteActivityEntries('PUNT', {
       ticketId: 'ticket-1',
       groupId: 'g1',
       activityIds: ['a1', 'a2'],
+      undoToken: 'signed-token',
     })
 
     expect(mockApiFetch).toHaveBeenCalledTimes(1)
@@ -93,12 +115,8 @@ describe('deleteActivityEntries', () => {
     expect(url).toBe('/api/projects/PUNT/tickets/ticket-1/activity/batch-delete')
     expect(init?.method).toBe('POST')
     expect((init?.headers as Record<string, string> | undefined)?.['X-Tab-Id']).toBe('test-tab-id')
-    expect(JSON.parse(init?.body as string)).toEqual({ groupId: 'g1', activityIds: ['a1', 'a2'] })
-  })
-
-  it('proceeds when only activityIds are provided (no groupId)', async () => {
-    await deleteActivityEntries('PUNT', { ticketId: 'ticket-1', activityIds: ['a1'] })
-    expect(mockApiFetch).toHaveBeenCalledTimes(1)
+    // The server deletes what the token names: the client sends no ids
+    expect(JSON.parse(init?.body as string)).toEqual({ undoToken: 'signed-token' })
   })
 
   it('swallows API errors so undo is never blocked', async () => {
@@ -106,7 +124,7 @@ describe('deleteActivityEntries', () => {
     mockApiFetch.mockRejectedValue(new Error('network down'))
 
     await expect(
-      deleteActivityEntries('PUNT', { ticketId: 'ticket-1', groupId: 'g1' }),
+      deleteActivityEntries('PUNT', { ticketId: 'ticket-1', activityIds: ['a1'], undoToken: 't' }),
     ).resolves.toBeUndefined()
     expect(consoleSpy).toHaveBeenCalledWith('Failed to delete activity entries:', expect.any(Error))
   })

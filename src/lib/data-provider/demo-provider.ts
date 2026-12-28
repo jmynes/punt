@@ -6,6 +6,7 @@
  */
 
 import { applyPlacements } from '@/lib/ticket-order'
+import { rankAboveOf, restoredRankPlacements } from '@/lib/ticket-restore-rank'
 import type { ColumnWithTickets, LabelSummary, SprintSummary, TicketWithRelations } from '@/types'
 import { DEMO_TEAM_SUMMARIES, DEMO_USER_SUMMARY } from '../demo/demo-data'
 import { demoStorage } from '../demo/demo-storage'
@@ -18,14 +19,14 @@ import {
   type CreateProjectInput,
   type CreateSprintInput,
   type CreateTicketInput,
-  type CreateTicketsItem,
   type DashboardStats,
   type DataProvider,
+  type DeletedTicketReceipt,
   type ExtendSprintInput,
   type MoveTicketInput,
   type ProjectSummary,
   type ProjectWithDetails,
-  type RestoreTicketIdentity,
+  type RestoredTickets,
   type SearchTicketsParams,
   type SprintSettings,
   type StartSprintInput,
@@ -38,6 +39,13 @@ import {
 } from './types'
 
 export class DemoDataProvider implements DataProvider {
+  /** Deleted tickets by the undo token their delete answered with */
+  private readonly deletedTickets = new Map<
+    string,
+    { projectId: string; ticket: TicketWithRelations; rankAboveId: string | null }
+  >()
+  private undoTokenCount = 0
+
   constructor() {
     // Ensure demo storage is initialized
     demoStorage.initialize()
@@ -148,11 +156,7 @@ export class DemoDataProvider implements DataProvider {
     return matchingTickets.slice(0, limit)
   }
 
-  async createTicket(
-    projectId: string,
-    data: CreateTicketInput,
-    identity?: RestoreTicketIdentity,
-  ): Promise<TicketWithRelations> {
+  async createTicket(projectId: string, data: CreateTicketInput): Promise<TicketWithRelations> {
     // Get labels if labelIds provided
     const labels = data.labelIds
       ? demoStorage.getLabels(projectId).filter((l) => data.labelIds?.includes(l.id))
@@ -174,61 +178,27 @@ export class DemoDataProvider implements DataProvider {
       ? allUsers.find((u) => u.id === data.reporterId) || DEMO_USER_SUMMARY
       : DEMO_USER_SUMMARY
 
-    // Convert date fields to Date if provided as strings (for undo/restore operations)
-    const createdAt = data.createdAt
-      ? data.createdAt instanceof Date
-        ? data.createdAt
-        : new Date(data.createdAt)
-      : undefined
-
-    const resolvedAt = data.resolvedAt
-      ? data.resolvedAt instanceof Date
-        ? data.resolvedAt
-        : new Date(data.resolvedAt)
-      : undefined
-
-    // Watchers arrive as ids (a restored ticket keeps the ones it had)
+    // Watchers arrive as ids
     const { watcherIds, ...ticketData } = data
     const watchers = watcherIds ? allUsers.filter((u) => watcherIds.includes(u.id)) : undefined
 
-    return demoStorage.createTicket(
-      projectId,
-      data.columnId,
-      {
-        ...ticketData,
-        labels,
-        sprint,
-        assignee,
-        creator,
-        createdAt,
-        resolvedAt,
-        ...(watchers ? { watchers } : {}),
-      },
-      identity,
-    )
+    return demoStorage.createTicket(projectId, data.columnId, {
+      ...ticketData,
+      labels,
+      sprint,
+      assignee,
+      creator,
+      ...(watchers ? { watchers } : {}),
+    })
   }
 
   async createTickets(
     projectId: string,
-    tickets: CreateTicketsItem[],
+    tickets: CreateTicketInput[],
   ): Promise<TicketWithRelations[]> {
-    // All or nothing, like the server: check every restore before creating any
-    const existing = demoStorage.getTickets(projectId)
-    const projectKey = demoStorage.getProject(projectId)?.key
-    for (const { restore } of tickets) {
-      if (!restore) continue
-      const inUse = existing.some((t) => t.id === restore.id || t.number === restore.number)
-      if (inUse) {
-        const key = projectKey ? `${projectKey}-${restore.number}` : `Ticket ${restore.number}`
-        throw new TicketBatchError(
-          `${key} cannot be restored: its number is in use or the ticket still exists`,
-        )
-      }
-    }
-
     const created: TicketWithRelations[] = []
-    for (const { restore, ...data } of tickets) {
-      created.push(await this.createTicket(projectId, data, restore))
+    for (const data of tickets) {
+      created.push(await this.createTicket(projectId, data))
     }
     return created
   }
@@ -278,8 +248,74 @@ export class DemoDataProvider implements DataProvider {
     return updated
   }
 
-  async deleteTicket(projectId: string, ticketId: string): Promise<void> {
-    demoStorage.deleteTicket(projectId, ticketId)
+  async deleteTicket(projectId: string, ticketId: string): Promise<DeletedTicketReceipt> {
+    const before = demoStorage.getTickets(projectId)
+    const deleted = demoStorage.deleteTicket(projectId, ticketId)
+    if (!deleted) return { undoToken: null }
+    // The demo's undo token is a claim ticket for the deleted ticket, kept
+    // here for as long as the page lives (like the undo stack itself)
+    const undoToken = `demo-undo-${++this.undoTokenCount}`
+    this.deletedTickets.set(undoToken, {
+      projectId,
+      ticket: deleted,
+      // Where it sat: the restored ticket goes back below this one
+      rankAboveId: rankAboveOf(deleted, before),
+    })
+    return { undoToken }
+  }
+
+  async restoreTickets(projectId: string, undoTokens: string[]): Promise<RestoredTickets> {
+    // All or nothing, like the server: check every token before restoring any
+    const deleted = undoTokens.map((token) => {
+      const entry = this.deletedTickets.get(token)
+      if (!entry || entry.projectId !== projectId) {
+        throw new TicketBatchError('This undo is not valid', undefined, 400)
+      }
+      return entry
+    })
+    const existing = demoStorage.getTickets(projectId)
+    const projectKey = demoStorage.getProject(projectId)?.key
+    for (const { ticket } of deleted) {
+      if (existing.some((t) => t.id === ticket.id || t.number === ticket.number)) {
+        const key = projectKey ? `${projectKey}-${ticket.number}` : `Ticket ${ticket.number}`
+        throw new TicketBatchError(
+          `${key} cannot be restored: its number is in use or the ticket still exists`,
+          undefined,
+          409,
+        )
+      }
+    }
+
+    const restored: RestoredTickets = { tickets: [], notes: [] }
+    for (const { ticket } of deleted) {
+      const { ticket: saved, notes } = demoStorage.restoreTicket(projectId, ticket)
+      restored.tickets.push(saved)
+      if (notes.length > 0) {
+        const key = projectKey ? `${projectKey}-${saved.number}` : `Ticket ${saved.number}`
+        restored.notes.push({ ticketId: saved.id, key, notes })
+      }
+    }
+    for (const token of undoTokens) this.deletedTickets.delete(token)
+
+    // Positions, by the same rule as the server: when tickets were placed in
+    // the meantime, a restored ticket goes back below the ticket it was below
+    const rankAbove = new Map(deleted.map((entry) => [entry.ticket.id, entry.rankAboveId]))
+    const tickets = demoStorage.getTickets(projectId)
+    const placements = restoredRankPlacements(
+      tickets.filter((t) => !rankAbove.has(t.id)),
+      tickets
+        .filter((t) => rankAbove.has(t.id))
+        .map((t) => ({ ...t, rankAboveId: rankAbove.get(t.id) })),
+    )
+    if (placements.length > 0) {
+      const was = new Map(tickets.map((t) => [t.id, t.order]))
+      for (const { id, order } of applyPlacements(tickets, placements)) {
+        if (was.get(id) !== order) demoStorage.updateTicket(projectId, id, { order })
+      }
+      const placed = new Map(demoStorage.getTickets(projectId).map((t) => [t.id, t]))
+      restored.tickets = restored.tickets.map((t) => placed.get(t.id) ?? t)
+    }
+    return restored
   }
 
   async moveTicket(

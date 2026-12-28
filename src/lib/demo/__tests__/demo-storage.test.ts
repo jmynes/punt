@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { demoStorage } from '../demo-storage'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { demoStorage, uniqueDemoId } from '../demo-storage'
 
 // The shared test setup replaces global.localStorage with a non-persisting
 // vi.fn() stub. demoStorage needs a real backing store (and reset() relies on
@@ -144,24 +144,83 @@ describe('tickets', () => {
     expect(b.number).toBe(a.number + 1)
   })
 
-  it('restores a deleted ticket under its own id and number', () => {
+  it('deleteTicket returns the ticket it deleted, or null when there is none', () => {
     const colId = demoStorage.getColumns(PROJECT_ID)[0].id
     const a = demoStorage.createTicket(PROJECT_ID, colId, { title: 'A' })
-    const b = demoStorage.createTicket(PROJECT_ID, colId, { title: 'B' })
-    demoStorage.deleteTicket(PROJECT_ID, a.id)
 
-    const restored = demoStorage.createTicket(
-      PROJECT_ID,
-      colId,
-      { title: 'A', createdAt: a.createdAt },
-      { id: a.id, number: a.number },
-    )
+    expect(demoStorage.deleteTicket(PROJECT_ID, a.id)?.id).toBe(a.id)
+    expect(demoStorage.deleteTicket(PROJECT_ID, a.id)).toBeNull()
+  })
+
+  it('restores a deleted ticket as it was, under its own id and number', () => {
+    const colId = demoStorage.getColumns(PROJECT_ID)[0].id
+    const label = demoStorage.createLabel(PROJECT_ID, { name: 'kept', color: '#0f0' })
+    const a = demoStorage.createTicket(PROJECT_ID, colId, {
+      title: 'A',
+      environment: 'Production',
+      labels: [label],
+    })
+    const b = demoStorage.createTicket(PROJECT_ID, colId, { title: 'B' })
+    const comment = demoStorage.createComment(PROJECT_ID, a.id, { content: 'note' })
+    const deleted = demoStorage.deleteTicket(PROJECT_ID, a.id)
+    if (!deleted) throw new Error('expected the deleted ticket')
+
+    const { ticket: restored, notes } = demoStorage.restoreTicket(PROJECT_ID, deleted)
+
+    expect(notes).toEqual([])
+    expect(restored).toEqual(a)
+    expect(demoStorage.getTicket(PROJECT_ID, a.id)).toEqual(a)
+    // Its comments were kept under its id
+    expect(demoStorage.getComments(PROJECT_ID, a.id).map((c) => c.id)).toEqual([comment.id])
+    // The restore did not spend a number
+    expect(demoStorage.createTicket(PROJECT_ID, colId, { title: 'C' }).number).toBe(b.number + 1)
+  })
+
+  it('restores a ticket without what was deleted in the meantime, and says what', () => {
+    const [firstColumn] = demoStorage.getColumns(PROJECT_ID)
+    const column = demoStorage.createColumn(PROJECT_ID, { name: 'Gone soon' })
+    const kept = demoStorage.createLabel(PROJECT_ID, { name: 'kept', color: '#0f0' })
+    const gone = demoStorage.createLabel(PROJECT_ID, { name: 'gone', color: '#f00' })
+    const sprint = demoStorage.createSprint(PROJECT_ID, { name: 'Short sprint' })
+    const parent = demoStorage.createTicket(PROJECT_ID, firstColumn.id, { title: 'Parent' })
+    const a = demoStorage.createTicket(PROJECT_ID, column.id, {
+      title: 'A',
+      labels: [kept, gone],
+      sprintId: sprint.id,
+      sprint,
+      parentId: parent.id,
+    })
+    const deleted = demoStorage.deleteTicket(PROJECT_ID, a.id)
+    if (!deleted) throw new Error('expected the deleted ticket')
+    demoStorage.deleteLabel(PROJECT_ID, gone.id)
+    demoStorage.deleteSprint(PROJECT_ID, sprint.id)
+    demoStorage.deleteColumn(PROJECT_ID, column.id)
+    demoStorage.deleteTicket(PROJECT_ID, parent.id)
+
+    const { ticket: restored, notes } = demoStorage.restoreTicket(PROJECT_ID, deleted)
 
     expect(restored.id).toBe(a.id)
     expect(restored.number).toBe(a.number)
-    expect(restored.createdAt).toEqual(a.createdAt)
-    // The restore did not spend a number
-    expect(demoStorage.createTicket(PROJECT_ID, colId, { title: 'C' }).number).toBe(b.number + 1)
+    expect(restored.labels.map((l) => l.name)).toEqual(['kept'])
+    expect(restored.sprintId).toBeNull()
+    expect(restored.columnId).toBe(firstColumn.id)
+    expect(restored.parentId).toBeNull()
+    expect(notes).toEqual([
+      'without label "gone" (deleted)',
+      'without its sprint "Short sprint" (deleted)',
+      `in "${firstColumn.name}" (its column was deleted)`,
+      'without its parent (deleted)',
+    ])
+  })
+
+  it('refuses to restore a ticket whose id or number is in use', () => {
+    const colId = demoStorage.getColumns(PROJECT_ID)[0].id
+    const a = demoStorage.createTicket(PROJECT_ID, colId, { title: 'A' })
+
+    expect(() => demoStorage.restoreTicket(PROJECT_ID, a)).toThrow('cannot be restored')
+    expect(() =>
+      demoStorage.restoreTicket(PROJECT_ID, { ...a, id: 'another-id', number: a.number }),
+    ).toThrow('cannot be restored')
   })
 
   it('getTicket returns null for an unknown id and revives dates', () => {
@@ -189,6 +248,89 @@ describe('tickets', () => {
   it('syncTickets replaces the ticket set wholesale', () => {
     demoStorage.syncTickets(PROJECT_ID, [])
     expect(demoStorage.getTickets(PROJECT_ID)).toEqual([])
+  })
+})
+
+describe('ids of rows created within one millisecond', () => {
+  // Ids are built from the clock. Two rows made in the same millisecond got
+  // the same id, and updating or deleting one then hit the other as well.
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-03-01T12:00:00.000Z'))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('gives two comments different ids, so deleting one keeps the other', () => {
+    const first = demoStorage.createComment(PROJECT_ID, 't1', { content: 'first' })
+    const second = demoStorage.createComment(PROJECT_ID, 't1', { content: 'second' })
+
+    expect(second.id).not.toBe(first.id)
+    demoStorage.deleteComment(PROJECT_ID, 't1', first.id)
+    expect(demoStorage.getComments(PROJECT_ID, 't1').map((c) => c.content)).toEqual(['second'])
+  })
+
+  it('gives two comments on different tickets different ids', () => {
+    const first = demoStorage.createComment(PROJECT_ID, 't1', { content: 'first' })
+    const second = demoStorage.createComment(PROJECT_ID, 't2', { content: 'second' })
+
+    expect(second.id).not.toBe(first.id)
+  })
+
+  it('gives two links different ids, so deleting one keeps the other', () => {
+    const first = demoStorage.createTicketLink(PROJECT_ID, {
+      sourceTicketId: 't1',
+      targetTicketId: 't2',
+      linkType: 'blocks',
+    })
+    const second = demoStorage.createTicketLink(PROJECT_ID, {
+      sourceTicketId: 't1',
+      targetTicketId: 't3',
+      linkType: 'relates_to',
+    })
+
+    expect(second.id).not.toBe(first.id)
+    demoStorage.deleteTicketLink(PROJECT_ID, first.id)
+    expect(demoStorage.getTicketLinks(PROJECT_ID, 't1').map((l) => l.targetTicketId)).toEqual([
+      't3',
+    ])
+  })
+
+  it('gives two labels different ids, so deleting one keeps the other', () => {
+    const first = demoStorage.createLabel(PROJECT_ID, { name: 'one', color: '#f00' })
+    const second = demoStorage.createLabel(PROJECT_ID, { name: 'two', color: '#0f0' })
+
+    expect(second.id).not.toBe(first.id)
+    demoStorage.deleteLabel(PROJECT_ID, first.id)
+    expect(demoStorage.getLabels(PROJECT_ID).map((l) => l.name)).toContain('two')
+  })
+
+  it('gives sprints, columns and tickets different ids too', () => {
+    const colId = demoStorage.getColumns(PROJECT_ID)[0].id
+    const ids = [
+      demoStorage.createSprint(PROJECT_ID, { name: 'S1' }).id,
+      demoStorage.createSprint(PROJECT_ID, { name: 'S2' }).id,
+      demoStorage.createColumn(PROJECT_ID, { name: 'C1' }).id,
+      demoStorage.createColumn(PROJECT_ID, { name: 'C2' }).id,
+      demoStorage.createTicket(PROJECT_ID, colId, { title: 'T1' }).id,
+      demoStorage.createTicket(PROJECT_ID, colId, { title: 'T2' }).id,
+    ]
+
+    expect(new Set(ids).size).toBe(ids.length)
+  })
+
+  it('does not hand out the id of a row that was deleted in the same millisecond', () => {
+    const first = demoStorage.createComment(PROJECT_ID, 't1', { content: 'first' })
+    demoStorage.deleteComment(PROJECT_ID, 't1', first.id)
+
+    // An undo entry may still name the deleted comment
+    expect(demoStorage.createComment(PROJECT_ID, 't1', { content: 'second' }).id).not.toBe(first.id)
+  })
+
+  it('uniqueDemoId avoids the ids it is given', () => {
+    const taken = [{ id: `demo-thing-${Date.now()}` }, { id: `demo-thing-${Date.now()}-2` }]
+    expect(uniqueDemoId('demo-thing', taken)).toBe(`demo-thing-${Date.now()}-3`)
   })
 })
 

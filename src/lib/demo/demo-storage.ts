@@ -46,6 +46,29 @@ const KEYS = {
   ticketCounter: (projectId: string) => `${DEMO_STORAGE_PREFIX}ticket-counter-${projectId}`,
 }
 
+/** Ids handed out since the page loaded, across every kind of row. */
+const issuedIds = new Set<string>()
+
+/**
+ * An id for a new demo row: `<prefix>-<time>`, with a counter appended when
+ * that is taken. The time alone is not unique: rows created together (several
+ * tickets pasted at once, labels created in a loop) share a millisecond.
+ *
+ * @param existing rows the id must not collide with (those already stored)
+ */
+export function uniqueDemoId(prefix: string, existing: Iterable<{ id: string }> = []): string {
+  const taken = new Set(issuedIds)
+  for (const row of existing) taken.add(row.id)
+
+  const base = `${prefix}-${Date.now()}`
+  let id = base
+  for (let suffix = 2; taken.has(id); suffix++) {
+    id = `${base}-${suffix}`
+  }
+  issuedIds.add(id)
+  return id
+}
+
 // Type for project summary (what useProjects returns)
 export interface ProjectSummary {
   id: string
@@ -163,7 +186,7 @@ class DemoStorage {
   }): ProjectSummary {
     const projects = this.getProjects()
     const newProject: ProjectSummary = {
-      id: `demo-project-${Date.now()}`,
+      id: uniqueDemoId('demo-project', projects),
       name: data.name,
       key: data.key,
       color: data.color,
@@ -174,12 +197,14 @@ class DemoStorage {
     localStorage.setItem(KEYS.projects, JSON.stringify(projects))
 
     // Initialize empty columns, tickets, labels, sprints, members, roles for new project
-    const defaultColumns: DemoColumn[] = [
-      { id: `demo-col-${Date.now()}-1`, name: 'To Do', order: 0, projectId: newProject.id },
-      { id: `demo-col-${Date.now()}-2`, name: 'In Progress', order: 1, projectId: newProject.id },
-      { id: `demo-col-${Date.now()}-3`, name: 'Review', order: 2, projectId: newProject.id },
-      { id: `demo-col-${Date.now()}-4`, name: 'Done', order: 3, projectId: newProject.id },
-    ]
+    const defaultColumns: DemoColumn[] = ['To Do', 'In Progress', 'Review', 'Done'].map(
+      (name, order) => ({
+        id: uniqueDemoId('demo-col'),
+        name,
+        order,
+        projectId: newProject.id,
+      }),
+    )
     localStorage.setItem(KEYS.columns(newProject.id), JSON.stringify(defaultColumns))
     localStorage.setItem(KEYS.tickets(newProject.id), JSON.stringify([]))
     localStorage.setItem(KEYS.labels(newProject.id), JSON.stringify([]))
@@ -254,7 +279,7 @@ class DemoStorage {
   ): DemoColumn {
     const columns = this.getColumns(projectId)
     const newColumn: DemoColumn = {
-      id: `demo-col-${Date.now()}`,
+      id: uniqueDemoId('demo-col', columns),
       name: data.name,
       icon: data.icon ?? null,
       color: data.color ?? null,
@@ -319,19 +344,6 @@ class DemoStorage {
     return tickets.find((t) => t.id === ticketId) || null
   }
 
-  /**
-   * An id for a new ticket. The time alone is not unique: several tickets
-   * pasted together are created within the same millisecond.
-   */
-  private newTicketId(existing: TicketWithRelations[]): string {
-    const base = `demo-ticket-${Date.now()}`
-    const taken = new Set(existing.map((t) => t.id))
-    if (!taken.has(base)) return base
-    let suffix = 2
-    while (taken.has(`${base}-${suffix}`)) suffix++
-    return `${base}-${suffix}`
-  }
-
   private getNextTicketNumber(projectId: string): number {
     const counter = localStorage.getItem(KEYS.ticketCounter(projectId))
     const num = counter ? Number.parseInt(counter, 10) : 1
@@ -348,31 +360,21 @@ class DemoStorage {
     }
   }
 
-  /**
-   * Create a ticket with the project's next number. With `identity`, a deleted
-   * ticket is brought back instead: it keeps the id and number it had.
-   */
+  /** Create a ticket with the project's next number. */
   createTicket(
     projectId: string,
     columnId: string,
     data: Partial<TicketWithRelations> & { title: string },
-    identity?: { id: string; number: number },
   ): TicketWithRelations {
     const tickets = this.getTickets(projectId)
-    let ticketNumber: number
-    if (identity) {
-      ticketNumber = identity.number
-      this.retireTicketNumber(projectId, identity.number)
-    } else {
-      ticketNumber = this.getNextTicketNumber(projectId)
-    }
+    const ticketNumber = this.getNextTicketNumber(projectId)
 
     // A ticket's order is its rank in the project (src/lib/ticket-order.ts):
     // one past the highest puts it at the bottom of its column
     const maxOrder = tickets.length > 0 ? Math.max(...tickets.map((t) => t.order)) : -1
 
     const newTicket: TicketWithRelations = {
-      id: identity?.id ?? this.newTicketId(tickets),
+      id: uniqueDemoId('demo-ticket', tickets),
       number: ticketNumber,
       title: data.title,
       description: data.description ?? null,
@@ -437,9 +439,67 @@ class DemoStorage {
     return tickets[index]
   }
 
-  deleteTicket(projectId: string, ticketId: string): void {
-    const tickets = this.getTickets(projectId).filter((t) => t.id !== ticketId)
+  /**
+   * Delete a ticket and return it as it was, so the delete can be undone
+   * (`restoreTicket`). Null when there was no such ticket.
+   */
+  deleteTicket(projectId: string, ticketId: string): TicketWithRelations | null {
+    const tickets = this.getTickets(projectId)
+    const deleted = tickets.find((t) => t.id === ticketId) ?? null
+    localStorage.setItem(
+      KEYS.tickets(projectId),
+      JSON.stringify(tickets.filter((t) => t.id !== ticketId)),
+    )
+    return deleted
+  }
+
+  /**
+   * Bring a deleted ticket back as it was, under its own id and number. Its
+   * comments and links were kept under that id and return with it. Labels and
+   * a sprint that were deleted in the meantime are left out.
+   *
+   * @returns the ticket and what was left out, as phrases
+   * @throws when the ticket's id or number is in use
+   */
+  restoreTicket(
+    projectId: string,
+    deleted: TicketWithRelations,
+  ): { ticket: TicketWithRelations; notes: string[] } {
+    const tickets = this.getTickets(projectId)
+    if (tickets.some((t) => t.id === deleted.id || t.number === deleted.number)) {
+      const key = this.getProject(projectId)?.key
+      throw new Error(
+        `${key ? `${key}-${deleted.number}` : `Ticket ${deleted.number}`} cannot be restored: its number is in use or the ticket still exists`,
+      )
+    }
+    this.retireTicketNumber(projectId, deleted.number)
+
+    const notes: string[] = []
+    const labelIds = new Set(this.getLabels(projectId).map((l) => l.id))
+    for (const label of deleted.labels) {
+      if (!labelIds.has(label.id)) notes.push(`without label "${label.name}" (deleted)`)
+    }
+    let ticket: TicketWithRelations = {
+      ...deleted,
+      labels: deleted.labels.filter((l) => labelIds.has(l.id)),
+    }
+    if (ticket.sprintId && !this.getSprints(projectId).some((s) => s.id === ticket.sprintId)) {
+      notes.push(`without its sprint${ticket.sprint ? ` "${ticket.sprint.name}"` : ''} (deleted)`)
+      ticket = { ...ticket, sprintId: null, sprint: null }
+    }
+    const columns = this.getColumns(projectId)
+    if (columns.length > 0 && !columns.some((c) => c.id === ticket.columnId)) {
+      notes.push(`in "${columns[0].name}" (its column was deleted)`)
+      ticket = { ...ticket, columnId: columns[0].id }
+    }
+    if (ticket.parentId && !tickets.some((t) => t.id === ticket.parentId)) {
+      notes.push('without its parent (deleted)')
+      ticket = { ...ticket, parentId: null }
+    }
+
+    tickets.push(ticket)
     localStorage.setItem(KEYS.tickets(projectId), JSON.stringify(tickets))
+    return { ticket: this.reviveTicketDates(ticket), notes }
   }
 
   syncTickets(projectId: string, tickets: TicketWithRelations[]): void {
@@ -494,7 +554,7 @@ class DemoStorage {
   createComment(projectId: string, ticketId: string, data: { content: string }): DemoComment {
     const comments = this.getComments(projectId, ticketId)
     const newComment: DemoComment = {
-      id: `demo-comment-${Date.now()}`,
+      id: uniqueDemoId('demo-comment', comments),
       content: data.content,
       ticketId,
       authorId: DEMO_USER.id,
@@ -544,7 +604,7 @@ class DemoStorage {
   ): DemoTicketLink {
     const allLinks = this.getAllTicketLinks(projectId)
     const newLink: DemoTicketLink = {
-      id: `demo-link-${Date.now()}`,
+      id: uniqueDemoId('demo-link', allLinks),
       sourceTicketId: data.sourceTicketId,
       targetTicketId: data.targetTicketId,
       linkType: data.linkType,
@@ -583,7 +643,7 @@ class DemoStorage {
     if (existing) return existing
 
     const newLabel: LabelSummary = {
-      id: `demo-label-${Date.now()}`,
+      id: uniqueDemoId('demo-label', labels),
       name: data.name,
       color: data.color ?? this.generateLabelColor(),
     }
@@ -711,7 +771,7 @@ class DemoStorage {
     localStorage.setItem(KEYS.sprintCounter(projectId), String(number + 1))
 
     const newSprint: SprintSummary = {
-      id: `demo-sprint-${Date.now()}`,
+      id: uniqueDemoId('demo-sprint', sprints),
       name: resolveSprintName(data.name, number),
       number,
       status: 'planning',
@@ -790,7 +850,7 @@ class DemoStorage {
     const role = roles.find((r) => r.id === data.roleId) || roles[roles.length - 1]
 
     members.push({
-      id: `demo-member-${Date.now()}`,
+      id: uniqueDemoId('demo-member', members),
       userId: user.id,
       username: user.username,
       name: user.name,

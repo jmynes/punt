@@ -51,41 +51,61 @@ export interface CreateTicketInput {
   environment?: string | null
   affectedVersion?: string | null
   fixVersion?: string | null
-  // For undo/restore operations - preserve original resolved timestamp
-  resolvedAt?: Date | string | null
   labelIds?: string[]
   parentId?: string | null
-  // For undo/restore operations - preserve original creation timestamp
-  createdAt?: Date | string | null
   watcherIds?: string[]
 }
 
-/**
- * Identity of a deleted ticket that is being brought back. The ticket returns
- * under the id and number it had, so its key stays the same.
- */
-export interface RestoreTicketIdentity {
-  id: string
-  number: number
+/** What deleting a ticket answers with. */
+export interface DeletedTicketReceipt {
+  /**
+   * What brings the ticket back (`restoreTickets`): an opaque string the
+   * server signed for the user who deleted the ticket. Keep it as it is. Null
+   * when the delete cannot be undone.
+   */
+  undoToken: string | null
 }
 
-/** One ticket of a batch: a new ticket, or a deleted one to restore. */
-export interface CreateTicketsItem extends CreateTicketInput {
-  restore?: RestoreTicketIdentity
+/** What was left out of a restored ticket, as phrases: `without label "x" (deleted)`. */
+export interface TicketRestoreNote {
+  ticketId: string
+  /** The ticket's key, e.g. PUNT-12 */
+  key: string
+  notes: string[]
+}
+
+/** Deleted tickets that were brought back. */
+export interface RestoredTickets {
+  /** The tickets, in the order their tokens were given */
+  tickets: TicketWithRelations[]
+  /** One entry for each ticket that came back without something it had */
+  notes: TicketRestoreNote[]
 }
 
 /**
- * A batch of tickets was not created. Batches are all-or-nothing, so none of
- * its tickets exist. The message comes from the server and can be shown.
+ * A batch of tickets was not created or restored. Batches are all-or-nothing,
+ * so none of its tickets exist. The message comes from the server and can be
+ * shown.
  */
 export class TicketBatchError extends Error {
   /** Position in the batch of the ticket that was refused, when it was one ticket's fault */
   readonly index?: number
+  /** The HTTP status of the answer; undefined when the server did not answer */
+  readonly status?: number
 
-  constructor(message: string, index?: number) {
+  constructor(message: string, index?: number, status?: number) {
     super(message)
     this.name = 'TicketBatchError'
     this.index = index
+    this.status = status
+  }
+
+  /**
+   * Whether repeating the same request could succeed: the server did not
+   * answer or failed (5xx), as opposed to refusing the request (4xx).
+   */
+  get retriable(): boolean {
+    return this.status === undefined || this.status >= 500
   }
 }
 
@@ -291,13 +311,20 @@ export interface DataProvider {
    * Create several tickets together: all of them or none. They are numbered
    * and returned in the order given. Throws `TicketBatchError` when refused.
    */
-  createTickets(projectId: string, tickets: CreateTicketsItem[]): Promise<TicketWithRelations[]>
+  createTickets(projectId: string, tickets: CreateTicketInput[]): Promise<TicketWithRelations[]>
   updateTicket(
     projectId: string,
     ticketId: string,
     data: UpdateTicketInput,
   ): Promise<TicketWithRelations>
-  deleteTicket(projectId: string, ticketId: string): Promise<void>
+  /** Delete a ticket. The receipt holds what `restoreTickets` needs to undo it. */
+  deleteTicket(projectId: string, ticketId: string): Promise<DeletedTicketReceipt>
+  /**
+   * Undo the deletion of tickets, given the undo tokens of their deletes: all
+   * of them or none. Each comes back as it was, under its own id and number.
+   * Throws `TicketBatchError` when refused.
+   */
+  restoreTickets(projectId: string, undoTokens: string[]): Promise<RestoredTickets>
   moveTicket(
     projectId: string,
     ticketId: string,

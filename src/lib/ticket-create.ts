@@ -6,6 +6,10 @@
  * - POST /api/projects/[projectId]/tickets        one ticket
  * - POST /api/projects/[projectId]/tickets/batch  several, all or nothing
  *
+ * These endpoints only ever create new tickets: the server chooses the id, the
+ * number and the timestamps. Bringing a deleted ticket back is a different
+ * operation with its own endpoint (POST /tickets/restore, `@/lib/ticket-snapshot`).
+ *
  * IMPORTANT: This module imports from '@/lib/db' (through the validators) and
  * should only be used in server-side code.
  */
@@ -22,7 +26,7 @@ import {
   validateSprintInProject,
   validateSprintNotCompletedUnresolved,
 } from '@/lib/ticket-mutations-server'
-import { allocateTicketNumbers, claimTicketNumbers, nextTicketOrder } from '@/lib/ticket-number'
+import { allocateTicketNumbers, nextTicketOrder } from '@/lib/ticket-number'
 import { type IssueType, type Priority, RESOLUTIONS } from '@/types'
 
 type Tx = Prisma.TransactionClient
@@ -42,12 +46,6 @@ export const createTicketSchema = z.object({
   storyPoints: z.number().nullable().optional(),
   estimate: z.string().nullable().optional(),
   resolution: z.enum(RESOLUTIONS).nullable().optional(),
-  // For undo/restore operations - preserve original resolved timestamp
-  resolvedAt: z
-    .string()
-    .nullable()
-    .optional()
-    .transform((val) => (val ? new Date(val) : undefined)),
   startDate: z
     .string()
     .nullable()
@@ -63,12 +61,6 @@ export const createTicketSchema = z.object({
   fixVersion: z.string().nullable().optional(),
   labelIds: z.array(z.string()).optional().default([]),
   watcherIds: z.array(z.string()).optional().default([]),
-  // For undo/restore operations - preserve original creation timestamp
-  createdAt: z
-    .string()
-    .nullable()
-    .optional()
-    .transform((val) => (val ? new Date(val) : undefined)),
 })
 
 export type CreateTicketData = z.infer<typeof createTicketSchema>
@@ -76,25 +68,9 @@ export type CreateTicketData = z.infer<typeof createTicketSchema>
 /** Most tickets one batch request may create. */
 export const MAX_TICKETS_PER_BATCH = 500
 
-/**
- * Identity of a deleted ticket that is being brought back (undo of a delete,
- * redo of a create or paste). The ticket returns under the id and number it
- * had, so its key and everything that refers to it stay valid.
- */
-const restoreIdentitySchema = z.object({
-  id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
-  number: z.number().int().min(1),
-})
-
-const batchTicketSchema = createTicketSchema.extend({
-  restore: restoreIdentitySchema.optional(),
-})
-
 export const batchCreateTicketsSchema = z.object({
-  tickets: z.array(batchTicketSchema).min(1).max(MAX_TICKETS_PER_BATCH),
+  tickets: z.array(createTicketSchema).min(1).max(MAX_TICKETS_PER_BATCH),
 })
-
-export type BatchTicketData = z.infer<typeof batchTicketSchema>
 
 /** The user creating the tickets: the result of `requireAuth()`. */
 export interface TicketCreator {
@@ -103,12 +79,6 @@ export interface TicketCreator {
 }
 
 export interface TicketCreateValidationContext {
-  /**
-   * Tickets restored by the same request, by the id they are restored under.
-   * A ticket may name one of them as its parent although it is not in the
-   * database yet.
-   */
-  restoredInRequest?: Map<string, { type: string }>
   /** Lookups already made while validating the same request */
   cache?: Map<string, Promise<unknown>>
 }
@@ -165,12 +135,9 @@ export async function validateTicketCreate(
   // Validate parentId: prevent subtasks from having subtasks (max 1 level deep)
   if (data.parentId) {
     const parentId = data.parentId
-    const restoredParent = context.restoredInRequest?.get(parentId)
-    const parentError = restoredParent
-      ? restoredParent.type === 'subtask'
-        ? 'Subtasks cannot have subtasks'
-        : null
-      : await lookup(`parent:${parentId}`, () => validateParentForCreate(parentId, projectId))
+    const parentError = await lookup(`parent:${parentId}`, () =>
+      validateParentForCreate(parentId, projectId),
+    )
     if (parentError) {
       return parentError
     }
@@ -233,85 +200,19 @@ export async function validateTicketCreate(
 }
 
 /**
- * Check the restore identities of a batch against each other: the same id or
- * number twice, or tickets that name each other as parent in a circle.
- *
- * @returns the message to answer with (400), or null when they are consistent
- */
-export function validateRestoreIdentities(items: BatchTicketData[]): string | null {
-  const ids = new Set<string>()
-  const numbers = new Set<number>()
-  for (const { restore } of items) {
-    if (!restore) continue
-    if (ids.has(restore.id) || numbers.has(restore.number)) {
-      return 'The same ticket cannot be restored twice in one request'
-    }
-    ids.add(restore.id)
-    numbers.add(restore.number)
-  }
-  if (insertOrder(items) === null) {
-    return 'Tickets cannot be parents of each other'
-  }
-  return null
-}
-
-/**
- * The order to insert a batch in: request order, except that a ticket restored
- * by the same request is inserted before the tickets that name it as parent
- * (the parent row must exist first). Null when parents form a circle.
- */
-function insertOrder(items: BatchTicketData[]): number[] | null {
-  const indexByRestoredId = new Map<string, number>()
-  items.forEach((item, index) => {
-    if (item.restore) indexByRestoredId.set(item.restore.id, index)
-  })
-
-  const order: number[] = []
-  const state = new Map<number, 'visiting' | 'done'>()
-  const visit = (index: number): boolean => {
-    const seen = state.get(index)
-    if (seen === 'done') return true
-    if (seen === 'visiting') return false
-    state.set(index, 'visiting')
-    const parentId = items[index].parentId
-    const parentIndex = parentId ? indexByRestoredId.get(parentId) : undefined
-    if (parentIndex !== undefined && !visit(parentIndex)) return false
-    state.set(index, 'done')
-    order.push(index)
-    return true
-  }
-  for (let index = 0; index < items.length; index++) {
-    if (!visit(index)) return null
-  }
-  return order
-}
-
-/** The restored tickets of a batch by id, for `validateTicketCreate`. */
-export function restoredTicketsById(items: BatchTicketData[]): Map<string, { type: string }> {
-  const restored = new Map<string, { type: string }>()
-  for (const item of items) {
-    if (item.restore) restored.set(item.restore.id, { type: item.type })
-  }
-  return restored
-}
-
-/**
  * Insert validated tickets into the project and return them in the order they
- * were given. Numbers are handed out in that order too; a ticket with a
- * `restore` identity takes its own number and id back instead.
+ * were given. Numbers are handed out in that order too.
  *
  * Runs inside the caller's transaction, so the tickets are created together or
  * not at all. This locks the project until the transaction ends: make it the
  * first write, and start the transaction with
  * `ticketAllocationTransactionOptions(items.length)`.
- *
- * @throws TicketRestoreConflictError when a ticket cannot take its number or id back
  */
 export async function insertTickets(
   tx: Tx,
   user: TicketCreator,
   projectId: string,
-  items: BatchTicketData[],
+  items: CreateTicketData[],
 ): Promise<CreatedTicket[]> {
   // Look up agent info for snapshot fields if this is an MCP request
   let agentSnapshot: { name: string; ownerName: string } | null = null
@@ -330,30 +231,16 @@ export async function insertTickets(
 
   // Numbers and ranks in the project. This locks the
   // project so tickets created at the same moment do not get the same ones;
-  // it runs right before the inserts to keep the lock short. Restored numbers
-  // are checked before new ones are reserved, so a restore can only take a
-  // number that was issued before this request.
-  const claims = items.flatMap((item) => (item.restore ? [item.restore] : []))
-  await claimTicketNumbers(tx, projectId, claims)
-  let nextNumber = await allocateTicketNumbers(tx, projectId, items.length - claims.length)
+  // it runs right before the inserts to keep the lock short.
+  let nextNumber = await allocateTicketNumbers(tx, projectId, items.length)
   // Ranks are per project (see src/lib/ticket-order.ts): the tickets go to the
   // bottom of their columns, in request order
   let nextOrder = await nextTicketOrder(tx, projectId)
-  const numbers: number[] = []
-  const orders: number[] = []
+
+  const created: CreatedTicket[] = []
   for (const item of items) {
-    numbers.push(item.restore ? item.restore.number : nextNumber++)
-    orders.push(nextOrder++)
-  }
-
-  const order = insertOrder(items)
-  if (!order) {
-    throw new Error('Tickets cannot be parents of each other')
-  }
-
-  const created = new Array<CreatedTicket>(items.length)
-  for (const index of order) {
-    const { labelIds, watcherIds, reporterId, restore, ...ticketData } = items[index]
+    const { labelIds, watcherIds, reporterId, ...ticketData } = item
+    const order = nextOrder++
 
     // Determine creatorId: use reporterId if provided, otherwise default to authenticated user
     const creatorId = reporterId ?? user.id
@@ -361,9 +248,8 @@ export async function insertTickets(
     const newTicket = await tx.ticket.create({
       data: {
         ...ticketData,
-        ...(restore ? { id: restore.id } : {}),
-        number: numbers[index],
-        order: orders[index],
+        number: nextNumber++,
+        order,
         projectId,
         creatorId,
         // Attribute to agent if this is an MCP request
@@ -374,8 +260,8 @@ export async function insertTickets(
         createdByAgentOwnerName: agentSnapshot?.ownerName ?? null,
         type: ticketData.type as IssueType,
         priority: ticketData.priority as Priority,
-        // Set resolvedAt: use provided value (for restore), or current time if resolution exists
-        resolvedAt: ticketData.resolvedAt ?? (ticketData.resolution ? new Date() : undefined),
+        // A ticket created with a resolution is resolved now
+        resolvedAt: ticketData.resolution ? new Date() : undefined,
         labels: labelIds.length > 0 ? { connect: labelIds.map((id) => ({ id })) } : undefined,
         watchers:
           watcherIds.length > 0
@@ -398,7 +284,7 @@ export async function insertTickets(
       })
     }
 
-    created[index] = newTicket
+    created.push(newTicket)
   }
 
   return created
