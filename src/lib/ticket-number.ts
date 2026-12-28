@@ -74,6 +74,19 @@ export async function lockProject(tx: Tx, projectId: string): Promise<void> {
 }
 
 /**
+ * Lock several projects for a transaction that writes to more than one (a
+ * ticket moving from one project to another). The locks are always taken in
+ * the same order, by id, so two such transactions that meet cannot each hold
+ * the lock the other is waiting for. Take every project lock the transaction
+ * will need here, before anything else locks one of them.
+ */
+export async function lockProjects(tx: Tx, projectIds: readonly string[]): Promise<void> {
+  for (const projectId of [...new Set(projectIds)].sort()) {
+    await lockProject(tx, projectId)
+  }
+}
+
+/**
  * Raise the project's counter past every number in use and add `count` to it.
  * Returns the counter before `count` was added: the first number of the block
  * that was just reserved. The project must already be locked.
@@ -220,6 +233,9 @@ export async function claimTicketNumbers(
  * deleted or moved away) is never handed out again, even if the counter had
  * fallen behind it. Does nothing, and takes no lock, when the counter is
  * already past the number, which is the normal case.
+ *
+ * Call it in the transaction that removes the ticket from the project, so the
+ * counter moves only if the ticket really leaves.
  */
 export async function retireTicketNumber(
   client: Pick<Tx, '$executeRaw'>,
