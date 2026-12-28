@@ -2,7 +2,6 @@
 
 import { LogOut, Shield, SlidersHorizontal, User, UserCircle } from 'lucide-react'
 import Link from 'next/link'
-import { signOut } from 'next-auth/react'
 import { BrandingLogo } from '@/components/common/branding-logo'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
@@ -18,7 +17,7 @@ import { SidebarToggleIcon } from '@/components/ui/sidebar-toggle-icon'
 import { useBranding } from '@/hooks/queries/use-branding'
 import { useCurrentUser } from '@/hooks/use-current-user'
 import { useIsDesktop } from '@/hooks/use-media-query'
-import { withBasePath } from '@/lib/base-path'
+import { logOut } from '@/lib/session-expiry'
 import { getAvatarColor, getInitials } from '@/lib/utils'
 import { useUIStore } from '@/stores/ui-store'
 import { GlobalTicketSearch } from './ticket-search'
@@ -29,10 +28,7 @@ export function Header() {
   const currentUser = useCurrentUser()
   const { data: branding } = useBranding()
 
-  const handleLogout = async () => {
-    await signOut({ redirect: false })
-    window.location.href = withBasePath('/login')
-  }
+  const handleLogout = () => logOut()
 
   return (
     <header className="sticky top-0 z-40 flex h-14 items-center gap-4 border-b border-zinc-800 bg-zinc-950/95 px-4 backdrop-blur supports-[backdrop-filter]:bg-zinc-950/60 lg:px-6">

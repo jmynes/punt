@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from '@/lib/base-path'
 import { getDataProvider } from '@/lib/data-provider'
 import { showToast } from '@/lib/toast'
+import { useBoardStore } from '@/stores/board-store'
 import { useProjectsStore } from '@/stores/projects-store'
 import {
   useCreateProject,
@@ -209,5 +210,86 @@ describe('useDeleteProject', () => {
 
     await waitFor(() => expect(result.current.isError).toBe(true))
     expect(showToast.error).toHaveBeenCalledWith('cannot delete')
+  })
+})
+
+// A project the user was removed from (or that was deleted) disappears from
+// GET /api/projects. Its tickets must not stay behind in the persisted board
+// store (localStorage key punt-board-storage).
+describe('useProjects: cached board data follows the project list', () => {
+  const projectA = { id: 'p-a', name: 'A', key: 'AAA', color: '#111111' }
+  const projectB = { id: 'p-b', name: 'B', key: 'BBB', color: '#222222' }
+  const cachedProjects = () => Object.keys(useBoardStore.getState().projects).sort()
+
+  beforeEach(() => {
+    useBoardStore.setState({
+      projects: { 'p-a': [], 'p-b': [] },
+      collapsedColumns: {},
+      columnSorts: {},
+      searchQueries: {},
+      _hasHydrated: true,
+    })
+  })
+
+  it('drops the cached board of a project that left the list', async () => {
+    provider.getProjects.mockResolvedValue([projectA])
+
+    const { result } = renderHook(() => useProjects(), { wrapper })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+    await waitFor(() => expect(cachedProjects()).toEqual(['p-a']))
+  })
+
+  it('keeps every cached board while all projects are still listed', async () => {
+    provider.getProjects.mockResolvedValue([projectA, projectB])
+
+    const { result } = renderHook(() => useProjects(), { wrapper })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    await waitFor(() => expect(useProjectsStore.getState().projects).toHaveLength(2))
+
+    expect(cachedProjects()).toEqual(['p-a', 'p-b'])
+  })
+
+  it('keeps the cache when the list could not be loaded', async () => {
+    // e.g. offline, or a 401 on the way to the login page: no list is not an empty list
+    provider.getProjects.mockRejectedValue(new Error('network'))
+
+    const { result } = renderHook(() => useProjects(), { wrapper })
+    await waitFor(() => expect(result.current.isError).toBe(true))
+
+    expect(cachedProjects()).toEqual(['p-a', 'p-b'])
+  })
+
+  it('does not prune against a list that is being refetched', async () => {
+    // After creating a project the list on hand is one refetch behind; the new
+    // project's board must survive until the fresh list arrives.
+    provider.getProjects.mockResolvedValue([projectA, projectB])
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+    const sharedWrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    )
+    const { result } = renderHook(() => useProjects(), { wrapper: sharedWrapper })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+    // A project appears locally (created in this tab) and the list refetch hangs
+    const projectC = { id: 'p-c', name: 'C', key: 'CCC', color: '#333333' }
+    let finishRefetch: (projects: unknown[]) => void = () => {}
+    provider.getProjects.mockReturnValue(
+      new Promise((resolve) => {
+        finishRefetch = resolve
+      }),
+    )
+    useBoardStore.getState().setColumns('p-c', [])
+    void queryClient.invalidateQueries({ queryKey: ['projects'] })
+    await waitFor(() => expect(result.current.isFetching).toBe(true))
+    // Another component mounts useProjects() while the stale list is on hand
+    renderHook(() => useProjects(), { wrapper: sharedWrapper })
+
+    expect(cachedProjects()).toEqual(['p-a', 'p-b', 'p-c'])
+
+    finishRefetch([projectA, projectC])
+    await waitFor(() => expect(cachedProjects()).toEqual(['p-a', 'p-c']))
   })
 })

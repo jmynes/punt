@@ -5,7 +5,9 @@ import { useEffect } from 'react'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { getDataProvider, type ProjectSummary as ProviderProjectSummary } from '@/lib/data-provider'
+import { pruneProjectCaches } from '@/lib/project-cache'
 import { showToast } from '@/lib/toast'
+import { useBoardStore } from '@/stores/board-store'
 import { type ProjectSummary, useProjectsStore } from '@/stores/projects-store'
 
 export const projectKeys = {
@@ -69,6 +71,17 @@ export function useProjects() {
       setProjects(query.data)
     }
   }, [query.data, setProjects])
+
+  // A project that left the list (the user was removed from it, or it was
+  // deleted) must not keep its tickets in the persisted stores. Only a settled
+  // list counts: while a refetch is running the list on hand may be one step
+  // behind, e.g. missing the project this tab has just created.
+  const boardHydrated = useBoardStore((s) => s._hasHydrated)
+  useEffect(() => {
+    if (query.data && !query.isFetching && boardHydrated) {
+      pruneProjectCaches(query.data.map((project) => project.id))
+    }
+  }, [query.data, query.isFetching, boardHydrated])
 
   useEffect(() => {
     setLoading(query.isLoading)
