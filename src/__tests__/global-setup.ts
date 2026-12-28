@@ -2,7 +2,7 @@
  * Global test setup - runs once before all tests
  *
  * This ensures tests use an isolated test database, not the production database.
- * The test database schema is pushed fresh before tests run.
+ * The schema is synced to the test database before tests run (never destructively).
  */
 
 import { execSync } from 'node:child_process'
@@ -22,16 +22,26 @@ export async function setup() {
     )
   }
 
-  // Push schema to test database (resets it if already exists)
+  // Sync the schema to the test database. This is a plain `db push`, without
+  // --accept-data-loss: it never drops data, and Prisma 7 refuses to run the
+  // destructive form for AI agents without explicit user consent.
   try {
-    execSync('pnpm exec prisma db push --skip-generate --accept-data-loss', {
+    execSync('pnpm exec prisma db push', {
       stdio: 'pipe',
       env: { ...process.env },
     })
     console.log('   Applied schema to test database')
   } catch (error) {
-    console.error('❌ Failed to set up test database:', error)
-    throw error
+    const output = error instanceof Error && 'stderr' in error ? String(error.stderr) : ''
+    console.error('❌ Failed to set up test database.')
+    if (output) console.error(output)
+    console.error(
+      '   If Prisma reports that the change would lose data, the test database has\n' +
+        '   rows that block the new schema. Reset it yourself, then re-run the tests:\n' +
+        '     dropdb <test database> && createdb <test database>\n' +
+        '   (use the database named in DATABASE_URL in .env.test)',
+    )
+    throw new Error('Test database setup failed: prisma db push did not succeed')
   }
 
   console.log('✅ Test database ready\n')

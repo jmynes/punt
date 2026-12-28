@@ -31,7 +31,7 @@ try {
   const pnpmMarker = join(ROOT, 'node_modules', '.modules.yaml')
   const lockfile = join(ROOT, 'pnpm-lock.yaml')
   const prismaSchema = join(ROOT, 'prisma', 'schema.prisma')
-  const prismaGenerated = join(ROOT, 'src', 'generated', 'prisma', 'index.js')
+  const prismaGenerated = join(ROOT, 'src', 'generated', 'prisma', 'client.ts')
 
   if (!existsSync(nodeModules)) {
     console.log(yellow('[check-deps] node_modules not found. Installing dependencies...'))

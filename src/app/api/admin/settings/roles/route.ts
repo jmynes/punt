@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import type { InputJsonValue } from '@/generated/prisma/runtime/library'
+import type { Prisma } from '@/generated/prisma/client'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
@@ -252,7 +252,7 @@ export async function PATCH(request: Request) {
 
     // Save to database
     await updateSystemSettingsRow({
-      defaultRolePermissions: storageObj as InputJsonValue,
+      defaultRolePermissions: storageObj as Prisma.InputJsonValue,
     })
 
     // Emit SSE event for real-time updates
@@ -293,7 +293,7 @@ export async function POST(request: Request) {
 
     // Reset to default presets
     await updateSystemSettingsRow({
-      defaultRolePermissions: defaults as unknown as InputJsonValue,
+      defaultRolePermissions: defaults as unknown as Prisma.InputJsonValue,
     })
 
     // Emit SSE event for real-time updates

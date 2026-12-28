@@ -1,14 +1,11 @@
+import 'dotenv/config'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import bcrypt from 'bcryptjs'
-import {
-  PrismaClient,
-  type SprintStatus,
-  type TicketPriority,
-  type TicketType,
-} from '../src/generated/prisma'
+import type { SprintStatus, TicketPriority, TicketType } from '../src/generated/prisma/client'
+import { createPrismaClient } from '../src/lib/prisma-client'
 
-const prisma = new PrismaClient()
+const prisma = createPrismaClient()
 const SALT_ROUNDS = 12
 
 // Default password for all demo users: DemoPass123!

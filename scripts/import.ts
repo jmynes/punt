@@ -1,3 +1,5 @@
+// Prisma 7 does not read .env itself: load it before anything touches the database
+import 'dotenv/config'
 import 'tsconfig-paths/register'
 
 import { readFileSync } from 'node:fs'

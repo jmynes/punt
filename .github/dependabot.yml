@@ -47,6 +47,13 @@ updates:
       # lexical together with mdxeditor, never on its own.
       - dependency-name: "lexical"
       - dependency-name: "@lexical/*"
+      # Prisma 8 is a rewrite with a different query API, not a routine bump
+      # (see PUNT-424). Stay on 7.x until that migration is planned; minor and
+      # patch updates still come through.
+      - dependency-name: "prisma"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@prisma/*"
+        update-types: ["version-update:semver-major"]
     # Always create PRs for security updates regardless of grouping
     labels:
       - "dependencies"

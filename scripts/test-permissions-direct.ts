@@ -5,6 +5,7 @@
  * Run with: pnpm tsx scripts/test-permissions-direct.ts
  */
 
+import 'dotenv/config'
 import {
   requireAttachmentPermission,
   requireCommentPermission,

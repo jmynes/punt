@@ -19,7 +19,7 @@ import {
   type SprintStatus,
   type TicketPriority,
   type TicketType,
-} from '@/generated/prisma'
+} from '@/generated/prisma/client'
 import { decrypt } from '@/lib/crypto'
 import { db } from '@/lib/db'
 import {

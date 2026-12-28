@@ -115,6 +115,8 @@ PUNT requires PostgreSQL 16 or later. Set the `DATABASE_URL` environment variabl
 DATABASE_URL=postgresql://user:password@localhost:5432/punt
 ```
 
+PUNT connects through node-postgres. TLS is off unless the URL asks for it: add `?sslmode=require` for a server that needs TLS (the server certificate is then verified, so a self-signed certificate needs its CA in `NODE_EXTRA_CA_CERTS`). The `schema`, `connection_limit`, `pool_timeout` and `pgbouncer` URL parameters are ignored.
+
 Once configured, initialize the schema:
 
 ```bash
