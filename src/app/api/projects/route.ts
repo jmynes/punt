@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { rateLimitExceeded, uniqueConflictToNull } from '@/lib/api-utils'
+import { handleApiError, rateLimitExceeded, uniqueConflictToNull } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
@@ -82,16 +82,7 @@ export async function GET() {
 
     return NextResponse.json(projectsWithRole)
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message === 'Account disabled') {
-        return NextResponse.json({ error: 'Account disabled' }, { status: 403 })
-      }
-    }
-    console.error('Failed to fetch projects:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'fetch projects')
   }
 }
 
@@ -341,15 +332,6 @@ export async function POST(request: Request) {
       { status: 201 },
     )
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message === 'Account disabled') {
-        return NextResponse.json({ error: 'Account disabled' }, { status: 403 })
-      }
-    }
-    console.error('Failed to create project:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'create project')
   }
 }
