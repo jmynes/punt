@@ -63,6 +63,7 @@ export function parityHarness(config: { prefix: string; projectKey: string }) {
 
   let createdIds = new Map<string, string>()
   let requests: RecordedRequest[] = []
+  let answers: Array<Record<string, unknown>> = []
   let nextNumber = 1
   let refuse: ((request: RecordedRequest) => boolean) | null = null
   let refuseStatus = 500
@@ -93,6 +94,19 @@ export function parityHarness(config: { prefix: string; projectKey: string }) {
       }
     }
 
+    const response = await route(method, path, request, url)
+    if (record) {
+      answers.push(
+        (await response
+          .clone()
+          .json()
+          .catch(() => ({}))) as Record<string, unknown>,
+      )
+    }
+    return response
+  }
+
+  function route(method: string, path: string, request: Request, url: string): Promise<Response> {
     const project = { projectId: projectKey }
     if (path === '/tickets') {
       if (method === 'GET') return LIST(request, { params: Promise.resolve(project) })
@@ -168,6 +182,7 @@ export function parityHarness(config: { prefix: string; projectKey: string }) {
     await cleanup()
     nextNumber = 1
     requests = []
+    answers = []
     refuse = null
     refuseStatus = 500
     whileInFlight = null
@@ -236,6 +251,7 @@ export function parityHarness(config: { prefix: string; projectKey: string }) {
     useBoardStore.setState({ projects: { [PROJECT_ID]: columns }, _hasHydrated: true })
     await refetch()
     requests = []
+    answers = []
   }
 
   /** Put tickets in a sprint, as the server has them, and show it. */
@@ -423,7 +439,20 @@ export function parityHarness(config: { prefix: string; projectKey: string }) {
     requests: () => requests,
     clearRequests: () => {
       requests = []
+      answers = []
     },
+    /** What the server answered those requests with (a refused one is not in it). */
+    answers: () => answers,
+    /** A request of this tab, sent by hand: `PATCH /tickets/<name>`. */
+    send: (method: string, path: string, body: Record<string, unknown>) =>
+      callRoute(
+        `/api/projects/${PROJECT_ID}${path.replace(/\/tickets\/([^/]+)$/, (_m, name) => `/tickets/${ticketId(name)}`)}`,
+        {
+          method,
+          headers: { 'Content-Type': 'application/json', 'X-Tab-Id': 'this-tab' },
+          body: JSON.stringify(body),
+        },
+      ),
     /** Answer the matching requests of the actions under test with a 500 (null: none). */
     refuseRequests: (matching: ((request: RecordedRequest) => boolean) | null, status = 500) => {
       refuse = matching
@@ -440,6 +469,19 @@ export function parityHarness(config: { prefix: string; projectKey: string }) {
       }
     },
     /** A ticket's history as the database has it, oldest first: "field: old > new". */
+    /** A ticket's sprint history as the database holds it: "Sprint 1 added", "Sprint 1 added removed". */
+    serverSprintHistory: async (name: string) =>
+      (
+        await db.ticketSprintHistory.findMany({
+          where: { ticketId: ticketId(name) },
+          orderBy: { sprintId: 'asc' },
+          select: { sprintId: true, entryType: true, exitStatus: true },
+        })
+      ).map((row) =>
+        [row.sprintId === SPRINT_1 ? 'Sprint 1' : 'Sprint 2', row.entryType, row.exitStatus]
+          .filter(Boolean)
+          .join(' '),
+      ),
     serverActivity: async (name: string) => {
       const entries = await db.ticketActivity.findMany({
         where: { ticketId: ticketId(name) },

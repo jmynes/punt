@@ -1,5 +1,11 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import {
+  issueActivityUndoToken,
+  MAX_ACTIVITY_UNDO_TOKENS,
+  takeBackActivity,
+  verifyActivityUndoTokens,
+} from '@/lib/activity-undo'
 import { isApiError } from '@/lib/api-errors'
 import { badRequestError, handleApiError, notFoundError, validationError } from '@/lib/api-utils'
 import {
@@ -37,7 +43,7 @@ import {
 import type { TicketPlacement } from '@/lib/ticket-order'
 import { placeTickets } from '@/lib/ticket-positions'
 import { captureTicketSnapshot, TICKET_SNAPSHOT_VERSION } from '@/lib/ticket-snapshot'
-import { ACTIVITY_UNDO_VERSION, type ActivityUndoData, issueUndoToken } from '@/lib/undo-token'
+import { issueUndoToken } from '@/lib/undo-token'
 import { type IssueType, type Priority, RESOLUTIONS } from '@/types'
 
 const updateTicketSchema = z.object({
@@ -77,6 +83,10 @@ const updateTicketSchema = z.object({
   fixVersion: z.string().nullable().optional(),
   labelIds: z.array(z.string()).optional(),
   watcherIds: z.array(z.string()).optional(),
+  // Undo: the activity tokens of the change this request reverts. Its history
+  // entries are deleted if, and only if, the request does revert it
+  // (src/lib/activity-undo.ts).
+  activityUndoTokens: z.array(z.string().min(1)).max(MAX_ACTIVITY_UNDO_TOKENS).optional(),
 })
 
 /**
@@ -185,8 +195,12 @@ export async function PATCH(
       order: requestedOrder,
       beforeTicketId,
       afterTicketId,
+      activityUndoTokens,
       ...updateData
     } = parsed.data
+
+    // Refused here, before anything is written, when one is not this user's
+    const undoTokens = verifyActivityUndoTokens(activityUndoTokens, { projectId, userId: user.id })
 
     // A neighbour must be another ticket of this project. Checked before
     // anything is written; the placement checks again under the project lock.
@@ -384,11 +398,23 @@ export async function PATCH(
     // Everything the request writes, in one transaction: a request that fails
     // part-way leaves nothing behind. Nothing is written before this point.
     const ticketPlacement = placement
+    // The fields whose change this request takes back (undo): no history is
+    // written for those
+    let takenBack = new Set<string>()
     const ticket = await db
       .$transaction(async (tx) => {
         // The project's lock first, as every writer of its tickets takes it
         // (placeTickets), so that two requests cannot wait for each other
         await lockProject(tx, projectId)
+
+        const undone = await takeBackActivity(
+          tx,
+          undoTokens,
+          new Map([
+            [ticketId, { ...dbUpdateData, ...(labelIds !== undefined && { labels: labelIds }) }],
+          ]),
+        )
+        takenBack = undone.get(ticketId) ?? takenBack
 
         if (ticketPlacement) {
           await placeTickets(tx, projectId, [ticketPlacement])
@@ -461,7 +487,9 @@ export async function PATCH(
       oldSnapshot.labels = oldLabelIds
     }
 
-    const changes = computeTicketChanges(oldSnapshot, auditUpdateData)
+    const changes = computeTicketChanges(oldSnapshot, auditUpdateData).filter(
+      (change) => !takenBack.has(change.field),
+    )
     // Pre-generate groupId for activity tracking (used by undo system)
     const activityGroupId = changes.length > 1 ? createActivityGroupId() : null
     let activityIds: string[] = []
@@ -633,20 +661,24 @@ export async function PATCH(
       _activity: {
         activityIds,
         groupId: activityGroupId,
-        // Lets this user take these entries back when the change is undone
-        // (POST activity/batch-delete accepts nothing else)
-        undoToken:
-          activityIds.length > 0 || activityGroupId
-            ? issueUndoToken(
-                {
-                  kind: 'activity',
-                  projectId,
-                  userId: user.id,
-                  version: ACTIVITY_UNDO_VERSION,
-                },
-                { ticketId, activityIds, groupId: activityGroupId } satisfies ActivityUndoData,
-              )
-            : null,
+        // Lets this user take these entries back by reverting the change:
+        // sent as `activityUndoTokens` with the request that undoes it
+        undoToken: issueActivityUndoToken({
+          projectId,
+          userId: user.id,
+          ticketId,
+          activityIds,
+          groupId: activityGroupId,
+          changes,
+        }),
+      },
+      // Where the ticket was and how it was resolved before this request, as
+      // stored: a tab that was behind corrects its undo entry with it
+      _previous: {
+        columnId: existingTicket.columnId,
+        order: existingTicket.order,
+        resolution: existingTicket.resolution,
+        resolvedAt: existingTicket.resolvedAt,
       },
     })
   } catch (error) {

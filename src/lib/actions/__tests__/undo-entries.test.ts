@@ -9,12 +9,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMockTicket } from '@/__tests__/utils/mocks'
 
 vi.mock('@/hooks/queries/use-tickets', () => ({ updateTicketAPI: vi.fn() }))
-vi.mock('@/lib/actions/activity-utils', () => ({ deleteActivityEntries: vi.fn() }))
 vi.mock('@/lib/demo', () => ({ isDemoMode: vi.fn(() => false) }))
 vi.mock('@/lib/toast', () => ({ showToast: { error: vi.fn(), info: vi.fn(), success: vi.fn() } }))
 
 import { updateTicketAPI } from '@/hooks/queries/use-tickets'
-import { deleteActivityEntries } from '@/lib/actions/activity-utils'
 import { HttpError } from '@/lib/http-error'
 import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
@@ -88,7 +86,7 @@ describe('a move entry that only knows the columns', () => {
     expect(await undoMove(entry)).toBe(true)
 
     expect(layout()).toEqual({ todo: ['b', 'a'], doing: ['x'] })
-    expect(updateTicketAPI).toHaveBeenCalledWith(P, 'b', { columnId: 'todo' })
+    expect(updateTicketAPI).toHaveBeenCalledWith(P, 'b', { columnId: 'todo' }, {}, undefined)
     expect(stacks()).toEqual({ undo: [], redo: [entry] })
     expect(showToast.error).not.toHaveBeenCalled()
   })
@@ -187,12 +185,34 @@ describe('a move entry that only knows the columns', () => {
     })
   })
 
-  it('undo takes the activity entries of the move with it', async () => {
-    const entry = { ...pop('undo'), activityMeta: { ticketId: 'b', undoToken: 'token' } }
+  it('undo sends the activity token of the move with the request that puts the ticket back', async () => {
+    const entry = pop('undo')
+    entry.activityTokens = [
+      { ticketId: 'b', undoToken: 'token-b' },
+      { ticketId: 'other', undoToken: 'token-other' },
+    ]
 
     await undoMove(entry)
 
-    expect(deleteActivityEntries).toHaveBeenCalledWith(P, entry.activityMeta)
+    // One request, the ticket's own: nothing else can take history back
+    expect(vi.mocked(updateTicketAPI).mock.calls).toHaveLength(1)
+    const [, ticketId, , , tokens] = vi.mocked(updateTicketAPI).mock.calls[0]
+    expect([ticketId, tokens]).toEqual(['b', ['token-b']])
+  })
+
+  it('redo keeps the token it is answered with in the entry that undoes the redo', async () => {
+    await undoMove(pop('undo'))
+    vi.mocked(updateTicketAPI).mockResolvedValue({
+      ...createMockTicket({ id: 'b' }),
+      _activity: { undoToken: 'token-of-the-redo' },
+    } as never)
+
+    await redoMove(pop('redo'))
+
+    expect(vi.mocked(updateTicketAPI).mock.calls.at(-1)?.[4]).toBeUndefined()
+    expect(stacks().undo[0].activityTokens).toEqual([
+      { ticketId: 'b', undoToken: 'token-of-the-redo' },
+    ])
   })
 })
 
@@ -251,12 +271,43 @@ describe('an edit entry', () => {
     expect(stacks().undo.map((e) => e.action.type)).toEqual(['update'])
   })
 
-  it('undo takes the activity entries of the edit with it', async () => {
-    const entry = { ...pop('undo'), activityMeta: { ticketId: 'a', undoToken: 'token' } }
+  it('undo sends the activity token of the edit with the request that restores the field', async () => {
+    const entry = pop('undo')
+    entry.activityTokens = [{ ticketId: 'a', undoToken: 'token-a' }]
 
     await undoEdit(entry)
 
-    expect(deleteActivityEntries).toHaveBeenCalledWith(P, entry.activityMeta)
+    expect(vi.mocked(updateTicketAPI).mock.calls).toHaveLength(1)
+    const [, ticketId, fields, , tokens] = vi.mocked(updateTicketAPI).mock.calls[0]
+    expect([ticketId, fields, tokens]).toEqual(['a', { priority: 'low' }, ['token-a']])
+  })
+
+  it('a failed undo keeps the token for the next try', async () => {
+    const entry = pop('undo')
+    entry.activityTokens = [{ ticketId: 'a', undoToken: 'token-a' }]
+    vi.mocked(updateTicketAPI).mockRejectedValueOnce(new HttpError(500, 'Server error'))
+
+    expect(await undoEdit(entry)).toBe(false)
+    expect(await undoEdit(pop('undo'))).toBe(true)
+
+    expect(vi.mocked(updateTicketAPI).mock.calls.map((call) => call[4])).toEqual([
+      ['token-a'],
+      ['token-a'],
+    ])
+  })
+
+  it('redo keeps the token it is answered with in the entry that undoes the redo', async () => {
+    await undoEdit(pop('undo'))
+    vi.mocked(updateTicketAPI).mockResolvedValue({
+      ...createMockTicket({ id: 'a' }),
+      _activity: { undoToken: 'token-of-the-redo' },
+    } as never)
+
+    await redoEdit(pop('redo'))
+
+    expect(stacks().undo[0].activityTokens).toEqual([
+      { ticketId: 'a', undoToken: 'token-of-the-redo' },
+    ])
   })
 })
 

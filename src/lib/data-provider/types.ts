@@ -164,6 +164,11 @@ export interface UpdateTicketInput {
   affectedVersion?: string | null
   fixVersion?: string | null
   labelIds?: string[]
+  /**
+   * Undo: the activity tokens of the change this request reverts. The server
+   * deletes that change's history entries if the request does revert it.
+   */
+  activityUndoTokens?: string[]
 }
 
 export interface CreateLabelInput {

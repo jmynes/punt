@@ -16,6 +16,7 @@
  */
 
 import { updateTicketAPI } from '@/hooks/queries/use-tickets'
+import type { ActivityExchange } from '@/lib/actions/activity-tokens'
 import {
   boardPlaces,
   buildColumnRestoreUpdates,
@@ -192,6 +193,7 @@ async function persistEditRestoreSteps(
   projectId: string,
   steps: EditRestoreStep[],
   boardBefore: ColumnWithTickets[],
+  activity: ActivityExchange = {},
 ): Promise<void> {
   if (isDemoMode()) {
     const after = useBoardStore.getState().getColumns(projectId)
@@ -209,7 +211,14 @@ async function persistEditRestoreSteps(
   for (const { ticketId, fields, position } of steps) {
     const stored = Object.keys(toUpdateTicketInput(fields)).length > 0
     if (!stored && !hasRestorePosition(position)) continue
-    await updateTicketAPI(projectId, ticketId, fields, position)
+    const answer = await updateTicketAPI(
+      projectId,
+      ticketId,
+      fields,
+      position,
+      activity.tokensFor?.(ticketId),
+    )
+    activity.onAnswer?.(answer)
   }
 }
 
@@ -219,8 +228,11 @@ export interface TicketEditRestore {
    * column: what the undo entry of a redone edit has to remember
    */
   placesBefore: BoardPlaces | undefined
-  /** Bring the server (or the demo data) to the same state */
-  persist: () => Promise<void>
+  /**
+   * Bring the server (or the demo data) to the same state. `activity`: the
+   * tokens an undo sends, or what keeps the tokens a redo is answered with.
+   */
+  persist: (activity?: ActivityExchange) => Promise<void>
 }
 
 /**
@@ -242,6 +254,6 @@ export function restoreTicketEdits(
     placesBefore: steps.some((step) => 'columnId' in step.fields)
       ? boardPlaces(boardBefore)
       : undefined,
-    persist: () => persistEditRestoreSteps(projectId, steps, boardBefore),
+    persist: (activity) => persistEditRestoreSteps(projectId, steps, boardBefore, activity),
   }
 }

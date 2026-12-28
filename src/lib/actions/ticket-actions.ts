@@ -11,10 +11,12 @@
  *   the board as it is by then (rollback.ts), and its undo entry is dropped
  */
 
+import { keepActivityTokens } from '@/lib/actions/activity-tokens'
 import { changedPositions } from '@/lib/actions/column-restore'
 import { rollbackEdits, rollbackPlaces } from '@/lib/actions/rollback'
 import {
   applyServerCoupling,
+  correctEditEntry,
   type ShownCoupling,
   shownCoupling,
 } from '@/lib/actions/server-coupling'
@@ -113,10 +115,10 @@ async function persistPlacement(
   placement: TicketPlacement,
   tabId: string,
   failureMessage: string,
-): Promise<void> {
-  if (isDemoMode()) return
+): Promise<unknown> {
+  if (isDemoMode()) return null
   const ticketIds = placement.ticketIds.filter(isSavedTicketId)
-  if (ticketIds.length === 0) return
+  if (ticketIds.length === 0) return null
 
   const { columnId, beforeTicketId, afterTicketId } = placement
   const where = {
@@ -142,6 +144,8 @@ async function persistPlacement(
           }),
         })
   if (!response.ok) throw new Error(failureMessage)
+  // The answer names the history the move wrote (activity-tokens.ts)
+  return response.json().catch(() => null)
 }
 
 // ─── moveTickets ─────────────────────────────────────────────────────────────
@@ -287,12 +291,14 @@ export async function moveTickets({
 
   // 6. API persistence: one request; the server computes the positions
   try {
-    await persistPlacement(
+    const answer = await persistPlacement(
       projectId,
       serverPlacement,
       tabId,
       actuallyMoving.length === 1 ? 'Failed to move ticket' : 'Failed to move tickets',
     )
+    // Undo takes the history of the move with it
+    keepActivityTokens(entry, answer)
   } catch (err) {
     // 7. Error rollback: the moved tickets go back, nothing else changes
     if (optimistic) {
@@ -406,7 +412,12 @@ export async function updateTickets({
           if (!response.ok) throw new Error('Failed to update ticket')
 
           // What the server made of it: the status and resolution it coupled
-          applyServerCoupling(projectId, await savedTicket(response), edit.shown)
+          const answer = await savedTicket(response)
+          applyServerCoupling(projectId, answer, edit.shown)
+          // ...which undo has to know too, with the token that takes the
+          // history of this edit back
+          correctEditEntry(projectId, entry, answer)
+          keepActivityTokens(entry, answer)
         }
       }
       saved++

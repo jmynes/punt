@@ -80,19 +80,16 @@ export interface LinkAction {
   direction: 'outward' | 'inward'
 }
 
-/** Metadata for tracking activity entries for undo/redo cleanup */
-export interface ActivityMeta {
-  /** Activity entry IDs created by the action */
-  activityIds?: string[]
-  /** Group ID for batch activity entries */
-  groupId?: string
-  /** Ticket ID for deletion endpoint */
-  ticketId?: string
-  /**
-   * The server's permission to take these entries back: `_activity.undoToken`
-   * of the response that created them. Without it they cannot be deleted.
-   */
-  undoToken?: string
+/**
+ * What lets an undo take the history of a change with it: the activity undo
+ * token the server answered the change with, for one ticket
+ * (`_activity.undoToken` of PATCH /tickets/[ticketId], `_activity.undoTokens`
+ * of PATCH /tickets). Sent back with the request that reverts the change
+ * (src/lib/actions/activity-tokens.ts).
+ */
+export interface ActivityToken {
+  ticketId: string
+  undoToken: string
 }
 
 // Different types of undoable actions
@@ -194,8 +191,12 @@ export interface UndoEntry {
   action: UndoAction
   timestamp: number
   projectId: string // Store which project this action belongs to
-  /** Activity entry metadata for undo/redo cleanup */
-  activityMeta?: ActivityMeta
+  /**
+   * The tokens of the history entries the action wrote, one per ticket that
+   * got entries (an edit or move of several tickets has several). Filled in
+   * when the server answers; undo sends them with the requests that revert.
+   */
+  activityTokens?: ActivityToken[]
 }
 
 interface UndoState {

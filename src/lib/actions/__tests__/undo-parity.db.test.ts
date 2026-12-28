@@ -404,7 +404,14 @@ describe('undo and redo on a board that changed in the meantime', () => {
       expect((await expectInSync()).todo).toEqual(['c', 'd', 'a', 'b', 'e'])
       expect((await serverTicket('b')).title).toBe('b')
       // Only the field the edit changed, with its previous value
-      expect(requests).toEqual([{ method: 'PATCH', path: '/tickets/b', body: { title: 'b' } }])
+      // (and the token that takes the history of the edit back with it)
+      expect(requests).toEqual([
+        {
+          method: 'PATCH',
+          path: '/tickets/b',
+          body: { title: 'b', activityUndoTokens: [expect.any(String)] },
+        },
+      ])
     })
 
     it('does not overwrite what somebody else changed on the ticket in the meantime', async () => {
@@ -451,7 +458,7 @@ describe('undo and redo on a board that changed in the meantime', () => {
         ['a', 'c', 'e'].map((name) => ({
           method: 'PATCH',
           path: `/tickets/${name}`,
-          body: { priority: 'medium' },
+          body: { priority: 'medium', activityUndoTokens: [expect.any(String)] },
         })),
       )
     })
@@ -516,7 +523,11 @@ describe('undo and redo on a board that changed in the meantime', () => {
       expect(requests.at(-1)).toEqual({
         method: 'PATCH',
         path: '/tickets/c',
-        body: { columnId: COLUMNS.todo, afterTicketId: ticketId('b') },
+        body: {
+          columnId: COLUMNS.todo,
+          afterTicketId: ticketId('b'),
+          activityUndoTokens: [expect.any(String)],
+        },
       })
 
       await redo()

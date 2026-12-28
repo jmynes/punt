@@ -243,7 +243,10 @@ describe('restoreTicketEdits', () => {
     expect(restore.placesBefore).toBeUndefined()
 
     await restore.persist()
-    expect(vi.mocked(updateTicketAPI).mock.calls).toEqual([[PROJECT_ID, 'b', { title: 'b' }, {}]])
+    // The fields, no position, and (without a token) nothing about history
+    expect(vi.mocked(updateTicketAPI).mock.calls).toEqual([
+      [PROJECT_ID, 'b', { title: 'b' }, {}, undefined],
+    ])
   })
 
   it('sends nothing for a field the server does not store', async () => {
@@ -269,8 +272,32 @@ describe('restoreTicketEdits', () => {
     expect(layout()).toEqual({ todo: ['a', 'b', 'c'], doing: ['x'], done: [] })
     await restore.persist()
     expect(vi.mocked(updateTicketAPI).mock.calls).toEqual([
-      [PROJECT_ID, 'a', { columnId: 'todo' }, { beforeTicketId: 'b' }],
+      [PROJECT_ID, 'a', { columnId: 'todo' }, { beforeTicketId: 'b' }, undefined],
     ])
+  })
+
+  it('persist sends the tokens it is given for a ticket, and hands every answer on', async () => {
+    const before = find('b')
+    const edits = [{ ticketId: 'b', before, after: { ...before, title: 'renamed' } }]
+    useBoardStore.getState().updateTicket(PROJECT_ID, 'b', { title: 'renamed' })
+    const answer = { ...before, _activity: { undoToken: 'next' } }
+    vi.mocked(updateTicketAPI).mockResolvedValue(answer as never)
+    const answers: unknown[] = []
+
+    // Undo: tokens out, nobody listening for answers. The request is sent all the same.
+    await restoreTicketEdits(PROJECT_ID, edits, 'undo').persist({
+      tokensFor: (ticketId) => [`token-of-${ticketId}`],
+    })
+    // Redo: no tokens, the answer is kept
+    await restoreTicketEdits(PROJECT_ID, edits, 'redo').persist({
+      onAnswer: (received) => answers.push(received),
+    })
+
+    expect(vi.mocked(updateTicketAPI).mock.calls.map((call) => call[4])).toEqual([
+      ['token-of-b'],
+      undefined,
+    ])
+    expect(answers).toEqual([answer])
   })
 
   it('redo of a status change is a status change again, and remembers where the ticket was', () => {

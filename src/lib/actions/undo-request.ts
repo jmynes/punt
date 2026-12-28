@@ -1,6 +1,6 @@
 /**
- * One request of an undo or redo step that talks to the API directly (columns
- * and links have no data-provider method).
+ * One request of an action, or of an undo or redo step, that talks to the API
+ * directly (columns, links and placements have no data-provider method).
  *
  * A refused request throws an `HttpError`: the status says whether the entry
  * can be tried again (undo-failure.ts), the message is the server's reason.
@@ -19,6 +19,8 @@ interface UndoRequestOptions {
    * ticket that may have been deleted since
    */
   goneIsFine?: boolean
+  /** The tab the request comes from (default: this tab) */
+  tabId?: string
 }
 
 /**
@@ -28,9 +30,8 @@ interface UndoRequestOptions {
 export async function undoRequest(
   path: string,
   method: 'POST' | 'PATCH' | 'DELETE',
-  { body, failure, goneIsFine = false }: UndoRequestOptions,
+  { body, failure, goneIsFine = false, tabId = getTabId() }: UndoRequestOptions,
 ): Promise<Response | null> {
-  const tabId = getTabId()
   const response = await apiFetch(path, {
     method,
     headers: {

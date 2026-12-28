@@ -3,8 +3,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { getTabId } from '@/hooks/use-realtime'
+import { keepActivityTokens } from '@/lib/actions/activity-tokens'
 import { rollbackEdits } from '@/lib/actions/rollback'
-import { applyServerCoupling, shownCoupling } from '@/lib/actions/server-coupling'
+import { applyServerCoupling, correctEditEntry, shownCoupling } from '@/lib/actions/server-coupling'
 import { placesForEdits } from '@/lib/actions/ticket-edits'
 import { apiFetch } from '@/lib/base-path'
 import { getDataProvider, type TicketCreateNote, type TicketRestoreNote } from '@/lib/data-provider'
@@ -43,8 +44,6 @@ export const columnKeys = {
  * Fetch columns for a project (creates defaults if none exist)
  */
 export function useColumnsByProject(projectId: string, options?: { enabled?: boolean }) {
-  const { setColumns, getColumns } = useBoardStore()
-
   const query = useQuery<Column[]>({
     queryKey: columnKeys.byProject(projectId),
     queryFn: async () => {
@@ -67,26 +66,23 @@ export function useColumnsByProject(projectId: string, options?: { enabled?: boo
 
   // Sync columns to board store when data changes
   useEffect(() => {
-    if (query.data) {
-      // Get existing columns to preserve any tickets
-      const existingColumns = getColumns(projectId)
-      const existingTicketsByColumn = new Map<string, TicketWithRelations[]>()
-
-      for (const col of existingColumns) {
-        existingTicketsByColumn.set(col.id, col.tickets)
-      }
-
-      // Create new columns with API data, preserving existing tickets
-      const columnsWithTickets: ColumnWithTickets[] = query.data.map((col) => ({
-        ...col,
-        tickets: existingTicketsByColumn.get(col.id) || [],
-      }))
-
-      setColumns(projectId, columnsWithTickets)
-    }
-  }, [query.data, projectId, setColumns, getColumns])
+    if (query.data) syncColumnsToBoard(projectId, query.data)
+  }, [query.data, projectId])
 
   return query
+}
+
+/** Put fetched columns on the board, each with the tickets the board shows in it. */
+export function syncColumnsToBoard(projectId: string, columns: Column[]): void {
+  const board = useBoardStore.getState()
+  const ticketsByColumn = new Map(
+    board.getColumns(projectId).map((column) => [column.id, column.tickets]),
+  )
+  const columnsWithTickets: ColumnWithTickets[] = columns.map((column) => ({
+    ...column,
+    tickets: ticketsByColumn.get(column.id) ?? [],
+  }))
+  board.setColumns(projectId, columnsWithTickets)
 }
 
 /**
@@ -220,9 +216,13 @@ export function useUpdateTicket() {
 
       return { edit, placesBefore, shown: shownCoupling(projectId, ticketId) }
     },
-    onSuccess: (saved, { projectId }, context) => {
+    onSuccess: (saved, { projectId, undoEntry }, context) => {
       // What the server made of it: the status and resolution it coupled
       applyServerCoupling(projectId, saved, context?.shown ?? null)
+      // ...which the undo entry has to know too, with the token that takes
+      // the history of this edit back
+      correctEditEntry(projectId, undoEntry, saved)
+      keepActivityTokens(undoEntry, saved)
     },
     onError: (err, { projectId, undoEntry }, context) => {
       // Take this edit back, and only it: whatever else changed on the board
@@ -326,6 +326,11 @@ export async function updateTicketAPI(
   updates: Partial<TicketWithRelations>,
   /** Where the ticket goes: the ticket to land directly above or below */
   position: { beforeTicketId?: string; afterTicketId?: string } = {},
+  /**
+   * Undo: the activity tokens of the change this request takes back, so that
+   * its history goes with it (src/lib/actions/activity-tokens.ts)
+   */
+  activityUndoTokens?: string[],
 ): Promise<TicketWithRelations> {
   // Skip API call for temp IDs (pasted tickets not yet synced)
   if (ticketId.startsWith('ticket-')) {
@@ -335,7 +340,11 @@ export async function updateTicketAPI(
   }
 
   const provider = getDataProvider(getTabId())
-  const apiUpdates = { ...toUpdateTicketInput(updates), ...position }
+  const apiUpdates = {
+    ...toUpdateTicketInput(updates),
+    ...position,
+    ...(activityUndoTokens && activityUndoTokens.length > 0 && { activityUndoTokens }),
+  }
   return provider.updateTicket(projectId, ticketId, apiUpdates)
 }
 
