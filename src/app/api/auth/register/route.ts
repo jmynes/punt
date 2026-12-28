@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { rateLimitExceeded } from '@/lib/api-utils'
 import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import {
@@ -39,16 +40,9 @@ export async function POST(request: Request) {
     const ip = getClientIp(request)
     const rateLimit = await consumeRateLimit(ip, 'auth/register')
     if (!rateLimit.allowed) {
-      return NextResponse.json(
-        { error: 'Too many registration attempts. Please try again later.' },
-        {
-          status: 429,
-          headers: {
-            'X-RateLimit-Remaining': String(rateLimit.remaining),
-            'X-RateLimit-Reset': rateLimit.resetAt.toISOString(),
-          },
-        },
-      )
+      return rateLimitExceeded(rateLimit, {
+        message: 'Too many registration attempts. Please try again later.',
+      })
     }
 
     const body = await request.json()

@@ -37,6 +37,7 @@ vi.mock('@/lib/auth-helpers', () => ({
     if (!session.user.isSystemAdmin) throw new Error('Forbidden: System admin required')
     return session.user
   }),
+  getSessionBinding: vi.fn(async () => null),
 }))
 
 import { POST as ADMIN_EMAIL_TEST } from '@/app/api/admin/settings/email/test/route'
@@ -60,7 +61,10 @@ import { POST as CREATE_PROJECT } from '@/app/api/projects/route'
 // normally, but far longer when the database host is busy.
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 })
 
-/** A request from one "client": the User-Agent is what the fingerprint key hashes. */
+/**
+ * A request from one "client": the User-Agent is what the fingerprint key
+ * hashes. Only routes that do not know the user are limited per client.
+ */
 function request(method: string, body: unknown, client = 'test-client') {
   return new Request('http://localhost/api', {
     method,
@@ -185,12 +189,16 @@ describe('documented limits', () => {
     expect(result).toEqual(trippedAfter('auth/register', 400))
   })
 
-  it('password change: 5 per 15 minutes', async () => {
+  it('password change: 5 per 15 minutes per user', async () => {
     signInAs(USER_ID)
 
-    const result = await statuses(7, () =>
+    const result = await statuses(7, (i) =>
       CHANGE_PASSWORD(
-        request('PATCH', { currentPassword: WRONG_PASSWORD, newPassword: 'AnotherPass12345' }),
+        request(
+          'PATCH',
+          { currentPassword: WRONG_PASSWORD, newPassword: 'AnotherPass12345' },
+          `client-${i}`,
+        ),
       ),
     )
 
@@ -467,11 +475,17 @@ describe('every other limited route', () => {
     expect(result).toEqual(trippedAfter('auth/send-verification', 400))
   })
 
-  it('email change: 5 per 15 minutes', async () => {
+  it('email change: 5 per 15 minutes per user', async () => {
     signInAs(USER_ID)
 
-    const result = await statuses(7, () =>
-      CHANGE_EMAIL(request('PATCH', { email: 'rl-new@example.invalid', password: WRONG_PASSWORD })),
+    const result = await statuses(7, (i) =>
+      CHANGE_EMAIL(
+        request(
+          'PATCH',
+          { email: 'rl-new@example.invalid', password: WRONG_PASSWORD },
+          `client-${i}`,
+        ),
+      ),
     )
 
     expect(result).toEqual(trippedAfter('me/email', 401))
@@ -519,28 +533,36 @@ describe('every other limited route', () => {
     expect(response.status).toBe(400)
   })
 
-  it('admin user creation: 20 per minute', async () => {
+  it('admin user creation: 20 per minute per admin', async () => {
     signInAs(ADMIN_ID, true)
 
+    // Refused for a password that is too weak, after the admin's own password
+    // was confirmed. (Wrong confirmations have a tighter limit of their own:
+    // see reauth-rate-limit.db.test.ts.)
     const result = await statuses(22, (i) =>
       ADMIN_CREATE_USER(
-        request('POST', {
-          username: `rl-reg-admin-${i}`,
-          name: 'Never Created',
-          password: PASSWORD,
-          confirmPassword: WRONG_PASSWORD,
-        }),
+        request(
+          'POST',
+          {
+            username: `rl-reg-admin-${i}`,
+            name: 'Never Created',
+            password: 'weak',
+            confirmPassword: PASSWORD,
+          },
+          `client-${i}`,
+        ),
       ),
     )
 
-    expect(result).toEqual(trippedAfter('admin/users', 401))
+    expect(result).toEqual(trippedAfter('admin/users', 400))
+    expect(await db.user.count({ where: { username: { startsWith: 'rl-reg-admin-' } } })).toBe(0)
   })
 
-  it('admin test email: 5 per 15 minutes', async () => {
+  it('admin test email: 5 per 15 minutes per admin', async () => {
     signInAs(ADMIN_ID, true)
 
-    const result = await statuses(7, () =>
-      ADMIN_EMAIL_TEST(request('POST', { email: 'not-an-email' })),
+    const result = await statuses(7, (i) =>
+      ADMIN_EMAIL_TEST(request('POST', { email: 'not-an-email' }, `client-${i}`)),
     )
 
     expect(result).toEqual(trippedAfter('admin/email-test', 400))
@@ -585,9 +607,7 @@ describe('a request under the limit still does its job, and is counted once', ()
     expect(response.status).toBe(200)
     const user = await db.user.findUnique({ where: { id: USER_ID } })
     expect(await bcrypt.compare('AnotherPass12345', user?.passwordHash ?? '')).toBe(true)
-    expect(await counters('me/password')).toEqual([
-      { identifier: expect.stringMatching(/^fingerprint:/), count: 1 },
-    ])
+    expect(await counters('me/password')).toEqual([{ identifier: USER_ID, count: 1 }])
   })
 
   it('email change stores the new address', async () => {
@@ -601,9 +621,7 @@ describe('a request under the limit still does its job, and is counted once', ()
     expect((await db.user.findUnique({ where: { id: USER_ID } }))?.email).toBe(
       'rl-routes-user@example.invalid',
     )
-    expect(await counters('me/email')).toEqual([
-      { identifier: expect.stringMatching(/^fingerprint:/), count: 1 },
-    ])
+    expect(await counters('me/email')).toEqual([{ identifier: USER_ID, count: 1 }])
   })
 
   it('send verification email creates a token for the address', async () => {
@@ -683,9 +701,7 @@ describe('a request under the limit still does its job, and is counted once', ()
     expect(response.status).toBe(201)
     const created = await db.user.findFirst({ where: { username: 'rl-reg-by-admin' } })
     expect(created?.isSystemAdmin).toBe(true)
-    expect(await counters('admin/users')).toEqual([
-      { identifier: expect.stringMatching(/^fingerprint:/), count: 1 },
-    ])
+    expect(await counters('admin/users')).toEqual([{ identifier: ADMIN_ID, count: 1 }])
   })
 
   it('admin test email is handed to the email provider', async () => {
@@ -696,9 +712,7 @@ describe('a request under the limit still does its job, and is counted once', ()
     )
 
     expect(response.status).toBe(200)
-    expect(await counters('admin/email-test')).toEqual([
-      { identifier: expect.stringMatching(/^fingerprint:/), count: 1 },
-    ])
+    expect(await counters('admin/email-test')).toEqual([{ identifier: ADMIN_ID, count: 1 }])
   })
 
   it('project creation creates the project with its creator as a member', async () => {
@@ -737,20 +751,89 @@ describe('simultaneous requests', () => {
 })
 
 describe('who shares a limit', () => {
-  it('does not block a second client when the first has used up its limit', async () => {
-    signInAs(USER_ID)
-    const attempt = (client: string) =>
-      CHANGE_PASSWORD(
-        request(
-          'PATCH',
-          { currentPassword: WRONG_PASSWORD, newPassword: 'AnotherPass12345' },
-          client,
+  // Where the user is known, the limit belongs to the user. The fingerprint of
+  // the request headers is no identity: changing the User-Agent would start a
+  // fresh counter, and two users whose browsers send the same headers would
+  // share one.
+  const USER_KEYED = [
+    {
+      name: 'password change',
+      endpoint: 'me/password',
+      admin: false,
+      normalStatus: 401,
+      send: (client: string) =>
+        CHANGE_PASSWORD(
+          request(
+            'PATCH',
+            { currentPassword: WRONG_PASSWORD, newPassword: 'AnotherPass12345' },
+            client,
+          ),
         ),
-      )
-    await statuses(5, () => attempt('first-browser'))
+    },
+    {
+      name: 'email change',
+      endpoint: 'me/email',
+      admin: false,
+      normalStatus: 401,
+      send: (client: string) =>
+        CHANGE_EMAIL(
+          request('PATCH', { email: 'rl-new@example.invalid', password: WRONG_PASSWORD }, client),
+        ),
+    },
+    {
+      name: 'admin user creation',
+      endpoint: 'admin/users',
+      admin: true,
+      normalStatus: 400,
+      send: (client: string) => ADMIN_CREATE_USER(request('POST', { username: 'x' }, client)),
+    },
+    {
+      name: 'admin test email',
+      endpoint: 'admin/email-test',
+      admin: true,
+      normalStatus: 400,
+      send: (client: string) =>
+        ADMIN_EMAIL_TEST(request('POST', { email: 'not-an-email' }, client)),
+    },
+  ] as const
 
-    expect((await attempt('first-browser')).status).toBe(429)
-    expect((await attempt('second-browser')).status).toBe(401)
+  describe.each(USER_KEYED)('$name', ({ endpoint, admin, normalStatus, send }) => {
+    const first = admin ? ADMIN_ID : USER_ID
+    const second = admin ? 'rl-routes-second-admin' : OTHER_USER_ID
+
+    beforeEach(async () => {
+      if (!admin) return
+      await db.user.upsert({
+        where: { id: second },
+        update: {},
+        create: {
+          id: second,
+          username: second,
+          name: 'Second Admin',
+          passwordHash,
+          isSystemAdmin: true,
+        },
+      })
+    })
+
+    it('gives a user no fresh limit for changing the request headers', async () => {
+      signInAs(first, admin)
+      const limit = RATE_LIMITS[endpoint].limit
+      await statuses(limit, () => send('first-browser'))
+
+      expect((await send('first-browser')).status).toBe(429)
+      expect((await send('second-browser')).status).toBe(429)
+      expect(await counters(endpoint)).toEqual([{ identifier: first, count: limit }])
+    })
+
+    it('does not block another user whose requests carry the same headers', async () => {
+      signInAs(first, admin)
+      await statuses(RATE_LIMITS[endpoint].limit + 1, () => send('shared-browser'))
+
+      signInAs(second, admin)
+
+      expect((await send('shared-browser')).status).toBe(normalStatus)
+    })
   })
 
   it('never blocks a user who stays under the limit', async () => {
@@ -784,36 +867,58 @@ describe('429 responses keep their shape', () => {
     expect(retryAfter).toBeLessThanOrEqual(15 * 60)
   })
 
-  it('registration: its own message and the X-RateLimit-* headers', async () => {
+  it('registration: its own message, with the same fields and headers', async () => {
     const send = () =>
       REGISTER(request('POST', { username: 'rl-routes-user', name: 'Taken', password: PASSWORD }))
     await statuses(5, send)
 
     const response = await send()
+    const body = await response.json()
 
     expect(response.status).toBe(429)
-    expect(await response.json()).toEqual({
+    expect(body).toEqual({
       error: 'Too many registration attempts. Please try again later.',
+      retryAfter: expect.any(String),
     })
     expect(response.headers.get('X-RateLimit-Remaining')).toBe('0')
-    const reset = Date.parse(response.headers.get('X-RateLimit-Reset') ?? '')
+    expect(response.headers.get('X-RateLimit-Reset')).toBe(body.retryAfter)
+    const reset = Date.parse(body.retryAfter)
     expect(reset - Date.now()).toBeGreaterThan(59 * 60 * 1000)
     expect(reset - Date.now()).toBeLessThanOrEqual(60 * 60 * 1000)
+    const retryAfter = Number(response.headers.get('Retry-After'))
+    expect(retryAfter).toBeGreaterThan(59 * 60)
+    expect(retryAfter).toBeLessThanOrEqual(60 * 60)
   })
 
-  it('password change: its own message and the X-RateLimit-* headers', async () => {
+  it.each([
+    [
+      'password change',
+      () =>
+        CHANGE_PASSWORD(
+          request('PATCH', { currentPassword: WRONG_PASSWORD, newPassword: 'AnotherPass12345' }),
+        ),
+    ],
+    [
+      'email change',
+      () =>
+        CHANGE_EMAIL(
+          request('PATCH', { email: 'rl-new@example.invalid', password: WRONG_PASSWORD }),
+        ),
+    ],
+  ])('%s: the shared message, fields and headers', async (_name, send) => {
     signInAs(USER_ID)
-    const send = () =>
-      CHANGE_PASSWORD(
-        request('PATCH', { currentPassword: WRONG_PASSWORD, newPassword: 'AnotherPass12345' }),
-      )
     await statuses(5, send)
 
     const response = await send()
+    const body = await response.json()
 
     expect(response.status).toBe(429)
-    expect(await response.json()).toEqual({ error: 'Too many requests. Please try again later.' })
+    expect(body.error).toMatch(/^Too many requests\. Please try again in \d+ minutes?\.$/)
+    expect(Number.isNaN(Date.parse(body.retryAfter))).toBe(false)
     expect(response.headers.get('X-RateLimit-Remaining')).toBe('0')
-    expect(Number.isNaN(Date.parse(response.headers.get('X-RateLimit-Reset') ?? ''))).toBe(false)
+    expect(response.headers.get('X-RateLimit-Reset')).toBe(body.retryAfter)
+    const retryAfter = Number(response.headers.get('Retry-After'))
+    expect(retryAfter).toBeGreaterThan(14 * 60)
+    expect(retryAfter).toBeLessThanOrEqual(15 * 60)
   })
 })

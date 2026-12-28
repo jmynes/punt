@@ -490,10 +490,64 @@ describe('the admin Users page', () => {
     await press('z')
 
     expect(writes).toEqual([
-      { method: 'PATCH', url: '/api/admin/users/ada', body: { isActive: true, skipReauth: true } },
+      { method: 'PATCH', url: '/api/admin/users/ada', body: { isActive: true } },
     ])
     expect(stacks().undoStack).toEqual([memberEntry])
     expect(stacks().redoStack).toHaveLength(1)
+  })
+
+  // The server applies a user change only while the admin's password
+  // confirmation is fresh, and otherwise asks for it with a 400. That answer
+  // must not cost the admin the entry: the page asks, then undoes.
+  it('Ctrl+Z with no valid password confirmation: keeps the entry, asks, then undoes', async () => {
+    useAdminUndoStore.getState().pushUserDisable([ada])
+    const entry = stacks().undoStack[0]
+    let confirmed = false
+    answerWrite = (write) => {
+      if (write.url === '/api/me/reauth') {
+        confirmed = true
+        return json({ success: true })
+      }
+      return confirmed
+        ? json({})
+        : json({ error: 'Password is required to confirm this action', reauthRequired: true }, 400)
+    }
+    renderPage('users')
+    await pageReady('users')
+
+    await press('z')
+
+    expect(await screen.findByText('Confirm Undo')).toBeDefined()
+    expect(stacks()).toEqual({ undoStack: [entry], redoStack: [] })
+    expect(showToast.error).not.toHaveBeenCalled()
+
+    // A second Ctrl+Z while the dialog is open changes nothing either
+    await press('z')
+    expect(stacks()).toEqual({ undoStack: [entry], redoStack: [] })
+
+    fireEvent.change(await screen.findByLabelText('Password'), {
+      target: { value: 'the admin password' },
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+
+    const undo = { method: 'PATCH', url: '/api/admin/users/ada', body: { isActive: true } }
+    expect(writes.filter((write) => write.url !== '/api/me/reauth').at(-1)).toEqual(undo)
+    expect(writes.filter((write) => write.url === '/api/me/reauth')).toEqual([
+      {
+        method: 'POST',
+        url: '/api/me/reauth',
+        body: { purpose: 'admin-users', password: 'the admin password' },
+      },
+    ])
+    // The confirmation came before the request that passed
+    expect(writes.findIndex((write) => write.url === '/api/me/reauth')).toBe(writes.length - 2)
+    expect(stacks().undoStack).toHaveLength(0)
+    expect(stacks().redoStack).toHaveLength(1)
+    expect(showToast.error).not.toHaveBeenCalled()
+    expect(showToast.success).toHaveBeenCalledWith('Re-enabled 1 user (Ctrl+Y to redo)')
   })
 
   it('keeps the key press from the app-wide ticket undo', async () => {
@@ -708,13 +762,13 @@ describe('through the controls of the page', () => {
     await click(screen.getByRole('button', { name: 'Confirm' }))
     // Bob is disabled already: only Ada changes
     expect(writes).toEqual([
-      { method: 'PATCH', url: '/api/admin/users/ada', body: { isActive: false, skipReauth: true } },
+      { method: 'PATCH', url: '/api/admin/users/ada', body: { isActive: false } },
     ])
     writes.length = 0
     await click(screen.getByRole('button', { name: 'Select all other Users' }))
     await click(screen.getByRole('button', { name: 'Make Admin' }))
     await click(screen.getByRole('button', { name: 'Confirm' }))
-    const promote = { isSystemAdmin: true, skipReauth: true }
+    const promote = { isSystemAdmin: true }
     expect(writes).toEqual([
       { method: 'PATCH', url: '/api/admin/users/ada', body: promote },
       { method: 'PATCH', url: '/api/admin/users/bob', body: promote },
@@ -725,11 +779,11 @@ describe('through the controls of the page', () => {
     await press('z')
     await press('z')
 
-    const demote = { isSystemAdmin: false, skipReauth: true }
+    const demote = { isSystemAdmin: false }
     expect(writes).toEqual([
       { method: 'PATCH', url: '/api/admin/users/ada', body: demote },
       { method: 'PATCH', url: '/api/admin/users/bob', body: demote },
-      { method: 'PATCH', url: '/api/admin/users/ada', body: { isActive: true, skipReauth: true } },
+      { method: 'PATCH', url: '/api/admin/users/ada', body: { isActive: true } },
     ])
     expect(stacks()).toMatchObject({
       undoStack: [],

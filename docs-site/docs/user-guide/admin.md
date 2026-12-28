@@ -78,6 +78,20 @@ Toggle admin privileges:
 **Sole Admin Protection**: If you're the only admin, you cannot revoke your own admin status. This prevents accidental lockout.
 :::
 
+#### Password Confirmation
+
+Enabling or disabling users and granting or revoking admin status ask for your
+password (and a two-factor code, if your account has 2FA enabled). One
+confirmation covers the changes you make on the Users page during the next
+5 minutes, including bulk actions and undo/redo (Ctrl+Z / Ctrl+Y). After that,
+the next change asks again; an undo you confirm late is not lost.
+
+The confirmation belongs to your browser session: it ends when you sign out or
+change your password, and it is not shared with other browsers or devices.
+Creating or deleting a user and resetting a password or 2FA always ask.
+
+After 5 wrong passwords, confirmations are refused for up to 15 minutes.
+
 #### Delete Users
 
 Users can be permanently deleted:
@@ -208,7 +222,7 @@ Admin actions are logged, including:
 
 ### Rate Limiting
 
-Admin operations have additional rate limits to prevent abuse.
+Admin operations have additional rate limits to prevent abuse. They are counted per admin account, not per browser or network address.
 
 ### Session Security
 

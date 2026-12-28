@@ -174,16 +174,26 @@ function formatWaitTime(ms: number): string {
 /**
  * Creates a rate limit exceeded response with a human-readable wait time.
  *
+ * Answer every request refused by a rate limit with this, so that they all
+ * carry the same fields: `error` and `retryAfter` (ISO 8601) in the body, and the
+ * `X-RateLimit-Remaining`, `X-RateLimit-Reset` (ISO 8601) and `Retry-After`
+ * (seconds) headers.
+ *
  * @param rateLimit - The rate limit result with remaining count and reset time
+ * @param options.message - Replaces the default "Too many requests. Please try
+ *   again in ..." text
  * @returns NextResponse with 429 status and rate limit headers
  */
-export function rateLimitExceeded(rateLimit: { remaining: number; resetAt: Date }): NextResponse {
+export function rateLimitExceeded(
+  rateLimit: { remaining: number; resetAt: Date },
+  options: { message?: string } = {},
+): NextResponse {
   const waitMs = rateLimit.resetAt.getTime() - Date.now()
   const waitTime = formatWaitTime(Math.max(0, waitMs))
 
   return NextResponse.json(
     {
-      error: `Too many requests. Please try again in ${waitTime}.`,
+      error: options.message ?? `Too many requests. Please try again in ${waitTime}.`,
       retryAfter: rateLimit.resetAt.toISOString(),
     },
     {

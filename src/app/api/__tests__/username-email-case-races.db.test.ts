@@ -36,7 +36,13 @@ vi.mock('next/headers', () => ({
   headers: vi.fn(async () => new Headers()),
 }))
 vi.mock('@/lib/rate-limit', () => ({
-  consumeRateLimit: vi.fn(async () => ({ allowed: true, remaining: 99, resetAt: new Date() })),
+  consumeRateLimit: vi.fn(async () => ({
+    allowed: true,
+    remaining: 99,
+    resetAt: new Date(),
+    // The password confirmation gives its slot back when the password is right
+    refund: async () => {},
+  })),
   getClientIp: vi.fn(() => '127.0.0.1'),
 }))
 

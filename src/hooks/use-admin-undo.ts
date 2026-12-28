@@ -39,6 +39,15 @@ let applying = false
  * requests of a bulk entry end differently, the entry is split: the part that
  * was applied moves to the other stack, the part to retry stays, the rest goes.
  *
+ * User actions (the Users page) need the admin's password to have been
+ * confirmed recently. When the server refuses a request for that reason (a
+ * 400 that says so in its body), the entry is never removed: it is kept like
+ * a failure that may pass on a retry, nothing is reported as an error, and
+ * `tryUndo` / `tryRedo` resolve to true: the caller asks for the password and
+ * calls again (`useReauthGate` does both). In every other case they resolve to
+ * false. `handleUndo` / `handleRedo` are the same without that answer, for
+ * pages whose actions need no confirmation.
+ *
  * @param scope - What this page can apply; null while that is not known yet
  * @param tabId - Sent as `X-Tab-Id` so the originating tab skips its own SSE echo
  */
@@ -49,7 +58,7 @@ export function useAdminUndo(scope: AdminUndoScope | null, tabId?: string) {
     scope?.kind === 'project' ? scope.projectId : scope?.kind === 'user' ? scope.userId : null
 
   const apply = useCallback(
-    async (direction: AdminUndoDirection) => {
+    async (direction: AdminUndoDirection): Promise<boolean> => {
       const current: AdminUndoScope | null =
         kind === 'users'
           ? { kind }
@@ -58,20 +67,17 @@ export function useAdminUndo(scope: AdminUndoScope | null, tabId?: string) {
             : kind === 'user' && scopeId
               ? { kind, userId: scopeId }
               : null
-      if (!current || applying) return
+      if (!current || applying) return false
 
       const store = useAdminUndoStore.getState()
       const inScope = (action: AdminUndoAction) => isActionInScope(action, current)
       const action = direction === 'undo' ? store.takeUndo(inScope) : store.takeRedo(inScope)
-      if (!action) return
+      if (!action) return false
 
       applying = true
       try {
-        const { applied, failed, removed, message, projectIds } = await applyAdminAction(
-          action,
-          direction,
-          tabId ?? getTabId(),
-        )
+        const { applied, failed, removed, message, reauthRequired, projectIds } =
+          await applyAdminAction(action, direction, tabId ?? getTabId())
 
         if (failed) {
           // Keep what failed where it was, so it is neither lost nor shown as done
@@ -99,8 +105,12 @@ export function useAdminUndo(scope: AdminUndoScope | null, tabId?: string) {
           }
         }
 
-        if (failed || removed) showToast.error(message)
-        else showToast.success(message)
+        // No message: the action only waits for the password to be confirmed
+        if (message) {
+          if (failed || removed) showToast.error(message)
+          else showToast.success(message)
+        }
+        return reauthRequired
       } finally {
         applying = false
       }
@@ -108,10 +118,17 @@ export function useAdminUndo(scope: AdminUndoScope | null, tabId?: string) {
     [queryClient, tabId, kind, scopeId],
   )
 
-  const handleUndo = useCallback(() => apply('undo'), [apply])
-  const handleRedo = useCallback(() => apply('redo'), [apply])
+  const handleUndo = useCallback(async () => {
+    await apply('undo')
+  }, [apply])
+  const handleRedo = useCallback(async () => {
+    await apply('redo')
+  }, [apply])
+  // The same, resolving to whether a password confirmation is needed first
+  const tryUndo = useCallback(() => apply('undo'), [apply])
+  const tryRedo = useCallback(() => apply('redo'), [apply])
 
-  return { handleUndo, handleRedo }
+  return { handleUndo, handleRedo, tryUndo, tryRedo }
 }
 
 /**

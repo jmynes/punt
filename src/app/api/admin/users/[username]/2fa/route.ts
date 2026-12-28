@@ -6,19 +6,20 @@ import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
 import { projectEvents } from '@/lib/events'
-import { verifyPassword } from '@/lib/password'
-import { decryptTotpSecret, verifyTotpToken } from '@/lib/totp'
+import { requireReauth } from '@/lib/reauth'
 
 const reset2faSchema = z.object({
   password: z.string().min(1, 'Password is required'),
   totpCode: z.string().optional(),
+  isRecoveryCode: z.boolean().optional(),
 })
 
 /**
  * DELETE /api/admin/users/[username]/2fa - Admin reset user's 2FA
  * Disables 2FA and clears all TOTP data for the specified user.
  * Requires admin password confirmation and, if the admin has 2FA enabled,
- * a valid TOTP code from the admin.
+ * a code from the admin (an authenticator code, or a recovery code with
+ * `isRecoveryCode: true`). The code is used up by the request.
  */
 export async function DELETE(
   request: Request,
@@ -48,45 +49,11 @@ export async function DELETE(
       return validationError(parsed)
     }
 
-    const { password, totpCode } = parsed.data
+    const { password, totpCode, isRecoveryCode } = parsed.data
 
-    // Verify the admin's password
-    const adminUser = await db.user.findUnique({
-      where: { id: admin.id },
-      select: {
-        passwordHash: true,
-        totpEnabled: true,
-        totpSecret: true,
-      },
-    })
-
-    if (!adminUser?.passwordHash) {
-      return NextResponse.json({ error: 'Unable to verify admin credentials' }, { status: 400 })
-    }
-
-    const isValidPassword = await verifyPassword(password, adminUser.passwordHash)
-    if (!isValidPassword) {
-      return NextResponse.json({ error: 'Incorrect password' }, { status: 401 })
-    }
-
-    // If the admin has 2FA enabled, require a valid TOTP code
-    if (adminUser.totpEnabled && adminUser.totpSecret) {
-      if (!totpCode) {
-        return NextResponse.json(
-          { error: 'Two-factor authentication code is required' },
-          { status: 400 },
-        )
-      }
-
-      const secret = decryptTotpSecret(adminUser.totpSecret)
-      const isValidTotp = verifyTotpToken(totpCode, secret)
-      if (!isValidTotp) {
-        return NextResponse.json(
-          { error: 'Invalid two-factor authentication code' },
-          { status: 401 },
-        )
-      }
-    }
+    // Verify the admin's password and second factor
+    const denied = await requireReauth(request, admin, { password, totpCode, isRecoveryCode })
+    if (denied) return denied
 
     // Find the target user
     const targetUser = await db.user.findFirst({

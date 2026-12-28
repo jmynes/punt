@@ -17,11 +17,12 @@ vi.mock('@/lib/auth-helpers', () => ({
 }))
 
 vi.mock('@/lib/rate-limit', () => ({
-  consumeRateLimit: vi
-    .fn()
-    .mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() }),
+  consumeRateLimit: vi.fn(),
   getClientIp: vi.fn().mockReturnValue('127.0.0.1'),
 }))
+
+/** An allowed request. `refund` is what the password confirmation calls when the password is right. */
+const ALLOWED = { allowed: true, remaining: 10, resetAt: new Date(), refund: async () => {} }
 
 vi.mock('@/lib/password', () => ({
   hashPassword: vi.fn().mockResolvedValue('new_hashed_password'),
@@ -74,7 +75,7 @@ describe('Password Change API - Authentication', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockIsDemoMode.mockReturnValue(false)
-    mockConsumeRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
+    mockConsumeRateLimit.mockResolvedValue(ALLOWED)
   })
 
   it('should require authentication', async () => {
@@ -118,7 +119,7 @@ describe('Password Change API - Current Password Verification', () => {
       isSystemAdmin: false,
       isActive: true,
     })
-    mockConsumeRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
+    mockConsumeRateLimit.mockResolvedValue(ALLOWED)
     mockDb.user.findUnique.mockResolvedValue({ passwordHash: 'current_hash' })
     mockValidatePassword.mockReturnValue({ valid: true, errors: [] })
   })
@@ -198,7 +199,7 @@ describe('Password Change API - Password Strength Validation', () => {
       isSystemAdmin: false,
       isActive: true,
     })
-    mockConsumeRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
+    mockConsumeRateLimit.mockResolvedValue(ALLOWED)
     mockDb.user.findUnique.mockResolvedValue({ passwordHash: 'current_hash' })
     // First call: auth (true), second call: same-password check (false = different password)
     mockVerifyPassword.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
@@ -321,7 +322,7 @@ describe('Password Change API - Session Invalidation', () => {
       isSystemAdmin: false,
       isActive: true,
     })
-    mockConsumeRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
+    mockConsumeRateLimit.mockResolvedValue(ALLOWED)
     mockDb.user.findUnique.mockResolvedValue({ passwordHash: 'current_hash' })
     // First call: auth (true), second call: same-password check (false = different password)
     mockVerifyPassword.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
@@ -400,7 +401,7 @@ describe('Password Change API - Input Validation', () => {
       isSystemAdmin: false,
       isActive: true,
     })
-    mockConsumeRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
+    mockConsumeRateLimit.mockResolvedValue(ALLOWED)
   })
 
   it('should reject missing currentPassword', async () => {

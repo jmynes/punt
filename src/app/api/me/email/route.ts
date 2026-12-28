@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { handleApiError, uniqueConflictToNull } from '@/lib/api-utils'
+import { handleApiError, rateLimitExceeded, uniqueConflictToNull } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
 import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
@@ -15,9 +15,8 @@ import {
   TOKEN_EXPIRY,
 } from '@/lib/email'
 import { projectEvents } from '@/lib/events'
-import { verifyPassword } from '@/lib/password'
-import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
-import { reauthSecondFactorError, verifyAndConsumeSecondFactor } from '@/lib/second-factor'
+import { consumeRateLimit } from '@/lib/rate-limit'
+import { requireReauth } from '@/lib/reauth'
 
 const updateEmailSchema = z.object({
   email: z.string().email('Invalid email address'),
@@ -25,51 +24,6 @@ const updateEmailSchema = z.object({
   totpCode: z.string().optional(),
   isRecoveryCode: z.boolean().optional(),
 })
-
-async function verifyReauth(
-  userId: string,
-  password: string,
-  totpCode?: string,
-  isRecoveryCode?: boolean,
-): Promise<NextResponse | null> {
-  const user = await db.user.findUnique({
-    where: { id: userId },
-    select: {
-      passwordHash: true,
-      totpEnabled: true,
-      totpSecret: true,
-    },
-  })
-
-  if (!user?.passwordHash) {
-    return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
-  }
-
-  const isValidPassword = await verifyPassword(password, user.passwordHash)
-  if (!isValidPassword) {
-    return NextResponse.json({ error: 'Invalid password' }, { status: 401 })
-  }
-
-  // If 2FA is enabled, require TOTP code or recovery code
-  if (user.totpEnabled && user.totpSecret) {
-    if (!totpCode) {
-      return NextResponse.json({ error: '2FA code required', requires2fa: true }, { status: 401 })
-    }
-
-    // Verifying a code and using it up is one atomic step, shared by every
-    // route: one code authorises one request (see second-factor.ts)
-    const secondFactor = await verifyAndConsumeSecondFactor(
-      userId,
-      totpCode,
-      isRecoveryCode ? 'recovery' : 'totp',
-    )
-    if (!secondFactor.ok) {
-      return reauthSecondFactorError(secondFactor)
-    }
-  }
-
-  return null // Success
-}
 
 // PATCH /api/me/email - Update email address (requires password confirmation)
 export async function PATCH(request: Request) {
@@ -96,20 +50,10 @@ export async function PATCH(request: Request) {
 
     const currentUser = await requireAuth()
 
-    // Rate limiting - prevents brute force password guessing via email change
-    const ip = getClientIp(request)
-    const rateLimit = await consumeRateLimit(ip, 'me/email')
+    // Rate limiting, per user: the request headers are no identity
+    const rateLimit = await consumeRateLimit(currentUser.id, 'me/email')
     if (!rateLimit.allowed) {
-      return NextResponse.json(
-        { error: 'Too many requests. Please try again later.' },
-        {
-          status: 429,
-          headers: {
-            'X-RateLimit-Remaining': String(rateLimit.remaining),
-            'X-RateLimit-Reset': rateLimit.resetAt.toISOString(),
-          },
-        },
-      )
+      return rateLimitExceeded(rateLimit)
     }
 
     const body = await request.json()
@@ -124,7 +68,11 @@ export async function PATCH(request: Request) {
     const { email, password, totpCode, isRecoveryCode } = parsed.data
 
     // Verify password and 2FA
-    const authError = await verifyReauth(currentUser.id, password, totpCode, isRecoveryCode)
+    const authError = await requireReauth(request, currentUser, {
+      password,
+      totpCode,
+      isRecoveryCode,
+    })
     if (authError) return authError
 
     // Check if email is the same

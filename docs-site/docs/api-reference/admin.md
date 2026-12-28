@@ -72,13 +72,14 @@ POST /api/admin/users
 | `password` | string | Yes | New user's password |
 | `isSystemAdmin` | boolean | No | Grant admin privileges |
 | `confirmPassword` | string | Yes | Your admin password for confirmation |
+| `totpCode` | string | If you have 2FA | Your 2FA code (with `isRecoveryCode: true` for a recovery code) |
 
 ### Get User
 
-Get a specific user by ID.
+Get a specific user by username.
 
 ```http
-GET /api/admin/users/[userId]
+GET /api/admin/users/[username]
 ```
 
 ### Update User
@@ -86,7 +87,7 @@ GET /api/admin/users/[userId]
 Update user details.
 
 ```http
-PATCH /api/admin/users/[userId]
+PATCH /api/admin/users/[username]
 ```
 
 #### Request Body
@@ -96,11 +97,43 @@ PATCH /api/admin/users/[userId]
   "name": "Updated Name",
   "email": "newemail@example.com",
   "isSystemAdmin": true,
-  "isActive": false
+  "isActive": false,
+  "confirmPassword": "YourAdminPassword"
 }
 ```
 
 All fields are optional. Only include fields you want to update.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `name` | string | Display name |
+| `email` | string | Email address, must be unique |
+| `isSystemAdmin` | boolean | Grant or remove admin privileges |
+| `isActive` | boolean | Enable or disable the account |
+| `password` | string | Set a new password for the user |
+| `confirmPassword` | string | Your own password (see below) |
+| `totpCode` | string | Your 2FA code, if your account has 2FA enabled |
+| `isRecoveryCode` | boolean | `true` when `totpCode` is one of your recovery codes |
+
+#### Confirmation
+
+Changing `isSystemAdmin`, `isActive` or `password` requires you to confirm your
+own credentials. There is no way to opt out of this in the request.
+
+- `isSystemAdmin` and `isActive`: send `confirmPassword` (and `totpCode` if you
+  have 2FA) with the request, **or** confirm once with
+  [`POST /api/me/reauth`](#confirm-credentials-for-a-batch) and send the changes
+  without credentials while that confirmation is valid.
+- `password`: `confirmPassword` (and `totpCode`) must be in the request itself.
+
+A request without the confirmation it needs is answered with:
+
+```json
+{
+  "error": "Password is required to confirm this action",
+  "reauthRequired": true
+}
+```
 
 #### Restrictions
 
@@ -108,13 +141,63 @@ All fields are optional. Only include fields you want to update.
 - Cannot disable your own account
 - Cannot delete your own account
 
+### Confirm Credentials for a Batch
+
+Confirm your password once, then make several user changes (bulk enable/disable,
+bulk make/remove admin, undo and redo) without sending it with each one.
+
+```http
+POST /api/me/reauth
+```
+
+#### Request Body
+
+```json
+{
+  "purpose": "admin-users",
+  "password": "YourAdminPassword",
+  "totpCode": "123456"
+}
+```
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `purpose` | string | Yes | `admin-users` (system admins only) |
+| `password` | string | Yes | Your password |
+| `totpCode` | string | If you have 2FA | A code from your authenticator app, or a recovery code |
+| `isRecoveryCode` | boolean | No | `true` when `totpCode` is a recovery code |
+
+#### Response
+
+```json
+{
+  "success": true,
+  "purpose": "admin-users",
+  "expiresAt": "2026-01-15T10:35:00.000Z"
+}
+```
+
+The response sets an HTTP-only, `SameSite=Strict` cookie. Until `expiresAt`
+(5 minutes after the confirmation; it is not extended by use),
+`PATCH /api/admin/users/[username]` accepts `isSystemAdmin` and `isActive`
+changes from the same browser session without credentials.
+
+- The confirmation is valid only for the user and the browser session that made
+  it. It ends when you sign out and when your password is changed or reset.
+- It needs a browser session: a request authenticated with an API key alone gets
+  `400`, and must send `confirmPassword` with each change instead.
+- It does not cover creating or deleting users, resetting a password or 2FA, or
+  the database operations: those need the credentials in the request every time.
+
 ### Delete User
 
 Permanently delete a user.
 
 ```http
-DELETE /api/admin/users/[userId]
+DELETE /api/admin/users/[username]?permanent=true
 ```
+
+Without `permanent=true` the account is disabled instead of deleted.
 
 #### Request Body
 
@@ -123,6 +206,8 @@ DELETE /api/admin/users/[userId]
   "confirmPassword": "YourAdminPassword"
 }
 ```
+
+Send `totpCode` (and `isRecoveryCode`) as well if your account has 2FA enabled.
 
 :::danger
 User deletion is permanent and removes all user data.

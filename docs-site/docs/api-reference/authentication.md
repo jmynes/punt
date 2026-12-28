@@ -133,7 +133,8 @@ The session cookie is cleared and the user is redirected to the callback URL.
 
 ## Verify Credentials
 
-Check if credentials are valid without creating a session.
+Check your own password without changing anything. Requires a system admin
+session; it checks the password of the signed-in user.
 
 ```http
 POST /api/auth/verify-credentials
@@ -143,23 +144,23 @@ POST /api/auth/verify-credentials
 
 ```json
 {
-  "username": "johndoe",
   "password": "SecurePass123"
 }
 ```
+
+`username` is optional; when sent, it must be your own.
 
 ### Response
 
 ```json
 {
-  "valid": true,
-  "user": {
-    "id": "clx1abc123",
-    "username": "johndoe",
-    "name": "John Doe"
-  }
+  "verified": true
 }
 ```
+
+A wrong password is answered with `401`. Wrong passwords count toward the limit
+that all password confirmations share (5 failed attempts per 15 minutes per
+user); after that the answer is `429`.
 
 ## User Profile Endpoints
 

@@ -15,6 +15,9 @@ export const RATE_LIMITS = {
   'auth/reset-password': { limit: 5, windowMs: 15 * 60 * 1000 }, // 5 attempts per 15 min
   'auth/send-verification': { limit: 3, windowMs: 60 * 60 * 1000 }, // 3 per hour per user
   'auth/verify-email': { limit: 10, windowMs: 15 * 60 * 1000 }, // 10 per 15 min per IP
+  // Failed password or 2FA confirmations before a sensitive action, per user,
+  // shared by every route that calls requireReauth() (see reauth.ts)
+  'auth/reauth': { limit: 5, windowMs: 15 * 60 * 1000 },
   'admin/users': { limit: 20, windowMs: 60 * 1000 }, // 20 per minute
   'admin/email-test': { limit: 5, windowMs: 15 * 60 * 1000 }, // 5 test emails per 15 min
   'auth/2fa': { limit: 5, windowMs: 15 * 60 * 1000 }, // 5 failed TOTP attempts per 15 min
