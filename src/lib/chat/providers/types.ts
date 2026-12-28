@@ -2,6 +2,8 @@
  * Chat provider types and interfaces
  */
 
+import type { AgentContext } from '@/lib/audit'
+
 export interface ChatMessage {
   role: 'user' | 'assistant'
   content: string
@@ -26,6 +28,11 @@ export interface ChatProviderParams {
   messages: ChatMessage[]
   context?: ChatContext
   userId: string
+  /**
+   * The `requireAuth()` user when the chat request was made with an agent's
+   * API key: what the tools write is attributed to that agent.
+   */
+  agent?: AgentContext | null
   systemPrompt: string
   onEvent: (event: StreamEvent) => void
 }

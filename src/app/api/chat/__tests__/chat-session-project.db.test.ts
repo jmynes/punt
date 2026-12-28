@@ -28,15 +28,19 @@ vi.mock('@/lib/auth-helpers', async (importOriginal) => {
   }
 })
 
+// What the route handed the provider on the last call
+const provider = vi.hoisted(() => ({ params: null as Record<string, unknown> | null }))
+
 // A provider that answers one line and stops: no model is called
 vi.mock('@/lib/chat/providers', () => ({
   getUserProvider: vi.fn(async () => ({
     id: 'anthropic',
     name: 'Test provider',
     isConfigured: async () => true,
-    sendMessage: async ({ onEvent }: { onEvent: (event: unknown) => void }) => {
-      onEvent({ type: 'text', content: 'Hello' })
-      onEvent({ type: 'done' })
+    sendMessage: async (params: { onEvent: (event: unknown) => void }) => {
+      provider.params = params
+      params.onEvent({ type: 'text', content: 'Hello' })
+      params.onEvent({ type: 'done' })
     },
   })),
 }))
@@ -150,6 +154,20 @@ describe('POST /api/chat: the project recorded on a new session', () => {
     const { sessions } = await chat(ADMIN, THEIRS.id)
 
     expect(sessions[0].projectId).toBe(THEIRS.id)
+  })
+
+  it('tells the provider who is chatting, and through which agent', async () => {
+    // A request made with an agent's API key: requireAuth() names the agent
+    const viaAgent = { ...MEMBER, agentId: 'agent-1', agentName: 'Claude' }
+
+    await chat(viaAgent, MINE.id)
+
+    // The tools the provider runs act for this user and attribute their
+    // writes to this agent (executeTool reads nothing else of it)
+    expect(provider.params).toMatchObject({
+      userId: MEMBER.id,
+      agent: { agentId: 'agent-1', agentName: 'Claude' },
+    })
   })
 
   it('records no project when none is given', async () => {
