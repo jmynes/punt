@@ -680,6 +680,7 @@ export async function importDatabase(
             agentGuidance,
             monorepoPath,
             webhookSecret,
+            acceptUnsignedWebhooks,
             ...projectData
           } = project
           const projCreateData: Record<string, unknown> = {
@@ -699,6 +700,9 @@ export async function importDatabase(
           if (existingColumns.has('agentGuidance')) projCreateData.agentGuidance = agentGuidance
           if (existingColumns.has('monorepoPath')) projCreateData.monorepoPath = monorepoPath
           if (existingColumns.has('webhookSecret')) projCreateData.webhookSecret = webhookSecret
+          // An export from before the setting existed has none: the column default (off) applies
+          if (existingColumns.has('acceptUnsignedWebhooks') && acceptUnsignedWebhooks !== undefined)
+            projCreateData.acceptUnsignedWebhooks = acceptUnsignedWebhooks
           if (existingColumns.has('environmentBranches'))
             projCreateData.environmentBranches = environmentBranches
               ? (environmentBranches as Prisma.InputJsonValue)

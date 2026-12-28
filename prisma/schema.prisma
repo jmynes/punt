@@ -246,6 +246,9 @@ model Project {
   environmentBranches Json?   // JSON array of {id, environment, branchName} objects
   webhookSecret       String? // Secret for verifying GitHub/GitLab webhook signatures
   commitPatterns      Json?   // JSON array of custom commit patterns for webhook processing
+  // Without a webhook secret, webhook requests are rejected unless this is on.
+  // Opt-in: an unsigned request can be sent by anyone who knows the repository URL.
+  acceptUnsignedWebhooks Boolean @default(false)
 
   columns        Column[]
   tickets        Ticket[]

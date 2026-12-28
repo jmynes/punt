@@ -51,6 +51,9 @@ const updateRepositorySchema = z.object({
   // Webhook secret actions
   generateWebhookSecret: z.boolean().optional(), // Generate new secret
   clearWebhookSecret: z.boolean().optional(), // Remove secret
+  // Process webhook requests that carry no signature, for a project without a
+  // secret. Off by default: see src/app/api/webhooks/github/route.ts
+  acceptUnsignedWebhooks: z.boolean().optional(),
 })
 
 /**
@@ -86,6 +89,7 @@ export async function GET(
         monorepoPath: true,
         environmentBranches: true,
         webhookSecret: true,
+        acceptUnsignedWebhooks: true,
         commitPatterns: true,
       },
     })
@@ -117,6 +121,7 @@ export async function GET(
       commitPatterns,
       // Webhook integration (only expose whether secret exists, not the secret itself)
       hasWebhookSecret: !!project.webhookSecret,
+      acceptUnsignedWebhooks: project.acceptUnsignedWebhooks,
       // Effective values (project settings with system defaults as fallback)
       effectiveBranchTemplate: project.branchTemplate ?? systemSettings.defaultBranchTemplate,
       effectiveAgentGuidance: project.agentGuidance ?? systemSettings.defaultAgentGuidance,
@@ -180,6 +185,10 @@ export async function PATCH(
       dbData.commitPatterns = updates.commitPatterns ?? Prisma.DbNull
     }
 
+    if (updates.acceptUnsignedWebhooks !== undefined) {
+      dbData.acceptUnsignedWebhooks = updates.acceptUnsignedWebhooks
+    }
+
     // Handle webhook secret actions
     let newWebhookSecret: string | null = null
     if (updates.generateWebhookSecret) {
@@ -205,6 +214,7 @@ export async function PATCH(
         monorepoPath: true,
         environmentBranches: true,
         webhookSecret: true,
+        acceptUnsignedWebhooks: true,
         commitPatterns: true,
       },
     })
@@ -228,6 +238,7 @@ export async function PATCH(
       commitPatterns: project.commitPatterns ?? null,
       // Webhook integration
       hasWebhookSecret: !!project.webhookSecret,
+      acceptUnsignedWebhooks: project.acceptUnsignedWebhooks,
       // Only return the secret when it was just generated (for copying)
       ...(newWebhookSecret ? { webhookSecret: newWebhookSecret } : {}),
       // Effective values
