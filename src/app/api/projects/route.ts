@@ -222,7 +222,11 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Project key already exists' }, { status: 400 })
     }
 
-    // Create sprint settings seeded from system defaults
+    // Create sprint settings seeded from system defaults. The story point
+    // scale is left NULL ("use the global default"): a copy of today's default
+    // would be the project's own scale, and later changes of the default
+    // would no longer reach the project. It gets a value only when someone
+    // picks a scale for the project (Project Settings > Sprints).
     await db.projectSprintSettings.create({
       data: {
         projectId: project.id,
@@ -230,7 +234,6 @@ export async function POST(request: Request) {
         autoCarryOverIncomplete: systemSettings.defaultAutoCarryOver,
         defaultStartTime: systemSettings.defaultSprintStartTime,
         defaultEndTime: systemSettings.defaultSprintEndTime,
-        storyPointScale: systemSettings.storyPointScale,
       },
     })
 
