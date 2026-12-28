@@ -7,7 +7,17 @@
  * Only when every dragged card is in the target column is the drop a reorder.
  */
 
-import { columnIndexOfDrop } from '@/lib/ticket-order'
+import { columnIndexOfDrop, placementAtIndex, type TicketPlacement } from '@/lib/ticket-order'
+
+/**
+ * A list tickets are dropped on, with its tickets as shown, top to bottom: a
+ * board column, or a section of the sprint/backlog table. The lists are given
+ * in the order the view shows them (board: left to right; table: top to bottom).
+ */
+export interface DropList {
+  id: string
+  tickets: ReadonlyArray<{ id: string }>
+}
 
 export type CardDrop =
   | {
@@ -35,7 +45,7 @@ export type CardDrop =
  * dragged cards are not on the board.
  */
 export function planCardDrop(
-  columns: ReadonlyArray<{ id: string; tickets: ReadonlyArray<{ id: string }> }>,
+  columns: ReadonlyArray<DropList>,
   draggedIds: readonly string[],
   targetColumnId: string,
   indexAmongOthers: number,
@@ -62,4 +72,45 @@ export function planCardDrop(
         ? indexAmongOthers
         : columnIndexOfDrop(targetIds, ticketIds, indexAmongOthers),
   }
+}
+
+/**
+ * The tickets of `ticketIds` that are on the lists, in the order the view
+ * shows them: first list first, then top to bottom, whatever order they were
+ * selected in.
+ */
+export function inListOrder(
+  lists: ReadonlyArray<DropList>,
+  ticketIds: readonly string[],
+): string[] {
+  const wanted = new Set(ticketIds)
+  return lists.flatMap((list) => list.tickets.filter((t) => wanted.has(t.id)).map((t) => t.id))
+}
+
+/**
+ * Where dropped tickets land: together, in the order the view shows them,
+ * next to the ticket of the target list that is at `indexAmongOthers` (counted
+ * among the tickets of the target list that are not landing). The neighbour is
+ * a ticket the user can see, so tickets the view does not show (filtered out,
+ * of another sprint) keep their side of it.
+ *
+ * The one rule for a drop, on the board (`moveTickets`, which adds the column)
+ * and in the table (`planSectionDrop`). `usable` leaves out neighbours that
+ * cannot be named to the server (tickets still being created).
+ */
+export function landingPlacement(
+  lists: ReadonlyArray<DropList>,
+  ticketIds: readonly string[],
+  targetListId: string,
+  indexAmongOthers: number,
+  usable?: (id: string) => boolean,
+): TicketPlacement {
+  const target = lists.find((list) => list.id === targetListId)
+  return placementAtIndex(
+    inListOrder(lists, ticketIds),
+    undefined,
+    target?.tickets.map((t) => t.id) ?? [],
+    indexAmongOthers,
+    usable,
+  )
 }

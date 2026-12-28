@@ -19,7 +19,6 @@ import {
   useStartSprint,
   useUpdateSprint,
   useUpdateSprintSettings,
-  useUpdateTicketSprint,
 } from '../use-sprints'
 
 vi.mock('@/lib/data-provider', () => ({ getDataProvider: vi.fn() }))
@@ -132,14 +131,6 @@ describe('sprint mutations', () => {
     result.current.mutate('s1')
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(showToast.success).toHaveBeenCalledWith('Sprint reopened')
-  })
-
-  it('useUpdateTicketSprint calls updateTicket without a toast', async () => {
-    const { result } = renderHook(() => useUpdateTicketSprint(P), { wrapper })
-    result.current.mutate({ ticketId: 't1', sprintId: 's2', order: 3 })
-    await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(provider.updateTicket).toHaveBeenCalledWith(P, 't1', { sprintId: 's2', order: 3 })
-    expect(showToast.success).not.toHaveBeenCalled()
   })
 
   it('useUpdateSprintSettings toasts success', async () => {

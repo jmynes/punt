@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { boardPlaces } from '@/lib/actions/board-places'
 import type { BoardPlaces } from '@/lib/actions/types'
 import type { ColumnWithTickets, LinkType, TicketWithRelations } from '@/types'
 
@@ -36,6 +37,13 @@ interface SprintMovedTicket {
   ticketId: string
   fromSprintId: string | null
   toSprintId: string | null
+}
+
+export interface SprintMoveRanks {
+  placesBefore: BoardPlaces
+  placesAfter: BoardPlaces
+  /** Every ticket the move ranked: the ones that changed sprint and the ones that did not */
+  rankedIds: string[]
 }
 
 interface AttachmentInfo {
@@ -96,8 +104,15 @@ type UndoAction =
       moves: MovedTicket[]
       fromColumnName: string
       toColumnName: string
-      originalColumns?: ColumnWithTickets[] // Store original column state for precise undo (before move)
-      afterColumns?: ColumnWithTickets[] // Store state after move for precise redo
+      /** Who sat where before the move: what undo puts the moved tickets back by */
+      placesBefore?: BoardPlaces
+      /** Who sat where after it: what redo applies again */
+      placesAfter?: BoardPlaces
+      /**
+       * A move made in the sprint/backlog table: undo and redo restore the
+       * rank and leave the column (the status) as it is by then
+       */
+      rankOnly?: boolean
     }
   | { type: 'paste'; tickets: PastedTicket[] }
   | {
@@ -119,6 +134,13 @@ type UndoAction =
       moves: SprintMovedTicket[]
       fromSprintName: string
       toSprintName: string
+      /**
+       * Set when the move also ranked tickets (a drop at a position, Move >
+       * Top of another section): who sat where before and after, and the
+       * tickets that were ranked. Undo and redo restore the rank with the
+       * sprint. Without it only the sprint changes.
+       */
+      ranks?: SprintMoveRanks
     }
   | {
       type: 'columnRename'
@@ -212,9 +234,12 @@ interface UndoState {
     moves: MovedTicket[],
     fromColumnName: string,
     toColumnName: string,
-    originalColumns?: ColumnWithTickets[], // Optional: store original column state for precise undo (before move)
-    afterColumns?: ColumnWithTickets[], // Optional: store state after move for precise redo
+    // A board (or its places) before and after the move. Only who sat where
+    // is kept (`boardPlaces`), not the tickets
+    placesBefore?: BoardPlaces,
+    placesAfter?: BoardPlaces,
     isRedo?: boolean,
+    rankOnly?: boolean,
   ) => void
 
   // Add an update action to the undo stack
@@ -232,6 +257,7 @@ interface UndoState {
     fromSprintName: string,
     toSprintName: string,
     isRedo?: boolean,
+    ranks?: SprintMoveRanks,
   ) => void
 
   // Add a ticket create action to the undo stack
@@ -436,9 +462,10 @@ export const useUndoStore = create<UndoState>((set, get) => ({
     moves,
     fromColumnName,
     toColumnName,
-    originalColumns,
-    afterColumns,
+    placesBefore,
+    placesAfter,
     isRedo = false,
+    rankOnly = false,
   ) => {
     console.debug(`[SessionLog] Action: Move ${isRedo ? '(Redo)' : ''}`, {
       count: moves.length,
@@ -456,18 +483,11 @@ export const useUndoStore = create<UndoState>((set, get) => ({
             moves,
             fromColumnName,
             toColumnName,
-            originalColumns: originalColumns
-              ? originalColumns.map((col) => ({
-                  ...col,
-                  tickets: col.tickets.map((t) => ({ ...t })), // Deep copy
-                }))
-              : undefined,
-            afterColumns: afterColumns
-              ? afterColumns.map((col) => ({
-                  ...col,
-                  tickets: col.tickets.map((t) => ({ ...t })), // Deep copy
-                }))
-              : undefined,
+            // Who sat where, not the tickets themselves: undo puts the moved
+            // tickets back by their neighbours (column-restore.ts)
+            placesBefore: placesBefore ? boardPlaces(placesBefore) : undefined,
+            placesAfter: placesAfter ? boardPlaces(placesAfter) : undefined,
+            ...(rankOnly && { rankOnly }),
           },
           timestamp: Date.now(),
           projectId,
@@ -504,7 +524,7 @@ export const useUndoStore = create<UndoState>((set, get) => ({
     }))
   },
 
-  pushSprintMove: (projectId, moves, fromSprintName, toSprintName, isRedo = false) => {
+  pushSprintMove: (projectId, moves, fromSprintName, toSprintName, isRedo = false, ranks) => {
     console.debug(`[SessionLog] Action: Sprint Move ${isRedo ? '(Redo)' : ''}`, {
       count: moves.length,
       from: fromSprintName,
@@ -521,6 +541,13 @@ export const useUndoStore = create<UndoState>((set, get) => ({
             moves: moves.map((m) => ({ ...m })),
             fromSprintName,
             toSprintName,
+            ...(ranks && {
+              ranks: {
+                placesBefore: boardPlaces(ranks.placesBefore),
+                placesAfter: boardPlaces(ranks.placesAfter),
+                rankedIds: [...ranks.rankedIds],
+              },
+            }),
           },
           timestamp: Date.now(),
           projectId,

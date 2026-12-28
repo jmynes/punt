@@ -22,12 +22,8 @@ import { EmptyState } from '@/components/common/empty-state'
 import { columnKeys } from '@/hooks/queries/use-tickets'
 import { useHasPermission } from '@/hooks/use-permissions'
 import { getTabId } from '@/hooks/use-realtime'
-import {
-  moveTickets as moveTicketsAction,
-  reorderTickets as reorderTicketsAction,
-} from '@/lib/actions'
+import { dropCards } from '@/lib/actions/card-drop'
 import { apiFetch } from '@/lib/base-path'
-import { planCardDrop } from '@/lib/board-drop'
 import { demoStorage, isDemoMode } from '@/lib/demo'
 import { PERMISSIONS } from '@/lib/permissions'
 import { showToast } from '@/lib/toast'
@@ -357,10 +353,25 @@ export function KanbanBoard({
       }
 
       // A reorder (every dragged card is in the target column) or a move
-      // (all of the selection lands at the drop position): src/lib/board-drop.ts
-      const drop = planCardDrop(snapshot, draggedIds, dropPosition.columnId, dropPosition.rawIndex)
+      // (all of the selection lands at the drop position), carried out by the
+      // unified action layer: optimistic update, resolution coupling, undo,
+      // toast, API persistence and error rollback (src/lib/actions/card-drop.ts)
+      const outcome = dropCards({
+        projectId,
+        columns: snapshot,
+        draggedIds,
+        targetColumnId: dropPosition.columnId,
+        indexAmongOthers: dropPosition.rawIndex,
+        isSorted: (columnId) => getColumnSort(columnId) !== 'manual',
+        tabId: getTabId(),
+      })
 
-      if (!drop) {
+      if (outcome.kind !== 'done') {
+        if (outcome.kind === 'blocked') {
+          showToast.info('Clear column sort to reorder manually', {
+            description: 'Click the sort option in the column menu to remove sorting',
+          })
+        }
         // Cleanup
         setActiveTicket(null)
         setDraggingTicketIds([])
@@ -369,42 +380,6 @@ export function KanbanBoard({
         beforeDragSnapshot.current = null
         draggedIdsRef.current = []
         return
-      }
-
-      const tabId = getTabId()
-
-      // Block reorder when column has an active sort
-      if (drop.kind === 'reorder' && getColumnSort(drop.columnId) !== 'manual') {
-        showToast.info('Clear column sort to reorder manually', {
-          description: 'Click the sort option in the column menu to remove sorting',
-        })
-        setActiveTicket(null)
-        setDraggingTicketIds([])
-        insertPositionRef.current = null
-        setInsertPosition(null)
-        beforeDragSnapshot.current = null
-        draggedIdsRef.current = []
-        return
-      }
-
-      // Delegate to unified action layer (handles optimistic update, resolution coupling,
-      // undo registration, toast, API persistence, and error rollback)
-      if (drop.kind === 'reorder') {
-        reorderTicketsAction({
-          projectId,
-          columnId: drop.columnId,
-          ticketIds: drop.ticketIds,
-          targetIndex: drop.targetIndex,
-          tabId,
-        })
-      } else {
-        moveTicketsAction({
-          projectId,
-          ticketIds: drop.ticketIds,
-          toColumnId: drop.toColumnId,
-          toIndex: drop.toIndex,
-          tabId,
-        })
       }
 
       // Cleanup

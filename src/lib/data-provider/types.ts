@@ -164,11 +164,6 @@ export interface UpdateTicketInput {
   labelIds?: string[]
 }
 
-export interface MoveTicketInput {
-  columnId: string
-  order: number
-}
-
 export interface CreateLabelInput {
   name: string
   color?: string
@@ -382,11 +377,6 @@ export interface DataProvider {
    * Throws `TicketBatchError` when refused.
    */
   restoreTickets(projectId: string, undoTokens: string[]): Promise<RestoredTickets>
-  moveTicket(
-    projectId: string,
-    ticketId: string,
-    data: MoveTicketInput,
-  ): Promise<TicketWithRelations>
 
   // Labels
   getLabels(projectId: string): Promise<LabelSummary[]>

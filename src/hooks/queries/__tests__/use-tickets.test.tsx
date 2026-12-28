@@ -365,6 +365,69 @@ describe('ticket mutations', () => {
     expect(showToast.error).toHaveBeenCalledWith('nope')
   })
 
+  describe('useUpdateTicket sends what the user changed (PUNT-466)', () => {
+    const done = () => useBoardStore.getState().getColumns(P)[1].tickets
+    const T1 = '2026-01-05T10:00:00.000Z'
+
+    it('a resolution: the board shows it coupled, the request carries the resolution alone', async () => {
+      const ticket = createMockTicket({ id: 't1', columnId: 'col-1', resolution: null })
+      seedBoard([ticket])
+      let answer: (saved: TicketWithRelations) => void = () => {}
+      provider.updateTicket.mockReturnValue(
+        new Promise<TicketWithRelations>((resolve) => {
+          answer = resolve
+        }),
+      )
+
+      const { result } = renderHook(() => useUpdateTicket(), { wrapper })
+      result.current.mutate({
+        projectId: P,
+        ticketId: 't1',
+        updates: { resolution: 'Done' },
+        previousTicket: ticket,
+      })
+
+      // At once: in Done, resolved, as the server will couple it
+      await waitFor(() => expect(done().map((t) => t.id)).toEqual(['t1']))
+      expect(done()[0].resolution).toBe('Done')
+      expect(done()[0].resolvedAt).toBeInstanceOf(Date)
+      // The column and the date are the server's to decide
+      expect(provider.updateTicket).toHaveBeenCalledWith(P, 't1', { resolution: 'Done' })
+
+      // The answer: the date the server stored replaces this browser's
+      answer({ ...ticket, columnId: 'col-2', resolution: 'Done', resolvedAt: T1 as never })
+      await waitFor(() => expect(result.current.isSuccess).toBe(true))
+      expect(done()[0].resolvedAt).toEqual(new Date(T1))
+    })
+
+    it('takes over the column the server holds the ticket in', async () => {
+      // This tab shows t1 in To Do; somebody else moved it to Done
+      const ticket = createMockTicket({ id: 't1', columnId: 'col-1', priority: 'low' })
+      seedBoard([ticket])
+      provider.updateTicket.mockResolvedValue({
+        ...ticket,
+        priority: 'high',
+        columnId: 'col-2',
+        order: 0,
+        resolution: 'Done',
+        resolvedAt: T1,
+      })
+
+      const { result } = renderHook(() => useUpdateTicket(), { wrapper })
+      result.current.mutate({
+        projectId: P,
+        ticketId: 't1',
+        updates: { priority: 'high' },
+        previousTicket: ticket,
+      })
+
+      await waitFor(() => expect(result.current.isSuccess).toBe(true))
+      expect(provider.updateTicket).toHaveBeenCalledWith(P, 't1', { priority: 'high' })
+      expect(done()).toHaveLength(1)
+      expect(done()[0]).toMatchObject({ id: 't1', priority: 'high', resolution: 'Done' })
+    })
+  })
+
   it('useDeleteTicket optimistically removes then restores on error', async () => {
     const ticket = createMockTicket({ id: 't1', columnId: 'col-1' })
     seedBoard([ticket])

@@ -57,10 +57,10 @@ import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
 import { useUndoStore } from '@/stores/undo-store'
 import type { ColumnWithTickets, TicketWithRelations } from '@/types'
-import { restoreTicketPlaces } from '../column-restore'
 import { sendTicketsToColumnEdge, sendTicketsToSectionEdge } from '../send-to-edge'
 import { moveTickets, reorderTickets, updateTickets } from '../ticket-actions'
-import { recordTicketEdit, restoreTicketEdits } from '../ticket-edits'
+import { recordTicketEdit } from '../ticket-edits'
+import { redoEdit, redoMove, undoEdit, undoMove } from '../undo-entries'
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
 
@@ -304,21 +304,10 @@ function storeTicket(name: string) {
 async function undo() {
   const entry = useUndoStore.getState().popUndo()
   if (!entry) throw new Error('nothing to undo')
-  useUndoStore.getState().pushRedo(entry)
   if (entry.action.type === 'move') {
-    if (!entry.action.originalColumns) throw new Error('expected a column snapshot')
-    await restoreTicketPlaces(
-      PROJECT_ID,
-      entry.action.originalColumns,
-      entry.action.moves,
-    ).persist()
+    expect(await undoMove(entry)).toBe(true)
   } else if (entry.action.type === 'update') {
-    await restoreTicketEdits(
-      PROJECT_ID,
-      entry.action.tickets,
-      'undo',
-      entry.action.placesBefore,
-    ).persist()
+    expect(await undoEdit(entry)).toBe(true)
   } else {
     throw new Error(`unexpected entry ${entry.action.type}`)
   }
@@ -329,25 +318,9 @@ async function redo() {
   const entry = useUndoStore.getState().popRedo()
   if (!entry) throw new Error('nothing to redo')
   if (entry.action.type === 'move') {
-    const { afterColumns, moves, fromColumnName, toColumnName } = entry.action
-    if (!afterColumns) throw new Error('expected a column snapshot')
-    const restore = restoreTicketPlaces(PROJECT_ID, afterColumns, moves)
-    useUndoStore
-      .getState()
-      .pushMove(
-        PROJECT_ID,
-        moves,
-        fromColumnName,
-        toColumnName,
-        restore.boardBefore,
-        afterColumns,
-        true,
-      )
-    await restore.persist()
+    expect(await redoMove(entry)).toBe(true)
   } else if (entry.action.type === 'update') {
-    const restore = restoreTicketEdits(PROJECT_ID, entry.action.tickets, 'redo')
-    useUndoStore.getState().pushUpdate(PROJECT_ID, entry.action.tickets, true, restore.placesBefore)
-    await restore.persist()
+    expect(await redoEdit(entry)).toBe(true)
   } else {
     throw new Error(`unexpected entry ${entry.action.type}`)
   }

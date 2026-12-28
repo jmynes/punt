@@ -12,16 +12,13 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { ticketLinkKeys } from '@/hooks/queries/use-ticket-links'
-import { columnKeys, ticketKeys, updateTicketAPI } from '@/hooks/queries/use-tickets'
+import { columnKeys, ticketKeys } from '@/hooks/queries/use-tickets'
 import { getTabId } from '@/hooks/use-realtime'
 import {
-  copyColumns,
   moveTickets as moveTicketsAction,
   pasteTickets,
   reorderTickets as reorderTicketsAction,
-  restoreTicketPlaces,
 } from '@/lib/actions'
-import { deleteActivityEntries } from '@/lib/actions/activity-utils'
 import {
   redoAttachmentAdd,
   redoAttachmentDelete,
@@ -37,7 +34,14 @@ import {
   undoPasteTickets,
   undoTicketCreate,
 } from '@/lib/actions/restore-tickets'
-import { restoreTicketEdits } from '@/lib/actions/ticket-edits'
+import {
+  redoEdit,
+  redoMove,
+  redoSprintMove,
+  undoEdit,
+  undoMove,
+  undoSprintMove,
+} from '@/lib/actions/undo-entries'
 import { apiFetch, withBasePath } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
 import { isEditableTarget } from '@/lib/keyboard-utils'
@@ -127,6 +131,12 @@ export function KeyboardShortcuts() {
   }
 
   useEffect(() => {
+    // An undo or redo the server did not save leaves the board ahead of it
+    // (the entry is back on its stack): show what is stored
+    const refetchIfNotSaved = (projectId: string) => (saved: boolean) => {
+      if (!saved) queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(projectId) })
+    }
+
     const handleKeyDown = (e: KeyboardEvent) => {
       // Don't handle shortcuts when typing in inputs
       if (isEditableTarget(e)) {
@@ -439,29 +449,9 @@ export function KeyboardShortcuts() {
           const action = entry.action
           const boardStore = useBoardStore.getState()
           // Take back the fields the edit changed, and only those: the ticket
-          // keeps its place and whatever was changed since (ticket-edits.ts)
-          const restore = restoreTicketEdits(
-            entry.projectId,
-            action.tickets,
-            'undo',
-            action.placesBefore,
-          )
-          undoStore.pushRedo(entry)
-
-          // Persist undo to database
-          ;(async () => {
-            try {
-              // Delete activity entries from the original action
-              if (entry.activityMeta) {
-                await deleteActivityEntries(entry.projectId, entry.activityMeta)
-              }
-              await restore.persist()
-            } catch (err) {
-              console.error('Failed to persist update undo:', err)
-              // The board may be ahead of the server now: show what is stored
-              queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(entry.projectId) })
-            }
-          })()
+          // keeps its place and whatever was changed since. A request that
+          // fails puts the entry back (undo-entries.ts)
+          void undoEdit(entry).then(refetchIfNotSaved(entry.projectId))
 
           const editedKeys = action.tickets
             .map((item) => {
@@ -484,54 +474,11 @@ export function KeyboardShortcuts() {
         } else if (entry.action.type === 'move') {
           const action = entry.action
           // Put the moved tickets back where they were, on the board as it
-          // is now: what was created, deleted, edited or moved since stays
-          // (column-restore.ts)
+          // is now: what was created, deleted, edited or moved since stays.
+          // A table reorder is a move too. A request that fails puts the
+          // entry back (undo-entries.ts)
           const moveBoardStore = useBoardStore.getState()
-          const restore = action.originalColumns
-            ? restoreTicketPlaces(entry.projectId, action.originalColumns, action.moves)
-            : null
-          if (!restore) {
-            // Fallback: move tickets back one by one (legacy behavior)
-            for (const move of action.moves) {
-              moveBoardStore.moveTicket(
-                entry.projectId,
-                move.ticketId,
-                move.toColumnId,
-                move.fromColumnId,
-                0,
-              )
-            }
-          }
-
-          // Push to redo stack (same entry, will restore to afterColumns when redoing)
-          undoStore.pushRedo(entry)
-
-          // Persist move undo to database
-          ;(async () => {
-            try {
-              // Delete activity entries from the original action
-              if (entry.activityMeta) {
-                await deleteActivityEntries(entry.projectId, entry.activityMeta)
-              }
-              if (restore) {
-                // The same placements the store just applied: each moved
-                // ticket to its column and the card it sat next to (plus the
-                // resolution that goes with the column)
-                await restore.persist()
-              } else {
-                // Legacy entries without a snapshot: only the column is known
-                for (const move of action.moves) {
-                  await updateTicketAPI(entry.projectId, move.ticketId, {
-                    columnId: move.fromColumnId,
-                  })
-                }
-              }
-            } catch (err) {
-              console.error('Failed to persist move undo:', err)
-              // The board may be ahead of the server now: show what is stored
-              queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(entry.projectId) })
-            }
-          })()
+          void undoMove(entry).then(refetchIfNotSaved(entry.projectId))
 
           // Look up ticket IDs from columns
           const moveAllTickets = moveBoardStore
@@ -566,32 +513,10 @@ export function KeyboardShortcuts() {
           })
         } else if (entry.action.type === 'sprintMove') {
           const action = entry.action
-          // Undo sprint move = move tickets back to original sprint
-          const boardStore = useBoardStore.getState()
-
-          // Move tickets back to original sprint in store
-          // Clear the sprint relation object so the UI doesn't show stale sprint data
-          for (const move of action.moves) {
-            boardStore.updateTicket(entry.projectId, move.ticketId, {
-              sprintId: move.fromSprintId,
-              sprint: null,
-            })
-          }
-
-          undoStore.pushRedo(entry)
-
-          // Persist undo to database
-          ;(async () => {
-            try {
-              for (const move of action.moves) {
-                await updateTicketAPI(entry.projectId, move.ticketId, {
-                  sprintId: move.fromSprintId,
-                })
-              }
-            } catch (err) {
-              console.error('Failed to persist sprint move undo:', err)
-            }
-          })()
+          // Undo sprint move = the tickets return to their sprint and, when
+          // the move ranked them, to the rows they sat by. A request that
+          // fails puts the entry back (undo-entries.ts)
+          void undoSprintMove(entry).then(refetchIfNotSaved(entry.projectId))
 
           showUndoRedoToast('success', {
             title:
@@ -1089,18 +1014,10 @@ export function KeyboardShortcuts() {
         } else if (entry.action.type === 'update') {
           const action = entry.action
           const boardStore = useBoardStore.getState()
-          // Apply the edited fields again, and only those (ticket-edits.ts)
-          const restore = restoreTicketEdits(entry.projectId, action.tickets, 'redo')
-          // Persist redo to database
-          ;(async () => {
-            try {
-              await restore.persist()
-            } catch (err) {
-              console.error('Failed to persist update redo:', err)
-              // The board may be ahead of the server now: show what is stored
-              queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(entry.projectId) })
-            }
-          })()
+          // Apply the edited fields again, and only those. Undoing it again
+          // returns a ticket the redo moved to where it is now. A request
+          // that fails puts the entry back (undo-entries.ts)
+          void redoEdit(entry).then(refetchIfNotSaved(entry.projectId))
 
           const swappedTickets = action.tickets.map((item) => ({
             ticketId: item.ticketId,
@@ -1125,52 +1042,12 @@ export function KeyboardShortcuts() {
             description: swappedTickets.length === 1 ? editedKeys[0] : editedKeys.join(', '),
             duration: 3000,
           })
-
-          // Undoing it again returns a ticket the redo moved to where it is now
-          redoStore.pushUpdate(entry.projectId, swappedTickets, true, restore.placesBefore)
         } else if (entry.action.type === 'move') {
           const action = entry.action
           const boardStore = useBoardStore.getState()
-          // Apply the move again on the board as it is now (column-restore.ts)
-          const restore = action.afterColumns
-            ? restoreTicketPlaces(entry.projectId, action.afterColumns, action.moves)
-            : null
-          const currentStateBeforeRedo =
-            restore?.boardBefore ?? copyColumns(boardStore.getColumns(entry.projectId))
-
-          if (!restore) {
-            for (const move of action.moves) {
-              boardStore.moveTicket(
-                entry.projectId,
-                move.ticketId,
-                move.fromColumnId,
-                move.toColumnId,
-                0,
-              )
-            }
-          }
-          // Persist move redo to database
-          ;(async () => {
-            try {
-              if (restore) {
-                // The same placements the store just applied: each moved
-                // ticket to the column and the neighbour the move gave it
-                // (plus the resolution that goes with the column)
-                await restore.persist()
-              } else {
-                // Legacy entries without a snapshot: only the column is known
-                for (const move of action.moves) {
-                  await updateTicketAPI(entry.projectId, move.ticketId, {
-                    columnId: move.toColumnId,
-                  })
-                }
-              }
-            } catch (err) {
-              console.error('Failed to persist move redo:', err)
-              // The board may be ahead of the server now: show what is stored
-              queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(entry.projectId) })
-            }
-          })()
+          // Apply the move again on the board as it is now. A request that
+          // fails puts the entry back (undo-entries.ts)
+          void redoMove(entry).then(refetchIfNotSaved(entry.projectId))
 
           const allTickets = boardStore.getColumns(entry.projectId).flatMap((col) => col.tickets)
           const movedKeys = action.moves
@@ -1189,18 +1066,6 @@ export function KeyboardShortcuts() {
                 : `${movedKeys.join(', ')} moved to ${action.toColumnName}`,
             duration: getEffectiveDuration(5000),
           })
-
-          useUndoStore
-            .getState()
-            .pushMove(
-              entry.projectId,
-              action.moves,
-              action.toColumnName,
-              action.fromColumnName,
-              currentStateBeforeRedo,
-              action.afterColumns,
-              true,
-            )
         } else if (entry.action.type === 'paste') {
           // Redo paste = bring the pasted tickets back under the numbers they
           // had. Holds the lock until the server has answered: a failed redo
@@ -1216,28 +1081,10 @@ export function KeyboardShortcuts() {
           })
         } else if (entry.action.type === 'sprintMove') {
           const action = entry.action
-          // Redo sprint move = move tickets to target sprint again
-          const boardStore = useBoardStore.getState()
-
-          // Clear the sprint relation object so the UI doesn't show stale sprint data
-          for (const move of action.moves) {
-            boardStore.updateTicket(entry.projectId, move.ticketId, {
-              sprintId: move.toSprintId,
-              sprint: null,
-            })
-          }
-          // Persist redo to database
-          ;(async () => {
-            try {
-              for (const move of action.moves) {
-                await updateTicketAPI(entry.projectId, move.ticketId, {
-                  sprintId: move.toSprintId,
-                })
-              }
-            } catch (err) {
-              console.error('Failed to persist sprint move redo:', err)
-            }
-          })()
+          // Redo sprint move = the tickets go to the target sprint again,
+          // and to the rank the move gave them. A request that fails puts
+          // the entry back (undo-entries.ts)
+          void redoSprintMove(entry).then(refetchIfNotSaved(entry.projectId))
 
           showUndoRedoToast('success', {
             title:
@@ -1245,14 +1092,6 @@ export function KeyboardShortcuts() {
             description: `Moved to ${action.toSprintName}`,
             duration: getEffectiveDuration(5000),
           })
-
-          redoStore.pushSprintMove(
-            entry.projectId,
-            action.moves,
-            action.fromSprintName,
-            action.toSprintName,
-            true,
-          )
         } else if (entry.action.type === 'columnCreate') {
           const action = entry.action
           // Redo column create: recreate column and move tickets back into it

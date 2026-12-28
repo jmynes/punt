@@ -1,0 +1,266 @@
+/**
+ * Ctrl+Z / Ctrl+Y for moves and field edits, with the server replaced by a
+ * mock: what happens to the board and to the two stacks when the request
+ * works, and when it does not (PUNT-466 #8). The same against the real route
+ * handlers: table-drop-parity.db.test.ts and undo-parity.db.test.ts.
+ */
+
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMockTicket } from '@/__tests__/utils/mocks'
+
+vi.mock('@/hooks/queries/use-tickets', () => ({ updateTicketAPI: vi.fn() }))
+vi.mock('@/lib/actions/activity-utils', () => ({ deleteActivityEntries: vi.fn() }))
+vi.mock('@/lib/demo', () => ({ isDemoMode: vi.fn(() => false) }))
+vi.mock('@/lib/toast', () => ({ showToast: { error: vi.fn(), info: vi.fn(), success: vi.fn() } }))
+
+import { updateTicketAPI } from '@/hooks/queries/use-tickets'
+import { deleteActivityEntries } from '@/lib/actions/activity-utils'
+import { showToast } from '@/lib/toast'
+import { useBoardStore } from '@/stores/board-store'
+import { type UndoEntry, useUndoStore } from '@/stores/undo-store'
+import type { ColumnWithTickets } from '@/types'
+import {
+  putBackRedoneEntry,
+  putBackUndoneEntry,
+  redoEdit,
+  redoMove,
+  undoEdit,
+  undoMove,
+  undoSprintMove,
+} from '../undo-entries'
+
+const P = 'p1'
+
+function seed() {
+  const ticket = (id: string, columnId: string, order: number) =>
+    createMockTicket({ id, columnId, order, projectId: P, priority: 'low' })
+  const all = [ticket('a', 'todo', 0), ticket('b', 'doing', 1), ticket('x', 'doing', 2)]
+  const columns = ['todo', 'doing'].map((id, order) => ({
+    id,
+    name: id,
+    order,
+    projectId: P,
+    tickets: all.filter((t) => t.columnId === id),
+  })) as ColumnWithTickets[]
+  useBoardStore.setState({ projects: { [P]: columns }, _hasHydrated: true })
+}
+
+const layout = () =>
+  Object.fromEntries(
+    useBoardStore
+      .getState()
+      .getColumns(P)
+      .map((column) => [column.id, column.tickets.map((t) => t.id)]),
+  )
+const find = (id: string) => {
+  const ticket = useBoardStore
+    .getState()
+    .getColumns(P)
+    .flatMap((column) => column.tickets)
+    .find((t) => t.id === id)
+  if (!ticket) throw new Error(`no ticket ${id}`)
+  return ticket
+}
+const stacks = () => {
+  const { undoStack, redoStack } = useUndoStore.getState()
+  return { undo: undoStack, redo: redoStack }
+}
+const pop = (from: 'undo' | 'redo'): UndoEntry => {
+  const store = useUndoStore.getState()
+  const entry = from === 'undo' ? store.popUndo() : store.popRedo()
+  if (!entry) throw new Error(`nothing to ${from}`)
+  return entry
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.mocked(updateTicketAPI).mockResolvedValue(createMockTicket())
+  useUndoStore.setState({ undoStack: [], redoStack: [], isProcessing: false })
+  seed()
+})
+
+describe('a move entry that only knows the columns', () => {
+  // b was moved from To Do to In Progress; the entry holds no places
+  beforeEach(() => {
+    useUndoStore
+      .getState()
+      .pushMove(P, [{ ticketId: 'b', fromColumnId: 'todo', toColumnId: 'doing' }], 'todo', 'doing')
+  })
+
+  it('undo returns the ticket to its column, on the board and on the server', async () => {
+    const entry = pop('undo')
+
+    expect(await undoMove(entry)).toBe(true)
+
+    expect(layout()).toEqual({ todo: ['b', 'a'], doing: ['x'] })
+    expect(updateTicketAPI).toHaveBeenCalledWith(P, 'b', { columnId: 'todo' })
+    expect(stacks()).toEqual({ undo: [], redo: [entry] })
+    expect(showToast.error).not.toHaveBeenCalled()
+  })
+
+  it('redo moves it again, and registers the undo of that', async () => {
+    const entry = pop('undo')
+    await undoMove(entry)
+    vi.mocked(updateTicketAPI).mockClear()
+
+    expect(await redoMove(pop('redo'))).toBe(true)
+
+    expect(layout()).toEqual({ todo: ['a'], doing: ['b', 'x'] })
+    expect(updateTicketAPI).toHaveBeenCalledWith(P, 'b', { columnId: 'doing' })
+    expect(stacks().redo).toEqual([])
+    expect(stacks().undo.map((e) => e.action.type)).toEqual(['move'])
+  })
+
+  it('a failed undo: the entry is back on the undo stack and the user is told', async () => {
+    vi.mocked(updateTicketAPI).mockRejectedValue(new Error('offline'))
+    const entry = pop('undo')
+
+    expect(await undoMove(entry)).toBe(false)
+
+    expect(stacks()).toEqual({ undo: [entry], redo: [] })
+    expect(showToast.error).toHaveBeenCalledWith('Could not undo the move', {
+      description: 'The server did not save it. Press Ctrl+Z to try again.',
+    })
+  })
+
+  it('a failed redo: the entry is back on the redo stack, and no undo entry is left of it', async () => {
+    const entry = pop('undo')
+    await undoMove(entry)
+    vi.mocked(updateTicketAPI).mockRejectedValue(new Error('offline'))
+
+    expect(await redoMove(pop('redo'))).toBe(false)
+
+    expect(stacks()).toEqual({ undo: [], redo: [entry] })
+    expect(showToast.error).toHaveBeenCalledWith('Could not redo the move', {
+      description: 'The server did not save it. Press Ctrl+Y to try again.',
+    })
+  })
+
+  it('undo takes the activity entries of the move with it', async () => {
+    const entry = { ...pop('undo'), activityMeta: { ticketId: 'b', undoToken: 'token' } }
+
+    await undoMove(entry)
+
+    expect(deleteActivityEntries).toHaveBeenCalledWith(P, entry.activityMeta)
+  })
+})
+
+describe('an edit entry', () => {
+  // a's priority was changed from low to high
+  beforeEach(() => {
+    const before = find('a')
+    useBoardStore.getState().updateTicket(P, 'a', { priority: 'high' })
+    useUndoStore
+      .getState()
+      .pushUpdate(P, [{ ticketId: 'a', before, after: { ...before, priority: 'high' } }])
+  })
+
+  it('undo writes the previous value of the edited field, and only that', async () => {
+    const entry = pop('undo')
+
+    expect(await undoEdit(entry)).toBe(true)
+
+    expect(find('a').priority).toBe('low')
+    expect(updateTicketAPI).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(updateTicketAPI).mock.calls[0].slice(0, 3)).toEqual([
+      P,
+      'a',
+      { priority: 'low' },
+    ])
+    expect(stacks()).toEqual({ undo: [], redo: [entry] })
+  })
+
+  it('a failed undo: the entry is back on the undo stack and the user is told', async () => {
+    vi.mocked(updateTicketAPI).mockRejectedValue(new Error('offline'))
+    const entry = pop('undo')
+
+    expect(await undoEdit(entry)).toBe(false)
+
+    expect(stacks()).toEqual({ undo: [entry], redo: [] })
+    expect(showToast.error).toHaveBeenCalledWith('Could not undo the change', {
+      description: 'The server did not save it. Press Ctrl+Z to try again.',
+    })
+  })
+
+  it('redo applies it again; a failed redo stays on the redo stack', async () => {
+    const entry = pop('undo')
+    await undoEdit(entry)
+
+    vi.mocked(updateTicketAPI).mockRejectedValue(new Error('offline'))
+    expect(await redoEdit(pop('redo'))).toBe(false)
+    expect(stacks()).toEqual({ undo: [], redo: [entry] })
+    expect(showToast.error).toHaveBeenCalledWith('Could not redo the change', {
+      description: 'The server did not save it. Press Ctrl+Y to try again.',
+    })
+
+    vi.mocked(updateTicketAPI).mockResolvedValue(createMockTicket())
+    expect(await redoEdit(pop('redo'))).toBe(true)
+    expect(find('a').priority).toBe('high')
+    expect(stacks().redo).toEqual([])
+    expect(stacks().undo.map((e) => e.action.type)).toEqual(['update'])
+  })
+
+  it('undo takes the activity entries of the edit with it', async () => {
+    const entry = { ...pop('undo'), activityMeta: { ticketId: 'a', undoToken: 'token' } }
+
+    await undoEdit(entry)
+
+    expect(deleteActivityEntries).toHaveBeenCalledWith(P, entry.activityMeta)
+  })
+})
+
+describe('putting an entry back', () => {
+  const entry = (): UndoEntry => {
+    useUndoStore
+      .getState()
+      .pushMove(P, [{ ticketId: 'b', fromColumnId: 'todo', toColumnId: 'doing' }], 'todo', 'doing')
+    return pop('undo')
+  }
+
+  it('an undone entry returns from the redo stack to the undo stack', () => {
+    const undone = entry()
+    useUndoStore.getState().pushRedo(undone)
+
+    putBackUndoneEntry(undone)
+
+    expect(stacks()).toEqual({ undo: [undone], redo: [] })
+  })
+
+  it('an undone entry that was redone in the meantime is left alone', () => {
+    const undone = entry()
+
+    putBackUndoneEntry(undone)
+
+    expect(stacks()).toEqual({ undo: [], redo: [] })
+  })
+
+  it('a redone entry returns to the redo stack, in place of the undo entry it registered', () => {
+    const redone = entry()
+    useUndoStore.getState().pushUndo({ ...redone })
+    const registered = stacks().undo[0]
+
+    putBackRedoneEntry(redone, registered)
+
+    expect(stacks()).toEqual({ undo: [], redo: [redone] })
+  })
+
+  it('a redone entry whose undo entry is gone is left alone', () => {
+    const redone = entry()
+
+    putBackRedoneEntry(redone, undefined)
+    putBackRedoneEntry(redone, { ...redone })
+
+    expect(stacks()).toEqual({ undo: [], redo: [] })
+  })
+})
+
+describe('an entry of another type', () => {
+  it('is refused: the caller picks the function by the type of the entry', () => {
+    useUndoStore
+      .getState()
+      .pushMove(P, [{ ticketId: 'b', fromColumnId: 'todo', toColumnId: 'doing' }], 'todo', 'doing')
+
+    expect(() => undoSprintMove(pop('undo'))).toThrow('Expected a sprintMove undo entry, got move')
+  })
+})

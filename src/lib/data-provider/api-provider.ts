@@ -23,7 +23,6 @@ import {
   type DataProvider,
   type DeletedTicketReceipt,
   type ExtendSprintInput,
-  type MoveTicketInput,
   type ProjectDetail,
   type ProjectSummary,
   type ProjectWithDetails,
@@ -223,14 +222,6 @@ export class APIDataProvider implements DataProvider {
       // A repeat of a restore that already happened is answered as a success
       alreadyRestored: Array.isArray(body.alreadyRestored) ? body.alreadyRestored : [],
     }
-  }
-
-  async moveTicket(
-    projectId: string,
-    ticketId: string,
-    data: MoveTicketInput,
-  ): Promise<TicketWithRelations> {
-    return this.updateTicket(projectId, ticketId, data)
   }
 
   // ============================================================================

@@ -85,7 +85,6 @@ export type {
   DeletedTicketReceipt,
   ExtendSprintInput,
   MemberSummary,
-  MoveTicketInput,
   ProjectDetail,
   ProjectSummary,
   ProjectWithDetails,
