@@ -6,7 +6,7 @@ import { apiFetch } from '@/lib/base-path'
 import { showToast } from '@/lib/toast'
 import {
   type AdminMembershipChanges,
-  getUndoMembershipRevert,
+  getUndoMembershipOptions,
   splitUserAction,
   type UserSnapshot,
   type UserUndoAction,
@@ -114,8 +114,9 @@ export function useAdminUserUndo(tabId: string) {
               ...updates,
               skipReauth: true,
               // Undoing "Make admin" also restores the project memberships the
-              // promotion created or changed
-              ...(direction === 'undo' && getUndoMembershipRevert(action, user)),
+              // promotion created or changed; undoing "Remove admin" restores
+              // the flag only
+              ...(direction === 'undo' && getUndoMembershipOptions(action, user)),
             },
             tabId,
           ),

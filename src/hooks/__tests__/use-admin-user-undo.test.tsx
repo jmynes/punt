@@ -235,6 +235,50 @@ describe('useAdminUserUndo', () => {
     })
   })
 
+  describe('undo of "Remove admin"', () => {
+    it('restores the admin flag without re-adding project memberships', async () => {
+      useAdminUndoStore.getState().pushUserRemoveAdmin([ada])
+      const { result } = renderUndo()
+
+      await act(() => result.current.handleUndo())
+
+      expect(JSON.parse(mockApiFetch.mock.calls[0][1]?.body as string)).toEqual({
+        isSystemAdmin: true,
+        skipReauth: true,
+        keepMemberships: true,
+      })
+      expect(showToast.success).toHaveBeenCalledWith('Restored admin to 1 user (Ctrl+Y to redo)')
+    })
+
+    it('redo removes admin again with a plain request', async () => {
+      useAdminUndoStore.getState().pushUserRemoveAdmin([ada])
+      const { result } = renderUndo()
+      await act(() => result.current.handleUndo())
+      mockApiFetch.mockClear()
+
+      await act(() => result.current.handleRedo())
+
+      expect(JSON.parse(mockApiFetch.mock.calls[0][1]?.body as string)).toEqual({
+        isSystemAdmin: false,
+        skipReauth: true,
+      })
+    })
+
+    it('redo of "Make admin" is a full promotion, not a flag-only change', async () => {
+      useAdminUndoStore.getState().pushUserMakeAdmin([ada])
+      const { result } = renderUndo()
+      await act(() => result.current.handleUndo())
+      mockApiFetch.mockClear()
+
+      await act(() => result.current.handleRedo())
+
+      expect(JSON.parse(mockApiFetch.mock.calls[0][1]?.body as string)).toEqual({
+        isSystemAdmin: true,
+        skipReauth: true,
+      })
+    })
+  })
+
   describe('redo', () => {
     /** Put an entry on the redo stack the way a successful undo does. */
     async function undone(push: () => void) {

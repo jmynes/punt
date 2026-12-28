@@ -60,15 +60,22 @@ export interface UserUndoAction {
 }
 
 /**
- * Extra PATCH fields for undoing a user action for one of its users.
- * Undoing "Make admin" sends back the membership changes the promotion
- * reported, so the server removes the memberships it created and restores the
- * roles it replaced. Every other undo (including "Remove admin") sends none.
+ * Extra PATCH fields for undoing a user action for one of its users, so the
+ * undo leaves the project memberships as they were before the action:
+ *
+ * - Undoing "Make admin" sends back the membership changes the promotion
+ *   reported, so the server removes the memberships it created and restores
+ *   the roles it replaced.
+ * - Undoing "Remove admin" asks the server to keep the memberships as they
+ *   are. Removing admin did not touch them, so restoring the flag must not run
+ *   the add-to-every-project side effect of a promotion.
+ * - Every other undo sends none.
  */
-export function getUndoMembershipRevert(
+export function getUndoMembershipOptions(
   action: UserUndoAction,
   user: UserSnapshot,
-): { revertMemberships?: AdminMembershipChanges } {
+): { revertMemberships?: AdminMembershipChanges; keepMemberships?: true } {
+  if (action.type === 'userRemoveAdmin') return { keepMemberships: true }
   if (action.type !== 'userMakeAdmin' || !user.membershipChanges) return {}
   return { revertMemberships: user.membershipChanges }
 }

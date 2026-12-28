@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
-  getUndoMembershipRevert,
+  getUndoMembershipOptions,
   splitUserAction,
   type UserSnapshot,
   type UserUndoAction,
@@ -97,24 +97,28 @@ describe('undo of "Make admin"', () => {
     const promoted = { ...user, membershipChanges: firstChanges }
     const action: UserUndoAction = { type: 'userMakeAdmin', users: [promoted], timestamp: 1 }
 
-    expect(getUndoMembershipRevert(action, promoted)).toEqual({ revertMemberships: firstChanges })
+    expect(getUndoMembershipOptions(action, promoted)).toEqual({ revertMemberships: firstChanges })
   })
 
   it('sends nothing when the promotion reported no changes', () => {
     const action: UserUndoAction = { type: 'userMakeAdmin', users: [user], timestamp: 1 }
 
-    expect(getUndoMembershipRevert(action, user)).toEqual({})
+    expect(getUndoMembershipOptions(action, user)).toEqual({})
   })
 
-  it.each(['userRemoveAdmin', 'userDisable', 'userEnable'] as const)(
-    'sends nothing when undoing %s',
-    (type) => {
-      const snapshot = { ...user, membershipChanges: firstChanges }
-      const action: UserUndoAction = { type, users: [snapshot], timestamp: 1 }
+  it.each(['userDisable', 'userEnable'] as const)('sends nothing when undoing %s', (type) => {
+    const snapshot = { ...user, membershipChanges: firstChanges }
+    const action: UserUndoAction = { type, users: [snapshot], timestamp: 1 }
 
-      expect(getUndoMembershipRevert(action, snapshot)).toEqual({})
-    },
-  )
+    expect(getUndoMembershipOptions(action, snapshot)).toEqual({})
+  })
+
+  it('asks to keep the memberships as they are when undoing "Remove admin"', () => {
+    const action: UserUndoAction = { type: 'userRemoveAdmin', users: [user], timestamp: 1 }
+
+    // Restoring the flag must not add the user back to every project
+    expect(getUndoMembershipOptions(action, user)).toEqual({ keepMemberships: true })
+  })
 
   it('after a redo, the next undo reverts the memberships the redo created', () => {
     const other = { ...user, id: 'u2', username: 'grace' }
@@ -132,10 +136,10 @@ describe('undo of "Make admin"', () => {
 
     const next = useAdminUndoStore.getState().undo()
     if (next?.type !== 'userMakeAdmin') throw new Error('expected a make-admin action')
-    expect(getUndoMembershipRevert(next, next.users[0])).toEqual({
+    expect(getUndoMembershipOptions(next, next.users[0])).toEqual({
       revertMemberships: secondChanges,
     })
-    expect(getUndoMembershipRevert(next, next.users[1])).toEqual({})
+    expect(getUndoMembershipOptions(next, next.users[1])).toEqual({})
   })
 })
 
