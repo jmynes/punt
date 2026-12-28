@@ -58,18 +58,74 @@ export function assetUrl(path: string | null | undefined): string | undefined {
 }
 
 /**
+ * Called with the app-relative path (no basePath, no query string) of a
+ * same-origin request that was answered with 401.
+ */
+export type UnauthorizedListener = (requestPath: string) => void
+
+let unauthorizedListener: UnauthorizedListener | null = null
+
+/**
+ * Register the single listener that is told about 401 responses seen by
+ * `apiFetch`. The app registers `handleUnauthorizedResponse` from
+ * `@/lib/session-expiry` (see `SessionExpiryGuard` in providers.tsx); pass
+ * `null` to remove it. Kept as a registration so this module stays free of
+ * client-only imports (it is also loaded by server code).
+ */
+export function setUnauthorizedListener(listener: UnauthorizedListener | null): void {
+  unauthorizedListener = listener
+}
+
+/**
+ * App-relative path of a request, or null when it targets another origin
+ * (or cannot be resolved, e.g. on the server).
+ */
+function getAppRelativePath(input: string | URL | Request): string | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const href = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    const url = new URL(href, window.location.origin)
+    if (url.origin !== window.location.origin) return null
+    const { pathname } = url
+    if (basePath && (pathname === basePath || pathname.startsWith(`${basePath}/`))) {
+      return pathname.slice(basePath.length) || '/'
+    }
+    return pathname
+  } catch {
+    return null
+  }
+}
+
+function reportUnauthorized(target: string | URL | Request): void {
+  if (!unauthorizedListener) return
+  try {
+    const requestPath = getAppRelativePath(target)
+    if (requestPath !== null) unauthorizedListener(requestPath)
+  } catch {
+    // Reporting must never break the request that triggered it
+  }
+}
+
+/**
  * Fetch wrapper that automatically prepends basePath to relative URLs.
  * Use this instead of `fetch()` for API calls with path-only URLs.
  *
  * Absolute URLs (starting with http:// or https://) are passed through unchanged.
  *
+ * A 401 from a same-origin request is reported to the listener registered with
+ * `setUnauthorizedListener` (which signs the user out when the session really
+ * is gone). The response is returned to the caller unchanged either way.
+ *
  * @example
  * apiFetch('/api/projects')           // => fetch('/punt/api/projects')
  * apiFetch('https://example.com/api') // => fetch('https://example.com/api')
  */
-export function apiFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
-  if (typeof input === 'string' && input.startsWith('/')) {
-    return fetch(withBasePath(input), init)
-  }
-  return fetch(input, init)
+export async function apiFetch(
+  input: string | URL | Request,
+  init?: RequestInit,
+): Promise<Response> {
+  const target = typeof input === 'string' && input.startsWith('/') ? withBasePath(input) : input
+  const response = await fetch(target, init)
+  if (response.status === 401) reportUnauthorized(target)
+  return response
 }

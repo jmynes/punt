@@ -5,10 +5,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { activityKeys } from '@/hooks/queries/use-activity'
 import { roleKeys } from '@/hooks/queries/use-roles'
 import { sprintKeys } from '@/hooks/queries/use-sprints'
-import { labelKeys, ticketKeys } from '@/hooks/queries/use-tickets'
+import { columnKeys, labelKeys, ticketKeys } from '@/hooks/queries/use-tickets'
 import { withBasePath } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
-import type { LabelEvent, RoleEvent, SprintEvent, TicketEvent } from '@/lib/events'
+import type { ColumnEvent, LabelEvent, RoleEvent, SprintEvent, TicketEvent } from '@/lib/events'
 
 // Reconnection config
 const INITIAL_RECONNECT_DELAY = 1000
@@ -39,13 +39,14 @@ interface ConnectedEvent {
   userId: string
 }
 
-type SSEEvent = TicketEvent | LabelEvent | RoleEvent | SprintEvent | ConnectedEvent
+type SSEEvent = TicketEvent | LabelEvent | RoleEvent | SprintEvent | ColumnEvent | ConnectedEvent
 
 /**
  * Hook for real-time synchronization via Server-Sent Events
  *
  * Connects to the SSE endpoint for the given project and invalidates
- * React Query cache when ticket events are received from other users.
+ * React Query cache when ticket, label, role, sprint or column events are
+ * received from other tabs or users.
  *
  * In demo mode, returns 'connected' without establishing a real connection
  * since there's no server to push events.
@@ -131,6 +132,21 @@ export function useRealtime(projectId: string, enabled = true): RealtimeStatus {
           if (!isSameTab) {
             queryClient.invalidateQueries({ queryKey: sprintKeys.byProject(projectId) })
             queryClient.invalidateQueries({ queryKey: sprintKeys.active(projectId) })
+            // Ticket data carries sprint state too: completing or deleting a sprint
+            // moves its tickets (backlog / next sprint) server-side, and every ticket
+            // embeds its sprint's name and status. Only a brand-new sprint has no
+            // tickets to refresh.
+            if (data.type !== 'sprint.created') {
+              queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(projectId) })
+            }
+          }
+        } else if (data.type.startsWith('column.')) {
+          if (!isSameTab) {
+            queryClient.invalidateQueries({ queryKey: columnKeys.byProject(projectId) })
+            // Deleting a column moves its tickets to another column server-side
+            if (data.type === 'column.deleted') {
+              queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(projectId) })
+            }
           }
         }
       } catch {

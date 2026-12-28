@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { handleApiError, validationError } from '@/lib/api-utils'
 import { requireAuth, requirePermission, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
 
 const reorderColumnsSchema = z.object({
@@ -69,6 +70,18 @@ export async function POST(
         order: true,
         projectId: true,
       },
+    })
+
+    // Emit real-time event for other clients
+    // Use empty columnId since this is a bulk reorder operation
+    const tabId = request.headers.get('X-Tab-Id') || undefined
+    projectEvents.emitColumnEvent({
+      type: 'column.reordered',
+      projectId,
+      columnId: '',
+      userId: user.id,
+      tabId,
+      timestamp: Date.now(),
     })
 
     return NextResponse.json(columns)

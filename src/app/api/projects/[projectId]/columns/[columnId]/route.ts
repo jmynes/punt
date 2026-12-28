@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { handleApiError, notFoundError, validationError } from '@/lib/api-utils'
 import { requireAuth, requirePermission, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
 
 const updateColumnSchema = z.object({
@@ -78,6 +79,17 @@ export async function PATCH(
         order: true,
         projectId: true,
       },
+    })
+
+    // Emit real-time event for other clients
+    const tabId = request.headers.get('X-Tab-Id') || undefined
+    projectEvents.emitColumnEvent({
+      type: 'column.updated',
+      projectId,
+      columnId,
+      userId: user.id,
+      tabId,
+      timestamp: Date.now(),
     })
 
     return NextResponse.json(column)
@@ -171,6 +183,17 @@ export async function DELETE(
       await tx.column.delete({
         where: { id: columnId },
       })
+    })
+
+    // Emit real-time event for other clients (tickets may have moved to another column)
+    const tabId = request.headers.get('X-Tab-Id') || undefined
+    projectEvents.emitColumnEvent({
+      type: 'column.deleted',
+      projectId,
+      columnId,
+      userId: user.id,
+      tabId,
+      timestamp: Date.now(),
     })
 
     return NextResponse.json({ success: true })

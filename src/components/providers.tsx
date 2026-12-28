@@ -1,14 +1,15 @@
 'use client'
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { SessionProvider, signOut, useSession } from 'next-auth/react'
+import { SessionProvider, useSession } from 'next-auth/react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { DemoInitializer } from '@/components/demo'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useDynamicFavicon } from '@/hooks/use-dynamic-favicon'
 import { useRealtimeUsers } from '@/hooks/use-realtime-users'
-import { withBasePath } from '@/lib/base-path'
+import { setUnauthorizedListener } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
+import { handleUnauthorizedResponse, signOutToLogin } from '@/lib/session-expiry'
 
 /**
  * Component that enables real-time user profile synchronization.
@@ -24,15 +25,30 @@ function RealtimeUsersProvider({ children }: { children: ReactNode }) {
   // deleted) the server answers with a session that has no user. The cookie
   // still decodes, so the proxy keeps serving pages and sends /login back to
   // the app; signing out clears the cookie so the login page can be reached.
+  // Same exit as a 401 or an SSE notice: see src/lib/session-expiry.ts.
   const isInvalidated = status === 'authenticated' && !session?.user
   useEffect(() => {
     if (isInvalidated) {
-      signOut({ callbackUrl: withBasePath('/login') })
+      signOutToLogin()
     }
   }, [isInvalidated])
 
   // Only enable SSE when authenticated and not in demo mode
   useRealtimeUsers(status === 'authenticated' && !isInvalidated && !isDemoMode())
+  return <>{children}</>
+}
+
+/**
+ * Sends the tab to the login page when the server rejects its session
+ * (account disabled or deleted, password changed elsewhere): every 401 that
+ * `apiFetch` sees is passed to the session-expiry handler.
+ * Not mounted in demo mode, where there is no session to lose.
+ */
+function SessionExpiryGuard({ children }: { children: ReactNode }) {
+  useEffect(() => {
+    setUnauthorizedListener(handleUnauthorizedResponse)
+    return () => setUnauthorizedListener(null)
+  }, [])
   return <>{children}</>
 }
 
@@ -76,7 +92,9 @@ export function Providers({ children }: { children: ReactNode }) {
       <QueryClientProvider client={queryClient}>
         <DynamicFaviconProvider>
           <TooltipProvider delayDuration={300}>
-            <RealtimeUsersProvider>{children}</RealtimeUsersProvider>
+            <SessionExpiryGuard>
+              <RealtimeUsersProvider>{children}</RealtimeUsersProvider>
+            </SessionExpiryGuard>
           </TooltipProvider>
         </DynamicFaviconProvider>
       </QueryClientProvider>

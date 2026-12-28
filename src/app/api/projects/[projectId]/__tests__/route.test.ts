@@ -196,8 +196,10 @@ describe('DELETE /api/projects/[projectId]', () => {
     expect(projectEvents.emitProjectEvent).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'project.deleted' }),
     )
+    // Flagged as a consequence of the deletion, so members' tabs do not announce
+    // "you were removed" for a project that no longer exists
     expect(projectEvents.emitMemberEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'member.removed', memberId: 'm1' }),
+      expect.objectContaining({ type: 'member.removed', memberId: 'm1', projectDeleted: true }),
     )
   })
 
