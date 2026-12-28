@@ -36,6 +36,7 @@ Users can log in at `/login` using either:
 - Sessions are stored as JWTs in HTTP-only cookies
 - Sessions persist across browser restarts
 - Changing your password invalidates all existing sessions
+- Enabling or disabling two-factor authentication signs out your other sessions; the one you are using stays signed in
 
 ## Account Settings
 
@@ -62,6 +63,10 @@ You can permanently delete your account from the profile page:
 Account deletion is permanent and cannot be undone. All your data will be removed.
 :::
 
+What is removed with the account: your project memberships, comments, watch entries, chat history and MCP API key. Content that belongs to a project stays there without your name: tickets you reported or were assigned to, their activity history and files you attached.
+
+The only active system administrator cannot delete their account; make another user an administrator first.
+
 ## Admin Features
 
 System administrators have additional capabilities:
@@ -81,6 +86,6 @@ PUNT implements several security measures:
 |---------|-------------|
 | Password Hashing | bcryptjs with 12 salt rounds |
 | Rate Limiting | Login: 10 attempts per 15 minutes |
-| Session Invalidation | Password changes invalidate all sessions |
+| Session Invalidation | Password changes invalidate all sessions; enabling or disabling 2FA signs out all other sessions |
 | Soft Delete | Disabled accounts can be restored |
 | CSRF Protection | Built into NextAuth.js |
