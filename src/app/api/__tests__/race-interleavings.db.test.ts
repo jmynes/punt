@@ -539,6 +539,29 @@ describe('a conflicting row committed between a check and its insert', () => {
       expect(result).toEqual(gone)
     })
 
+    // The same code, another meaning: the ticket is still there, a label
+    // picked for it is not. That is a bad request, not a missing ticket.
+    it('PATCH ticket: a label picked for the ticket is deleted just before the write', async () => {
+      session.userId = ACTOR_ID
+      const LABEL = 'interleave-label'
+      await other.label.create({
+        data: { id: LABEL, name: 'doomed', color: '#123456', projectId: PROJECT_ID },
+      })
+      beforeQuery('ticket.update', () => other.label.delete({ where: { id: LABEL } }))
+
+      const result = await TICKET_PATCH(
+        jsonRequest('PATCH', { title: 'Renamed', labelIds: [LABEL] }),
+        projectParams({ ticketId: TICKET }),
+      ).then(read)
+
+      expect(interleave.fired).toBe(1)
+      expect(result).toEqual({
+        status: 400,
+        body: { error: 'One of the selected items no longer exists' },
+      })
+      expect((await other.ticket.findUnique({ where: { id: TICKET } }))?.title).toBe('One')
+    })
+
     it('PATCH /api/projects/[projectId]/repository', async () => {
       session.userId = ACTOR_ID
       beforeQuery('project.update', () => other.project.delete({ where: { id: PROJECT_ID } }))

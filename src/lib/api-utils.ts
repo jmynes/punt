@@ -9,8 +9,10 @@ import { isApiError } from '@/lib/api-errors'
  * A typed error from `@/lib/api-errors` (thrown by the auth helpers:
  * unauthenticated, forbidden, project not found) is answered with its own
  * status and message. A Prisma write to a row that no longer exists (`P2025`,
- * see `isRecordNotFoundError`) is answered with 404. Anything else is logged
- * and answered with 500.
+ * see `isRecordNotFoundError`) is answered with 404; a write that refers to
+ * another row that no longer exists (the same code, see
+ * `missingRelatedRecord`) with 400. Anything else is logged and answered
+ * with 500.
  *
  * @param error - The caught error
  * @param action - Description of the action that failed (for logging)
@@ -21,6 +23,11 @@ export function handleApiError(error: unknown, action: string): NextResponse {
     return NextResponse.json({ error: error.message }, { status: error.status })
   }
   if (isRecordNotFoundError(error)) {
+    const related = missingRelatedRecord(error)
+    if (related) {
+      console.warn(`Failed to ${action}: a related ${related.what} no longer exists (P2025)`)
+      return NextResponse.json({ error: related.message }, { status: 400 })
+    }
     // Not a server fault, but worth a trace: a wrong id in our own code looks the same
     console.warn(`Failed to ${action}: the record no longer exists (P2025)`)
     return recordNotFoundResponse()
@@ -47,9 +54,46 @@ export function handleApiError(error: unknown, action: string): NextResponse {
  * Another request can delete the row in between (two tabs deleting the same
  * label, an undo racing a delete); the write then fails with `P2025`, which is
  * the same "not found", only later. `handleApiError` answers it with 404.
+ *
+ * Prisma uses the code as well when a write connects a row that is missing
+ * while the row being written exists: see `missingRelatedRecord`.
  */
 export function isRecordNotFoundError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2025'
+}
+
+/**
+ * Tells a `P2025` about a row the write refers to (a `connect` or `set` of a
+ * label, user or sprint that was deleted after the route checked it) from one
+ * about the row being written, and says what is missing. Null for the latter,
+ * and for anything that is not a `P2025`.
+ *
+ * The code is the same for both; the metadata differs (Prisma 7 with the
+ * node-postgres adapter, pinned by `api-utils-missing-relation.db.test.ts`):
+ *
+ * - `connect`/`set` on a many-to-many relation: `{ modelName, expectedRows }`
+ *   ("Expected 2 records to be connected, found only 1"). The related model
+ *   is not named, so neither is it here.
+ * - `connect` on a to-one relation: `{ model: 'User', relation: 'Assignee',
+ *   operation: 'a nested connect', ... }`, `model` being the missing one.
+ * - the row itself: `{ modelName, operation: 'an update' | 'a delete' |
+ *   'a query' }`; with a `connect` in the same write, `operation: 'a connect'`.
+ */
+export function missingRelatedRecord(error: unknown): { what: string; message: string } | null {
+  if (!isRecordNotFoundError(error)) return null
+  const meta = (error as { meta?: unknown }).meta
+  if (typeof meta !== 'object' || meta === null) return null
+  const { expectedRows, operation, model } = meta as Record<string, unknown>
+
+  if (operation === 'a nested connect' && typeof model === 'string' && model !== '') {
+    // "ProjectMember" -> "project member"
+    const what = model.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase()
+    return { what, message: `The selected ${what} no longer exists` }
+  }
+  if (typeof expectedRows === 'number' && operation === undefined) {
+    return { what: 'record', message: 'One of the selected items no longer exists' }
+  }
+  return null
 }
 
 /** The 404 for a row that was deleted between a route's check and its write. */
