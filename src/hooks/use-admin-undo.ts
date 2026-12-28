@@ -30,10 +30,14 @@ let applying = false
  * redo stack. Entries out of scope are left on their stack; when none is in
  * scope, nothing happens.
  *
- * A request that fails is reported as an error, never as a success, and its
- * entry stays on the stack it came from so the user can retry. When only part
- * of a bulk entry fails, the entry is split: the part that was applied moves
- * to the other stack, the rest stays.
+ * A request that fails is reported as an error, never as a success. When the
+ * failure may pass on a retry (no connection, a server fault, 401, 429) its
+ * entry stays on the stack it came from. When the server refused the action as
+ * no longer applicable (any other 4xx: the target is gone, already in that
+ * state, not allowed) the entry is removed and the toast says so: put back on
+ * top, it would block every older entry of the page until a reload. When the
+ * requests of a bulk entry end differently, the entry is split: the part that
+ * was applied moves to the other stack, the part to retry stays, the rest goes.
  *
  * @param scope - What this page can apply; null while that is not known yet
  * @param tabId - Sent as `X-Tab-Id` so the originating tab skips its own SSE echo
@@ -63,7 +67,7 @@ export function useAdminUndo(scope: AdminUndoScope | null, tabId?: string) {
 
       applying = true
       try {
-        const { applied, failed, message, projectIds } = await applyAdminAction(
+        const { applied, failed, removed, message, projectIds } = await applyAdminAction(
           action,
           direction,
           tabId ?? getTabId(),
@@ -73,7 +77,10 @@ export function useAdminUndo(scope: AdminUndoScope | null, tabId?: string) {
           // Keep what failed where it was, so it is neither lost nor shown as done
           if (direction === 'undo') store.restoreFailedUndo(action, applied, failed)
           else store.restoreFailedRedo(action, applied, failed)
-        } else if (applied && applied !== action) {
+        } else if (!applied) {
+          // Nothing was applied and nothing is worth a retry: the entry is of no use
+          store.removeAction(action)
+        } else if (applied !== action) {
           store.replaceAction(action, applied)
         }
 
@@ -92,7 +99,7 @@ export function useAdminUndo(scope: AdminUndoScope | null, tabId?: string) {
           }
         }
 
-        if (failed) showToast.error(message)
+        if (failed || removed) showToast.error(message)
         else showToast.success(message)
       } finally {
         applying = false

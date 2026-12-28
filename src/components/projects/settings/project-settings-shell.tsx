@@ -13,7 +13,7 @@ import {
 } from 'lucide-react'
 import Link from 'next/link'
 import { useParams, useRouter } from 'next/navigation'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { PageHeader } from '@/components/common'
 import { ResponsiveTabs, type TabItem } from '@/components/ui/scrollable-tabs'
 import { useHasPermission, useMyPermissions } from '@/hooks/use-permissions'
@@ -34,7 +34,7 @@ export function ProjectSettingsShell({ tab, children }: ProjectSettingsShellProp
   const router = useRouter()
 
   const projectKey = params.projectId as string
-  const { getProjectByKey, isLoading: projectsLoading } = useProjectsStore()
+  const { getProjectByKey, getProject, isLoading: projectsLoading } = useProjectsStore()
   const project = getProjectByKey(projectKey)
   const projectId = project?.id || projectKey
 
@@ -60,12 +60,21 @@ export function ProjectSettingsShell({ tab, children }: ProjectSettingsShellProp
     }
   }, [_hasHydrated, projectId, setActiveProjectId])
 
-  // Redirect to dashboard if project doesn't exist after hydration
+  // The project this page shows, by id: the key in the URL stops naming it
+  // when the project is given another key
+  const shownProjectId = useRef<string | null>(null)
   useEffect(() => {
-    if (!projectsLoading && !project) {
-      router.replace('/')
-    }
-  }, [projectsLoading, project, router])
+    if (project) shownProjectId.current = project.id
+  }, [project])
+
+  // When the URL no longer names a project of the list: follow the project to
+  // its new key if it was renamed (here, in another tab or by someone else),
+  // otherwise it is gone or never existed, and the dashboard is the place to be
+  useEffect(() => {
+    if (projectsLoading || project) return
+    const renamed = shownProjectId.current ? getProject(shownProjectId.current) : undefined
+    router.replace(renamed ? `/projects/${renamed.key}/settings/${tab}` : '/')
+  }, [projectsLoading, project, getProject, tab, router])
 
   // Build tabs dynamically based on permissions
   const basePath = `/projects/${projectKey}/settings`

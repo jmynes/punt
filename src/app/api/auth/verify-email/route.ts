@@ -7,6 +7,7 @@ import {
   uniqueConflictToNull,
   validationError,
 } from '@/lib/api-utils'
+import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import { hashToken, isTokenExpired } from '@/lib/email'
 import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
@@ -127,10 +128,16 @@ export async function POST(request: Request) {
     // Check if email is being changed and if new email is already taken
     const isEmailChange = verificationToken.email !== verificationToken.user.email
     if (isEmailChange) {
-      const existingUser = await db.user.findUnique({
-        where: { email: verificationToken.email },
+      // In any case, and by another account: a user may change the case of
+      // their own address
+      const existingUser = await db.user.findFirst({
+        where: {
+          email: equalsIgnoreCase(verificationToken.email),
+          id: { not: verificationToken.userId },
+        },
+        select: { id: true },
       })
-      if (existingUser && existingUser.id !== verificationToken.userId) {
+      if (existingUser) {
         return badRequestError('Email address is already in use')
       }
     }

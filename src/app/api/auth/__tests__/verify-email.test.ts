@@ -9,7 +9,7 @@ vi.mock('@/lib/db', () => ({
       deleteMany: vi.fn(),
     },
     user: {
-      findUnique: vi.fn(),
+      findFirst: vi.fn(),
       update: vi.fn(),
     },
     $transaction: vi.fn(),
@@ -179,7 +179,7 @@ describe('Verify Email API - Email Verification (POST)', () => {
       userId: 'user-1',
       user: { id: 'user-1', email: 'old@example.com', isActive: true },
     })
-    mockDb.user.findUnique.mockResolvedValue(null) // No conflict
+    mockDb.user.findFirst.mockResolvedValue(null) // No conflict
 
     const response = await POST(createPostRequest({ token: 'valid-token' }))
     const data = await response.json()
@@ -197,7 +197,7 @@ describe('Verify Email API - Email Verification (POST)', () => {
       userId: 'user-1',
       user: { id: 'user-1', email: 'old@example.com', isActive: true },
     })
-    mockDb.user.findUnique.mockResolvedValue({ id: 'user-2' }) // Different user has this email
+    mockDb.user.findFirst.mockResolvedValue({ id: 'user-2' }) // Different user has this email
 
     const response = await POST(createPostRequest({ token: 'valid-token' }))
     const data = await response.json()

@@ -171,6 +171,25 @@ export function getActionProjectId(action: AdminUndoAction): string | null {
   }
 }
 
+/**
+ * `action` without what concerns one user: that user's part of a user entry
+ * or of a member entry. Null when nothing is left, and the action itself when
+ * it does not concern the user.
+ */
+function withoutUser(action: AdminUndoAction, userId: string): AdminUndoAction | null {
+  if (action.type === 'memberRoleChange') {
+    return action.member.targetUserId === userId ? null : action
+  }
+  if (isUserAction(action)) {
+    const users = action.users.filter((user) => user.id !== userId)
+    if (users.length === action.users.length) return action
+    return users.length > 0 ? { ...action, users } : null
+  }
+  const members = action.members.filter((member) => member.userId !== userId)
+  if (members.length === action.members.length) return action
+  return members.length > 0 ? ({ ...action, members } as MemberUndoAction) : null
+}
+
 interface AdminUndoState {
   undoStack: AdminUndoAction[]
   redoStack: AdminUndoAction[]
@@ -224,6 +243,9 @@ interface AdminUndoState {
     failed: AdminUndoAction,
   ) => void
 
+  // Drop an entry from whichever stack holds it (it can no longer be applied)
+  removeAction: (action: AdminUndoAction) => void
+
   // Check if undo/redo is available
   canUndo: () => boolean
   canRedo: () => boolean
@@ -231,6 +253,11 @@ interface AdminUndoState {
   // Drop the member actions of projects that are gone (deleted, or the user
   // lost access): `isGone` is asked with each action's project id
   removeProjectActions: (isGone: (projectId: string) => boolean) => void
+
+  // Drop what concerns one user (the user was deleted) from both stacks: the
+  // user's own entries, and the user's part of bulk entries. Everything
+  // else stays: the stacks are shared with pages about other users
+  removeUserActions: (userId: string) => void
 
   // Clear all history
   clear: () => void
@@ -429,6 +456,17 @@ export const useAdminUndoStore = create<AdminUndoState>((set, get) => ({
     )
   },
 
+  removeAction: (action) => {
+    set((state) =>
+      state.undoStack.includes(action) || state.redoStack.includes(action)
+        ? {
+            undoStack: state.undoStack.filter((entry) => entry !== action),
+            redoStack: state.redoStack.filter((entry) => entry !== action),
+          }
+        : state,
+    )
+  },
+
   canUndo: () => get().undoStack.length > 0,
   canRedo: () => get().redoStack.length > 0,
 
@@ -441,6 +479,17 @@ export const useAdminUndoStore = create<AdminUndoState>((set, get) => ({
       state.undoStack.every(keep) && state.redoStack.every(keep)
         ? state
         : { undoStack: state.undoStack.filter(keep), redoStack: state.redoStack.filter(keep) },
+    )
+  },
+
+  removeUserActions: (userId) => {
+    const strip = (stack: AdminUndoAction[]) =>
+      stack.flatMap((action) => withoutUser(action, userId) ?? [])
+    const concerns = (action: AdminUndoAction) => withoutUser(action, userId) !== action
+    set((state) =>
+      state.undoStack.some(concerns) || state.redoStack.some(concerns)
+        ? { undoStack: strip(state.undoStack), redoStack: strip(state.redoStack) }
+        : state,
     )
   },
 

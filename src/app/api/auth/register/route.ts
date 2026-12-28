@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import {
   generateToken,
@@ -69,10 +70,11 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'This username is already taken' }, { status: 400 })
     }
 
-    // Check if email already exists (if provided)
+    // Check if email already exists (if provided), in any case
     if (email) {
-      const existingEmail = await db.user.findUnique({
-        where: { email },
+      const existingEmail = await db.user.findFirst({
+        where: { email: equalsIgnoreCase(email) },
+        select: { id: true },
       })
 
       if (existingEmail) {

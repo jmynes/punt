@@ -1,4 +1,3 @@
-import { unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { NextResponse } from 'next/server'
 import { isRecordNotFoundError, recordNotFoundResponse } from '@/lib/api-utils'
@@ -6,11 +5,10 @@ import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
 import { projectEvents } from '@/lib/events'
-import { FilesystemStorage } from '@/lib/file-storage'
+import type { FileStorage } from '@/lib/file-storage'
 import { processAvatarImage, sniffRasterImageType } from '@/lib/image-processing'
 import { logger } from '@/lib/logger'
-
-const fileStorage = new FilesystemStorage()
+import { getFileStorage } from '@/lib/upload-storage'
 
 const ALLOWED_AVATAR_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
 const MAX_AVATAR_SIZE = 5 * 1024 * 1024 // 5MB
@@ -21,7 +19,35 @@ function generateAvatarFilename(userId: string): string {
   return `avatar-${userId}-${timestamp}.webp`
 }
 
-// POST /api/me/avatar - Upload avatar
+/**
+ * Remove the file of a stored avatar URL. Only a file inside the avatars
+ * directory is removed, and a failure is ignored: the file is no longer
+ * referenced either way.
+ */
+async function removeAvatarFile(fileStorage: FileStorage, avatarUrl: string | null | undefined) {
+  if (!avatarUrl?.startsWith('/uploads/avatars/')) return
+  try {
+    const avatarDir = fileStorage.join(process.cwd(), 'public', 'uploads', 'avatars')
+    const avatarPath = fileStorage.join(process.cwd(), 'public', avatarUrl)
+
+    // Security: Verify resolved path is within the avatars directory
+    const resolvedPath = path.resolve(avatarPath)
+    const resolvedAvatarDir = path.resolve(avatarDir)
+    if (resolvedPath.startsWith(resolvedAvatarDir + path.sep)) {
+      await fileStorage.deleteFile(avatarPath)
+    }
+  } catch {
+    // Ignore errors deleting the file
+  }
+}
+
+/**
+ * POST /api/me/avatar - Upload avatar
+ *
+ * The new file is written first and the user row updated after. If the update
+ * fails the new file is removed again (no row would ever point to it); the
+ * previous file is removed only once the row points to the new one.
+ */
 export async function POST(request: Request) {
   try {
     // Handle demo mode - return success without persisting
@@ -34,6 +60,7 @@ export async function POST(request: Request) {
     }
 
     const currentUser = await requireAuth()
+    const fileStorage = getFileStorage()
 
     const formData = await request.formData()
     const file = formData.get('avatar') as File | null
@@ -110,31 +137,24 @@ export async function POST(request: Request) {
     const avatarUrl = `/uploads/avatars/${filename}`
 
     // Update user avatar in database
-    const user = await db.user.update({
-      where: { id: currentUser.id },
-      data: { avatar: avatarUrl },
-      select: {
-        id: true,
-        avatar: true,
-      },
-    })
-
-    // Delete old avatar file if exists
-    if (existingUser?.avatar?.startsWith('/uploads/avatars/')) {
-      try {
-        const avatarDir = fileStorage.join(process.cwd(), 'public', 'uploads', 'avatars')
-        const oldPath = fileStorage.join(process.cwd(), 'public', existingUser.avatar)
-
-        // Security: Verify resolved path is within the avatars directory
-        const resolvedPath = path.resolve(oldPath)
-        const resolvedAvatarDir = path.resolve(avatarDir)
-        if (resolvedPath.startsWith(resolvedAvatarDir + path.sep)) {
-          await unlink(oldPath)
-        }
-      } catch {
-        // Ignore errors deleting old file
-      }
+    let user: { id: string; avatar: string | null }
+    try {
+      user = await db.user.update({
+        where: { id: currentUser.id },
+        data: { avatar: avatarUrl },
+        select: {
+          id: true,
+          avatar: true,
+        },
+      })
+    } catch (error) {
+      // No row points to the file that was just written
+      await fileStorage.deleteFile(filepath).catch(() => {})
+      throw error
     }
+
+    // Delete old avatar file if exists, now that nothing points to it
+    await removeAvatarFile(fileStorage, existingUser?.avatar)
 
     // Emit SSE event for avatar update
     const tabId = request.headers.get('x-tab-id') || undefined
@@ -173,6 +193,7 @@ export async function DELETE(request: Request) {
     }
 
     const currentUser = await requireAuth()
+    const fileStorage = getFileStorage()
 
     // Get current avatar for cleanup
     const existingUser = await db.user.findUnique({
@@ -187,21 +208,7 @@ export async function DELETE(request: Request) {
     })
 
     // Delete avatar file if exists
-    if (existingUser?.avatar?.startsWith('/uploads/avatars/')) {
-      try {
-        const avatarDir = fileStorage.join(process.cwd(), 'public', 'uploads', 'avatars')
-        const avatarPath = fileStorage.join(process.cwd(), 'public', existingUser.avatar)
-
-        // Security: Verify resolved path is within the avatars directory
-        const resolvedPath = path.resolve(avatarPath)
-        const resolvedAvatarDir = path.resolve(avatarDir)
-        if (resolvedPath.startsWith(resolvedAvatarDir + path.sep)) {
-          await unlink(avatarPath)
-        }
-      } catch {
-        // Ignore errors deleting file
-      }
-    }
+    await removeAvatarFile(fileStorage, existingUser?.avatar)
 
     // Emit SSE event for avatar removal
     const tabId = request.headers.get('x-tab-id') || undefined

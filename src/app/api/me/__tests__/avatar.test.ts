@@ -1,7 +1,5 @@
 import sharp from 'sharp'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-
-const storage = vi.hoisted(() => ({ files: new Map<string, Buffer>() }))
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/db', () => ({
   db: {
@@ -24,21 +22,13 @@ vi.mock('@/lib/events', () => ({
   projectEvents: { emitUserEvent: vi.fn() },
 }))
 
-// Keep uploads in memory: the route must never write to public/uploads in tests
-vi.mock('@/lib/file-storage', () => ({
-  FilesystemStorage: class {
-    async ensureDirectoryExists() {}
-    async writeFile(filepath: string, buffer: Buffer) {
-      storage.files.set(filepath, buffer)
-    }
-    join(...paths: string[]) {
-      return paths.join('/')
-    }
-  },
-}))
-
 import { db } from '@/lib/db'
+import { FilesystemStorage, InMemoryStorage } from '@/lib/file-storage'
+import { setFileStorage } from '@/lib/upload-storage'
 import { POST } from '../avatar/route'
+
+// Keep uploads in memory: the route must never write to public/uploads in tests
+const storage = new InMemoryStorage()
 
 // biome-ignore lint/suspicious/noExplicitAny: partial mock for testing
 const mockDb = vi.mocked(db) as any
@@ -78,7 +68,8 @@ async function upload(content: Buffer, declaredType: string) {
 describe('POST /api/me/avatar', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    storage.files.clear()
+    storage.clear()
+    setFileStorage(storage)
     mockDb.user.findUnique.mockResolvedValue({ avatar: null })
     mockDb.user.update.mockImplementation(async ({ data }: { data: { avatar: string } }) => ({
       id: 'user-1',
@@ -138,5 +129,61 @@ describe('POST /api/me/avatar', () => {
       expect(body.error).toContain('Invalid file type')
       expect(storage.files.size).toBe(0)
     })
+  })
+
+  // The file is written before the user row is updated. Neither step may
+  // leave a file behind that no row points to, or take away the file the row
+  // still points to.
+  describe('the avatar file and the user row change together', () => {
+    const OLD_URL = '/uploads/avatars/avatar-user-1-1.webp'
+    const oldPath = () => storage.join(process.cwd(), 'public', OLD_URL)
+
+    beforeEach(() => {
+      mockDb.user.findUnique.mockResolvedValue({ avatar: OLD_URL })
+      storage.files.set(oldPath(), Buffer.from('old avatar'))
+    })
+
+    it('removes the old file once the row points to the new one', async () => {
+      const { status, body } = await upload(await rasterImage().png().toBuffer(), 'image/png')
+
+      expect(status).toBe(200)
+      expect(storage.hasFile(oldPath())).toBe(false)
+      expect([...storage.files.keys()]).toEqual([
+        storage.join(process.cwd(), 'public', 'uploads', 'avatars', body.avatar.split('/').pop()),
+      ])
+    })
+
+    it('removes the new file, and keeps the old one, when the row cannot be updated', async () => {
+      mockDb.user.update.mockRejectedValue(new Error('connection lost'))
+
+      const { status } = await upload(await rasterImage().png().toBuffer(), 'image/png')
+
+      expect(status).toBe(500)
+      expect([...storage.files.keys()]).toEqual([oldPath()])
+    })
+
+    it('removes the new file when the user was deleted meanwhile', async () => {
+      mockDb.user.update.mockRejectedValue(Object.assign(new Error('gone'), { code: 'P2025' }))
+
+      const { status } = await upload(await rasterImage().png().toBuffer(), 'image/png')
+
+      expect(status).toBe(404)
+      expect([...storage.files.keys()]).toEqual([oldPath()])
+    })
+
+    it('never deletes outside the avatars directory', async () => {
+      const elsewhere = storage.join(process.cwd(), 'public', 'uploads', 'secret.txt')
+      storage.files.set(elsewhere, Buffer.from('keep'))
+      mockDb.user.findUnique.mockResolvedValue({ avatar: '/uploads/avatars/../secret.txt' })
+
+      const { status } = await upload(await rasterImage().png().toBuffer(), 'image/png')
+
+      expect(status).toBe(200)
+      expect(storage.hasFile(elsewhere)).toBe(true)
+    })
+  })
+
+  afterAll(() => {
+    setFileStorage(new FilesystemStorage())
   })
 })

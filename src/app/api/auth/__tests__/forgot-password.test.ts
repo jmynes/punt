@@ -100,18 +100,28 @@ describe('Forgot Password API - Email Enumeration Prevention', () => {
     expect(mockSendEmail).not.toHaveBeenCalled()
   })
 
-  it('should normalize email to lowercase', async () => {
+  it('should look the account up by email in any case', async () => {
     mockDb.user.findFirst.mockResolvedValue(null)
 
     await POST(createRequest({ email: 'TEST@EXAMPLE.COM' }))
 
+    // The stored address keeps the case the user wrote it in, so the lookup
+    // ignores case instead of lowercasing the input
     expect(mockDb.user.findFirst).toHaveBeenCalledWith({
       where: {
-        email: 'test@example.com',
+        email: { equals: 'TEST@EXAMPLE.COM', mode: 'insensitive' },
         isActive: true,
       },
       select: expect.any(Object),
     })
+  })
+
+  it('should rate limit an address once, however it is spelled', async () => {
+    mockDb.user.findFirst.mockResolvedValue(null)
+
+    await POST(createRequest({ email: 'TEST@EXAMPLE.COM' }))
+
+    expect(mockConsumeRateLimit).toHaveBeenCalledWith('test@example.com', 'auth/forgot-password')
   })
 
   it('should not send email for inactive users', async () => {

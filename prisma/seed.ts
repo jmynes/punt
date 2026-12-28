@@ -1,5 +1,6 @@
 import 'dotenv/config'
 import bcrypt from 'bcryptjs'
+import { equalsIgnoreCase } from '../src/lib/case-insensitive'
 import { createPrismaClient } from '../src/lib/prisma-client'
 
 const prisma = createPrismaClient()
@@ -115,9 +116,9 @@ async function main() {
     process.exit(1)
   }
 
-  // Check if username already exists
-  const existingUser = await prisma.user.findUnique({
-    where: { username },
+  // Check if username already exists (usernames are unique regardless of case)
+  const existingUser = await prisma.user.findFirst({
+    where: { username: equalsIgnoreCase(username) },
   })
 
   if (existingUser) {
@@ -127,8 +128,8 @@ async function main() {
 
   // Check if email already exists (if provided)
   if (email) {
-    const existingEmail = await prisma.user.findUnique({
-      where: { email },
+    const existingEmail = await prisma.user.findFirst({
+      where: { email: equalsIgnoreCase(email) },
     })
     if (existingEmail) {
       console.error(`Error: Email "${email}" is already in use`)
