@@ -66,6 +66,78 @@ function namesProject(value: unknown, ids: Set<string>, keys: Set<string>): bool
 }
 
 /**
+ * Where the query keys of each kind of project data carry the project (its id
+ * or key), by the first element of the key:
+ *
+ * - `direct`: right after it, as in ['comments', project, ticketId];
+ * - `after`: behind one of these words, as in ['tickets', 'search', project,
+ *   query].
+ *
+ * Sprint keys come in both shapes (['sprints', project, sprintId] and
+ * ['sprints', 'settings', project]), so a project whose key is one of those
+ * words takes the other projects' sprint queries of that shape with it. They
+ * are fetched again.
+ */
+const PROJECT_QUERY_KEYS: Record<string, { direct?: true; after?: readonly string[] }> = {
+  projects: { direct: true },
+  project: { direct: true },
+  activity: { direct: true },
+  attachments: { direct: true },
+  comments: { direct: true },
+  repository: { direct: true },
+  burndown: { direct: true },
+  tickets: { after: ['project', 'search', 'sprintHistory'] },
+  columns: { after: ['project'] },
+  labels: { after: ['project'] },
+  members: { after: ['project'] },
+  'available-users': { after: ['project'] },
+  roles: { after: ['project', 'defaults'] },
+  ticketLinks: { after: ['project'] },
+  permissions: { after: ['my'] },
+  'chat-sessions': { after: ['list'] },
+  sprints: { direct: true, after: ['project', 'active', 'settings', 'next-number'] },
+}
+
+/** Kinds of data that are not kept per project: their keys never name one. */
+const OTHER_QUERY_KEYS = new Set([
+  'admin',
+  'agents',
+  'branding',
+  'dashboard',
+  'database-stats',
+  'email-verification-status',
+  'export-estimate',
+  'system-settings',
+  'upload-config',
+  'user',
+  'version',
+])
+
+/**
+ * True when a query key is for one of the projects `gone` recognises.
+ *
+ * The project is looked for only where that kind of key carries it. A project
+ * key is a word like any other ("USERS", "ME", "PROJECT"), and the same words
+ * appear in query keys: looking anywhere in the key would drop ['admin',
+ * 'users'] with a project keyed USERS, and every project's tickets
+ * (['tickets', 'project', id]) with one keyed PROJECT.
+ *
+ * A kind of key that is listed nowhere is matched anywhere after its first
+ * element: a query family added later is then dropped too often rather than
+ * left behind for a project the user may no longer see.
+ */
+function isProjectQuery(queryKey: readonly unknown[], gone: (value: unknown) => boolean): boolean {
+  const [kind, second, third] = queryKey
+  if (typeof kind !== 'string') return queryKey.slice(1).some(gone)
+  if (OTHER_QUERY_KEYS.has(kind)) return false
+  if (!Object.hasOwn(PROJECT_QUERY_KEYS, kind)) return queryKey.slice(1).some(gone)
+
+  const { direct, after } = PROJECT_QUERY_KEYS[kind]
+  if (direct && gone(second)) return true
+  return typeof second === 'string' && (after?.includes(second) ?? false) && gone(third)
+}
+
+/**
  * Forget everything this tab holds about `projects`: the persisted board
  * data, their ticket and member undo/redo entries, and (when
  * `queryClient` is given) their React Query results.
@@ -91,13 +163,10 @@ export function forgetProjects(projects: readonly ProjectRef[], queryClient?: Qu
   }
   useAdminUndoStore.getState().removeProjectActions(gone)
 
-  // Every query key that names the project: ['tickets', 'project', id],
-  // ['projects', id], ['comments', id, ticketId], ['repository', key], ...
-  // The first element is the kind of data, never a project. A project whose
-  // key equals a word used inside the keys ("PROJECT", "SETTINGS") also
-  // matches unrelated queries; those are simply fetched again.
+  // Every query for the project: ['tickets', 'project', id], ['projects', id],
+  // ['comments', id, ticketId], ['repository', key], ...
   queryClient?.removeQueries({
-    predicate: (query) => query.queryKey.slice(1).some(gone),
+    predicate: (query) => isProjectQuery(query.queryKey, gone),
   })
 }
 
