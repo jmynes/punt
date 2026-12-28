@@ -257,6 +257,22 @@ export async function DELETE(
       await tx.role.delete({
         where: { id: roleId },
       })
+
+      // Renumber the remaining roles so the deleted role leaves no gap
+      // (positions stay 0..n-1, the same numbering drag-reorder writes)
+      const remainingRoles = await tx.role.findMany({
+        where: { projectId },
+        orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
+        select: { id: true, position: true },
+      })
+      for (const [index, remaining] of remainingRoles.entries()) {
+        if (remaining.position !== index) {
+          await tx.role.update({
+            where: { id: remaining.id },
+            data: { position: index },
+          })
+        }
+      }
     })
 
     // Emit SSE event for real-time updates
