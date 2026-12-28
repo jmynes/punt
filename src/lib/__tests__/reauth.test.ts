@@ -148,6 +148,7 @@ describe('cookies', () => {
   it('removes every grant cookie at sign-out', () => {
     expect(expiredReauthGrantCookies()).toEqual([
       'punt.reauth.admin-users=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict',
+      'punt.reauth.2fa-setup=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict',
     ])
   })
 })

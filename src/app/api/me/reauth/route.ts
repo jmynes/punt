@@ -23,6 +23,8 @@ const reauthSchema = z.object({
  * Purposes:
  * - `admin-users` (system admins only): enable/disable users and make/remove
  *   system admins, including bulk changes and their undo/redo.
+ * - `2fa-setup`: switch two-factor authentication on (the two requests of the
+ *   setup: issue the secret, then confirm it with a code).
  */
 export async function POST(request: Request) {
   try {
