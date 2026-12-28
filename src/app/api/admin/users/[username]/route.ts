@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { accountDeletionRefused, deleteUserAccount } from '@/lib/account-deletion'
 import { uniqueConflictToNull } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
@@ -609,13 +610,11 @@ export async function DELETE(
     const tabId = request.headers.get('X-Tab-Id') || undefined
 
     if (permanent) {
-      // Hard delete: remove all sessions first, then delete user
-      await db.session.deleteMany({
-        where: { userId: existingUser.id },
-      })
-      await db.user.delete({
-        where: { id: existingUser.id },
-      })
+      // Hard delete, in one transaction: everything goes, or it is refused with the reason
+      const deletion = await deleteUserAccount(existingUser.id)
+      if (!deletion.deleted) {
+        return accountDeletionRefused(deletion.reason)
+      }
       projectEvents.emitUserEvent({
         type: 'user.updated',
         userId: existingUser.id,

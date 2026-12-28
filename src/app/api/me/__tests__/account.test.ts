@@ -1,11 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('@/lib/db', () => ({
-  db: {
-    user: { findUnique: vi.fn(), count: vi.fn(), delete: vi.fn() },
-    session: { deleteMany: vi.fn() },
-  },
-}))
+vi.mock('@/lib/db', () => {
+  // The deletion runs in a transaction (src/lib/account-deletion.ts); the mock
+  // transaction client is the mock database itself
+  const db: Record<string, unknown> = {
+    user: { findUnique: vi.fn(), delete: vi.fn() },
+    rateLimit: { deleteMany: vi.fn() },
+    $queryRaw: vi.fn(),
+  }
+  db.$transaction = vi.fn(async (run: (tx: unknown) => unknown) => run(db))
+  return { db }
+})
 vi.mock('@/lib/auth-helpers', () => ({ requireAuth: vi.fn() }))
 vi.mock('@/lib/rate-limit', () => ({
   consumeRateLimit: vi
@@ -51,7 +56,7 @@ describe('DELETE /api/me/account', () => {
       isSystemAdmin: false,
     })
     mockDb.user.delete.mockResolvedValue({ id: USER_ID })
-    mockDb.session.deleteMany.mockResolvedValue({ count: 0 })
+    mockDb.rateLimit.deleteMany.mockResolvedValue({ count: 0 })
     received = []
   })
 
@@ -97,15 +102,54 @@ describe('DELETE /api/me/account', () => {
       totpSecret: null,
       totpRecoveryCodes: null,
       isSystemAdmin: true,
+      isActive: true,
     })
-    mockDb.user.count.mockResolvedValue(1)
+    // The active system administrators, locked and counted inside the transaction
+    mockDb.$queryRaw.mockResolvedValue([{ id: USER_ID }])
     const unsubscribe = projectEvents.subscribeToUsers((event) => received.push(event))
 
     const response = await DELETE(deleteRequest(validBody))
     unsubscribe()
 
     expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      error: 'Cannot delete the only system administrator account',
+    })
     expect(mockDb.user.delete).not.toHaveBeenCalled()
+    expect(received).toEqual([])
+  })
+
+  it('refuses with a reason, not a 500, when a record still refers to the user', async () => {
+    // What the database answers when a foreign key neither cascades nor sets
+    // null: an install that has not applied the schema yet (pnpm db:push)
+    mockDb.user.delete.mockRejectedValue(
+      Object.assign(new Error('Foreign key constraint violated'), { code: 'P2003' }),
+    )
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const unsubscribe = projectEvents.subscribeToUsers((event) => received.push(event))
+
+    const response = await DELETE(deleteRequest(validBody))
+    unsubscribe()
+    consoleError.mockRestore()
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({
+      error:
+        'This account cannot be deleted because other records still refer to it. Nothing was deleted.',
+    })
+    expect(received).toEqual([])
+  })
+
+  it('answers 500 for a failure it does not know, and sends no notice', async () => {
+    mockDb.user.delete.mockRejectedValue(new Error('connection lost'))
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const unsubscribe = projectEvents.subscribeToUsers((event) => received.push(event))
+
+    const response = await DELETE(deleteRequest(validBody))
+    unsubscribe()
+    consoleError.mockRestore()
+
+    expect(response.status).toBe(500)
     expect(received).toEqual([])
   })
 })

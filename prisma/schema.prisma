@@ -734,7 +734,10 @@ model Agent {
   name         String    @default("Claude")
   apiKeyHash   String    @unique // SHA-256 hash — mirrors User.mcpApiKey
   ownerId      String
-  owner        User      @relation("OwnedAgents", fields: [ownerId], references: [id])
+  // An agent is one of its owner's API keys: it goes when the owner is deleted.
+  // Without a rule here the relation is Restrict, and deleting a user who ever
+  // generated an MCP key fails. What the agent did keeps its snapshot columns.
+  owner        User      @relation("OwnedAgents", fields: [ownerId], references: [id], onDelete: Cascade)
   createdAt    DateTime  @default(now())
   lastActiveAt DateTime?
   isActive     Boolean   @default(true)
