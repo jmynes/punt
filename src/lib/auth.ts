@@ -92,12 +92,19 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
               throw new Error('INVALID_2FA_CODE')
             }
 
-            // Mark recovery code as used
+            // Mark recovery code as used. This is the only step of a sign-in that
+            // consumes a code: the /api/auth/2fa/verify pre-check only verifies it.
+            // The write applies only while the stored codes are still the ones
+            // verified above, so concurrent sign-ins with the same code cannot
+            // both succeed and a concurrent change is never overwritten.
             const updatedCodes = markRecoveryCodeUsed(user.totpRecoveryCodes, matchIndex)
-            await db.user.update({
-              where: { id: user.id },
+            const consumed = await db.user.updateMany({
+              where: { id: user.id, totpRecoveryCodes: { equals: user.totpRecoveryCodes } },
               data: { totpRecoveryCodes: updatedCodes },
             })
+            if (consumed.count === 0) {
+              throw new Error('INVALID_2FA_CODE')
+            }
           } else {
             // Verify TOTP code
             const secret = decryptTotpSecret(user.totpSecret)
