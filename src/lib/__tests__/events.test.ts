@@ -3,7 +3,12 @@
  */
 
 import { describe, expect, it, vi } from 'vitest'
-import { type DatabaseEvent, type ProjectEvent, projectEvents } from '@/lib/events'
+import {
+  type ColumnEvent,
+  type DatabaseEvent,
+  type ProjectEvent,
+  projectEvents,
+} from '@/lib/events'
 
 describe('Events System', () => {
   describe('Project Events', () => {
@@ -38,6 +43,30 @@ describe('Events System', () => {
       })
 
       expect(callback).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('Column Events', () => {
+    it('delivers column events to subscribers of that project only', () => {
+      const subscriber = vi.fn()
+      const otherProject = vi.fn()
+      const unsubscribe = projectEvents.subscribeToProject('project-1', subscriber)
+      const unsubscribeOther = projectEvents.subscribeToProject('project-2', otherProject)
+
+      const event: ColumnEvent = {
+        type: 'column.created',
+        projectId: 'project-1',
+        columnId: 'col-1',
+        userId: 'user-1',
+        tabId: 'tab-1',
+        timestamp: Date.now(),
+      }
+      projectEvents.emitColumnEvent(event)
+
+      expect(subscriber).toHaveBeenCalledWith(event)
+      expect(otherProject).not.toHaveBeenCalled()
+      unsubscribe()
+      unsubscribeOther()
     })
   })
 

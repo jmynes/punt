@@ -1,5 +1,6 @@
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import {
+  type ColumnEvent,
   type LabelEvent,
   projectEvents,
   type RoleEvent,
@@ -51,8 +52,10 @@ export async function GET(
           encoder.encode(`data: ${JSON.stringify({ type: 'connected', userId: user.id })}\n\n`),
         )
 
-        // Subscribe to project events (tickets, labels, roles, and sprints)
-        const handleEvent = (event: TicketEvent | LabelEvent | RoleEvent | SprintEvent) => {
+        // Subscribe to project events (tickets, labels, roles, sprints, and columns)
+        const handleEvent = (
+          event: TicketEvent | LabelEvent | RoleEvent | SprintEvent | ColumnEvent,
+        ) => {
           try {
             controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
           } catch {
