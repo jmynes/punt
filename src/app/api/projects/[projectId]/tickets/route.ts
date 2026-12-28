@@ -20,7 +20,7 @@ import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
 import { TICKET_SELECT_FULL, transformTicket } from '@/lib/prisma-selects'
-import { createTicket, createTicketSchema } from '@/lib/ticket-create'
+import { createTicket, createTicketWithFilesSchema } from '@/lib/ticket-create'
 import {
   resolveResolutionColumnCoupling,
   trackSprintChange,
@@ -81,6 +81,10 @@ export async function GET(
 /**
  * POST /api/projects/[projectId]/tickets - Create a new ticket
  * Requires project membership
+ *
+ * `attachments: [{ filename }]` names files that POST /api/upload stored (the
+ * create dialog uploads them while it is open). They are attached in the
+ * transaction that creates the ticket: all of them, or no ticket (400).
  */
 export async function POST(
   request: Request,
@@ -95,7 +99,7 @@ export async function POST(
     await requirePermission(user.id, projectId, PERMISSIONS.TICKETS_CREATE)
 
     const body = await request.json()
-    const parsed = createTicketSchema.safeParse(body)
+    const parsed = createTicketWithFilesSchema.safeParse(body)
 
     if (!parsed.success) {
       return validationError(parsed)

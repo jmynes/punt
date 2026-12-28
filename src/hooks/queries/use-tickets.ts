@@ -8,7 +8,12 @@ import { rollbackEdits } from '@/lib/actions/rollback'
 import { applyServerCoupling, correctEditEntry, shownCoupling } from '@/lib/actions/server-coupling'
 import { placesForEdits } from '@/lib/actions/ticket-edits'
 import { apiFetch } from '@/lib/base-path'
-import { getDataProvider, type TicketCreateNote, type TicketRestoreNote } from '@/lib/data-provider'
+import {
+  getDataProvider,
+  type TicketCreateNote,
+  type TicketFileInput,
+  type TicketRestoreNote,
+} from '@/lib/data-provider'
 import { isDemoMode } from '@/lib/demo'
 import { HttpError } from '@/lib/http-error'
 import { areServerIds, isTempId } from '@/lib/temp-id'
@@ -23,6 +28,7 @@ import type {
   SprintHistoryEntry,
   TicketFormData,
   TicketWithRelations,
+  UploadedFileInfo,
 } from '@/types'
 
 export const ticketKeys = {
@@ -111,6 +117,17 @@ export function useTicketsByProject(projectId: string, options?: { enabled?: boo
   return query
 }
 
+/** The uploads of a ticket form as the create request names them. */
+export function filesToAttach(
+  uploads: ReadonlyArray<Pick<UploadedFileInfo, 'filename' | 'url' | 'mimetype'>> | undefined,
+): TicketFileInput[] {
+  return (uploads ?? []).map(({ filename, url, mimetype }) => ({
+    filename,
+    url,
+    mimeType: mimetype,
+  }))
+}
+
 interface CreateTicketMutationInput {
   projectId: string
   columnId: string
@@ -129,7 +146,14 @@ export function useCreateTicket() {
     mutationFn: async ({ projectId, columnId, data }: CreateTicketMutationInput) => {
       const provider = getDataProvider(getTabId())
       const input = toCreateTicketInput(columnId, data)
-      return provider.createTicket(projectId, input)
+      // The files chosen in the dialog are uploads already: the server
+      // attaches them in the transaction that creates the ticket, so the
+      // ticket exists with its files or not at all
+      const attachments = filesToAttach(data.attachments)
+      return provider.createTicket(
+        projectId,
+        attachments.length > 0 ? { ...input, attachments } : input,
+      )
     },
     onMutate: async ({ projectId, columnId, tempTicket }) => {
       // Cancel outgoing refetches

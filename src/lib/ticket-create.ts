@@ -22,6 +22,12 @@ import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { TICKET_SELECT_FULL } from '@/lib/prisma-selects'
 import {
+  type AttachmentRequest,
+  attachmentRequestSchema,
+  attachUploads,
+  resolveUploads,
+} from '@/lib/ticket-attachments'
+import {
   validateColumnInProject,
   validateLabelsInProject,
   validateMemberships,
@@ -73,11 +79,33 @@ export const createTicketSchema = z.object({
 
 export type CreateTicketData = z.infer<typeof createTicketSchema>
 
+/**
+ * One ticket with the files chosen for it (POST /tickets, the create dialog).
+ * `attachments` names files that POST /api/upload stored; they are attached
+ * in the transaction that creates the ticket (`createTicket`).
+ */
+export const createTicketWithFilesSchema = createTicketSchema.extend({
+  attachments: z.array(attachmentRequestSchema).optional().default([]),
+})
+
 /** Most tickets one batch request may create. */
 export const MAX_TICKETS_PER_BATCH = 500
 
+/**
+ * A ticket of a batch cannot bring files (only `createTicket` attaches them):
+ * one that names some is refused, not created without them.
+ */
+const batchTicketSchema = createTicketSchema
+  .extend({
+    attachments: z
+      .array(z.unknown())
+      .max(0, 'Tickets created in a batch cannot bring files: attach them afterwards')
+      .optional(),
+  })
+  .transform(({ attachments: _none, ...ticket }) => ticket)
+
 export const batchCreateTicketsSchema = z.object({
-  tickets: z.array(createTicketSchema).min(1).max(MAX_TICKETS_PER_BATCH),
+  tickets: z.array(batchTicketSchema).min(1).max(MAX_TICKETS_PER_BATCH),
   /**
    * Create the tickets without an assignee or watchers who are not members of
    * the project, instead of refusing the request (see `withoutFormerMembers`).
@@ -369,6 +397,8 @@ export type CreateTicketOutcome =
  * Create one ticket in a project, with everything that goes with it:
  *   - the checks of `validateTicketCreate` (answer 400 with `invalid`)
  *   - the insert, with the next number and rank of the project
+ *   - the files chosen for it (`attachments`), attached in the same
+ *     transaction: the ticket is created with all of them or not at all
  *   - the "created" entry of the ticket's activity timeline
  *   - the `ticket.created` event for the project's open boards
  *
@@ -383,17 +413,28 @@ export type CreateTicketOutcome =
 export async function createTicket(
   user: TicketCreator,
   projectId: string,
-  data: CreateTicketData,
+  { attachments = [], ...data }: CreateTicketData & { attachments?: AttachmentRequest[] },
   options: { tabId?: string } = {},
 ): Promise<CreateTicketOutcome> {
   // Column, reporter, parent, assignee, watchers, labels and sprint must fit the project
   const invalid = await validateTicketCreate(data, projectId)
   if (invalid) return { invalid }
 
-  // Create the ticket with the next number in the project
+  // The files must be uploads the server stored
+  const uploads = attachments.length > 0 ? await resolveUploads(attachments) : null
+  if (uploads && 'invalid' in uploads) return { invalid: uploads.invalid }
+
+  // Create the ticket with the next number in the project, and its files
+  // with it: a file that cannot be attached (it is another ticket's by now,
+  // or there are too many) leaves no ticket behind
   const ticket = await db.$transaction(async (tx) => {
     const [newTicket] = await insertTickets(tx, user, projectId, [data])
-    return newTicket
+    if (!uploads) return newTicket
+    await attachUploads(tx, newTicket.id, uploads, user.id)
+    return tx.ticket.findUniqueOrThrow({
+      where: { id: newTicket.id },
+      select: TICKET_SELECT_FULL,
+    })
   }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
 
   // Log ticket creation in audit trail

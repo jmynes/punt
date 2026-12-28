@@ -55,6 +55,22 @@ export interface CreateTicketInput {
   labelIds?: string[]
   parentId?: string | null
   watcherIds?: string[]
+  /**
+   * Files to create the ticket with: uploads, as POST /api/upload answered
+   * (`TicketFileInput`). The server attaches them in the transaction that
+   * creates the ticket. Only a single create takes them (not `createTickets`).
+   */
+  attachments?: TicketFileInput[]
+}
+
+/**
+ * An uploaded file to attach. Only `filename` identifies it to the server,
+ * which reads the size and type from the stored file.
+ */
+export interface TicketFileInput {
+  filename: string
+  url?: string
+  mimeType?: string
 }
 
 /** What deleting a ticket answers with. */

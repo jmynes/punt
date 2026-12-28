@@ -213,8 +213,9 @@ export class DemoDataProvider implements DataProvider {
       ? allUsers.find((u) => u.id === data.reporterId) || DEMO_USER_SUMMARY
       : DEMO_USER_SUMMARY
 
-    // Watchers arrive as ids
-    const { watcherIds, ...ticketData } = data
+    // Watchers arrive as ids. Files are not kept: demo mode has no server to
+    // store them on (an attachment added to a demo ticket is not kept either).
+    const { watcherIds, attachments: _files, ...ticketData } = data
     const watchers = watcherIds ? allUsers.filter((u) => watcherIds.includes(u.id)) : undefined
 
     return demoStorage.createTicket(projectId, data.columnId, {

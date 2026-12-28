@@ -254,6 +254,9 @@ export function CreateTicketDialog() {
           fixVersion: formData.fixVersion || undefined,
           labelIds: formData.labelIds,
           watcherIds: formData.watcherIds,
+          // The files chosen here were uploaded when they were chosen: the
+          // ticket is created with them, in one transaction
+          attachments: formData.attachments,
         },
         tempTicket,
       })

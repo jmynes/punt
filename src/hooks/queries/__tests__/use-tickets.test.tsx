@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
@@ -322,6 +323,68 @@ describe('ticket mutations', () => {
       .flatMap((c) => c.tickets.map((t) => t.id))
     expect(ids).toContain('srv-1')
     expect(ids).not.toContain('ticket-temp')
+  })
+
+  it('useCreateTicket sends the files chosen in the dialog with the ticket: one request', async () => {
+    const temp = createMockTicket({ id: 'ticket-temp', columnId: 'col-1' })
+    provider.createTicket.mockResolvedValue(createMockTicket({ id: 'srv-1', columnId: 'col-1' }))
+    const upload = {
+      id: 'upload-1',
+      filename: '1700000000000-abc.png',
+      originalName: 'diagram.png',
+      mimetype: 'image/png',
+      size: 68,
+      url: '/uploads/1700000000000-abc.png',
+      category: 'image' as const,
+    }
+
+    const { result } = renderHook(() => useCreateTicket(), { wrapper })
+    result.current.mutate({
+      projectId: P,
+      columnId: 'col-1',
+      data: { title: 'T', attachments: [upload] },
+      tempTicket: temp,
+    })
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(provider.createTicket).toHaveBeenCalledTimes(1)
+    expect(provider.createTicket.mock.calls[0][1]).toMatchObject({
+      title: 'T',
+      attachments: [
+        {
+          filename: '1700000000000-abc.png',
+          url: '/uploads/1700000000000-abc.png',
+          mimeType: 'image/png',
+        },
+      ],
+    })
+    // Nothing is attached afterwards with a second request
+    expect(mockApiFetch).not.toHaveBeenCalled()
+  })
+
+  it('useCreateTicket sends no attachments field for a ticket without files', async () => {
+    provider.createTicket.mockResolvedValue(createMockTicket({ id: 'srv-1', columnId: 'col-1' }))
+
+    const { result } = renderHook(() => useCreateTicket(), { wrapper })
+    result.current.mutate({
+      projectId: P,
+      columnId: 'col-1',
+      data: { title: 'T', attachments: [] },
+      tempTicket: createMockTicket({ id: 'ticket-temp', columnId: 'col-1' }),
+    })
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(provider.createTicket.mock.calls[0][1]).not.toHaveProperty('attachments')
+  })
+
+  it('the create dialog hands the chosen files to the create mutation', () => {
+    // The dialog used to pass every field of the form except the files, so a
+    // ticket was created without them and the uploads were left behind
+    const dialog = readFileSync('src/components/tickets/create-ticket-dialog.tsx', 'utf8')
+    const mutation = dialog.slice(dialog.indexOf('createTicketMutation.mutateAsync({'))
+    expect(mutation.slice(0, mutation.indexOf('tempTicket,'))).toContain(
+      'attachments: formData.attachments',
+    )
   })
 
   it('useCreateTicket rolls back and toasts on error', async () => {
