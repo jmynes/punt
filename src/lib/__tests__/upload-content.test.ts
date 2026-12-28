@@ -29,34 +29,49 @@ const check = (content: Buffer | string, declaredType: string, allowedTypes = DE
 
 describe('checkUploadContent', () => {
   describe('every default type against a real file of every default type', () => {
-    // The full matrix: content is only accepted under its own type
+    // .doc and .xls share one container, which is all the signature shows
+    const isLegacyOffice = (extension: string) => extension === 'doc' || extension === 'xls'
+
+    // The full matrix. The result is the type the file is stored as: the
+    // declared one when the content fits it, otherwise the type the content
+    // really is, when its signature says which. null means refused.
     const cases = UPLOAD_SAMPLES.flatMap((content) =>
-      UPLOAD_SAMPLES.map((declared) => ({
-        content,
-        declared: declared.type,
-        // .doc and .xls share one container, which is all the signature shows
-        expected:
+      UPLOAD_SAMPLES.map((declared) => {
+        const fits =
           content.type === declared.type ||
-          (content.extension === 'doc' && declared.extension === 'xls') ||
-          (content.extension === 'xls' && declared.extension === 'doc') ||
+          (isLegacyOffice(content.extension) && isLegacyOffice(declared.extension)) ||
           // Any text is valid for both text types
-          (content.type.startsWith('text/') && declared.type.startsWith('text/')),
-      })),
+          (content.type.startsWith('text/') && declared.type.startsWith('text/'))
+        // Text has no signature and a legacy Office file an ambiguous one
+        const identifiable = !content.type.startsWith('text/') && !isLegacyOffice(content.extension)
+        return {
+          content,
+          declared: declared.type,
+          storedAs: fits ? declared.type : identifiable ? content.type : null,
+        }
+      }),
     )
 
-    it.each(cases)('$content.name declared as $declared: $expected', async (testCase) => {
+    it.each(cases)('$content.name declared as $declared: $storedAs', async (testCase) => {
       const result = await check(await testCase.content.build(), testCase.declared)
 
-      expect(result.ok).toBe(testCase.expected)
+      expect(result.ok ? result.type : null).toBe(testCase.storedAs)
     })
   })
 
-  it('reports what the content was identified as', async () => {
-    const png = await UPLOAD_SAMPLES[1].build()
+  it('reports what refused content was identified as', async () => {
+    const tiff = await OTHER_SAMPLES.tiff()
 
-    expect(await check(png, 'image/jpeg')).toEqual({ ok: false, detected: 'image/png' })
+    expect(await check(tiff, 'image/jpeg')).toEqual({ ok: false, detected: 'image/tiff' })
     expect(await check('plain words', 'image/jpeg')).toEqual({ ok: false, detected: null })
     expect(await check(SVG_DOCUMENT, 'text/plain')).toEqual({ ok: false, detected: 'markup' })
+  })
+
+  it('does not relabel content as a type that is not allowed', async () => {
+    const png = await UPLOAD_SAMPLES[1].build()
+    const withoutPng = DEFAULT_TYPES.filter((type) => type !== 'image/png')
+
+    expect(await check(png, 'image/jpeg', withoutPng)).toEqual({ ok: false, detected: 'image/png' })
   })
 
   describe('markup', () => {

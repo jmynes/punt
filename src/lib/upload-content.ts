@@ -82,7 +82,14 @@ export function startsLikeMarkupDocument(buffer: Buffer): boolean {
 }
 
 export type UploadContentCheck =
-  | { ok: true }
+  | {
+      ok: true
+      /**
+       * The type to store and serve the file as. Usually the declared type;
+       * the identified one when a real file carried the wrong label.
+       */
+      type: string
+    }
   | {
       ok: false
       /** What the content was identified as; null when it has no known signature */
@@ -90,7 +97,36 @@ export type UploadContentCheck =
     }
 
 /**
- * Check that the content of an upload matches its declared MIME type.
+ * The built-in type that identified content really is, for signatures that
+ * belong to exactly one type. (An OLE container is either a .doc or an .xls,
+ * so it has no entry.)
+ */
+const TYPE_BY_SIGNATURE = new Map<string, string>()
+{
+  const owners = new Map<string, string[]>()
+  for (const [type, signatures] of Object.entries(EXPECTED_SIGNATURES)) {
+    for (const signature of signatures) {
+      owners.set(signature, [...(owners.get(signature) ?? []), type])
+    }
+  }
+  for (const [signature, types] of owners) {
+    if (types.length === 1) TYPE_BY_SIGNATURE.set(signature, types[0])
+  }
+}
+
+/**
+ * The allowed built-in type that mislabelled content really is, or null when
+ * it cannot be told (no signature, an ambiguous one, or a type not allowed).
+ */
+function relabel(detected: string | null, allowedTypes: readonly string[]): string | null {
+  if (detected === null) return null
+  const actual = TYPE_BY_SIGNATURE.get(detected)
+  return actual !== undefined && allowedTypes.includes(actual) ? actual : null
+}
+
+/**
+ * Check that the content of an upload matches its declared MIME type, and say
+ * which type to store it as.
  *
  * - Built-in image, video, PDF and Office types: the signature must be the
  *   one of the declared type.
@@ -98,6 +134,11 @@ export type UploadContentCheck =
  *   identified as another format or begins like an HTML, SVG or XML document.
  * - Any other type an administrator has allowed: identified content must be
  *   the declared type or another allowed type; unidentified content is accepted.
+ *
+ * A real file with the wrong label (the browser derives the declared type from
+ * the extension, and a WebP saved as `.jpg` is common) is not refused when its
+ * content is identified as another allowed built-in type: the result names
+ * that type, and the caller stores and serves the file as what it really is.
  *
  * @param buffer - The uploaded bytes
  * @param declaredType - The MIME type the client declared (already known to be allowed)
@@ -112,18 +153,19 @@ export async function checkUploadContent(
   const detected = (await fileTypeFromBuffer(buffer))?.mime.split(';')[0].trim() ?? null
 
   const expected = EXPECTED_SIGNATURES[declaredType]
-  if (expected) {
-    return detected !== null && expected.includes(detected) ? { ok: true } : { ok: false, detected }
-  }
+  if (expected || TEXT_TYPES.has(declaredType)) {
+    const matches = expected
+      ? detected !== null && expected.includes(detected)
+      : detected === null && !startsLikeMarkupDocument(buffer)
+    if (matches) return { ok: true, type: declaredType }
 
-  if (TEXT_TYPES.has(declaredType)) {
-    if (detected !== null) return { ok: false, detected }
-    if (startsLikeMarkupDocument(buffer)) return { ok: false, detected: 'markup' }
-    return { ok: true }
+    const actual = relabel(detected, allowedTypes)
+    if (actual !== null) return { ok: true, type: actual }
+    return { ok: false, detected: detected ?? (expected ? null : 'markup') }
   }
 
   if (detected !== null && detected !== declaredType && !allowedTypes.includes(detected)) {
     return { ok: false, detected }
   }
-  return { ok: true }
+  return { ok: true, type: declaredType }
 }

@@ -163,6 +163,9 @@ describe('POST /api/upload: content must match the declared type', () => {
       return found
     }
 
+    // The browser derives the declared type from the file extension, and files
+    // with the wrong extension are common (a WebP saved as .jpg). The content
+    // is what counts: it is stored and served as the type it really is.
     it.each([
       ['PNG', 'image/jpeg'],
       ['JPEG', 'image/png'],
@@ -181,6 +184,36 @@ describe('POST /api/upload: content must match the declared type', () => {
       ['Word (.docx)', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
       ['Excel (.xlsx)', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
       ['Word (.docx)', 'application/msword'],
+    ])('stores a %s labelled %s as what it really is', async (name, type) => {
+      const real = sample(name)
+      const content = await real.build()
+
+      const { status, body } = await upload(type, content, 'mislabelled')
+
+      expect(status).toBe(200)
+      expect(body.files[0].mimetype).toBe(real.type)
+      expect(body.files[0].filename).toMatch(new RegExp(`\\.${real.extension}$`))
+      expect(storedFiles()).toHaveLength(1)
+      const [[path, stored]] = storedFiles()
+      expect(path.endsWith(`.${real.extension}`)).toBe(true)
+      expect(Buffer.compare(stored, content)).toBe(0)
+    })
+
+    it('applies the size limit of the real type, not the declared one', async () => {
+      // An image (limit 10 MB) labelled as a video (limit 100 MB)
+      const png = await sample('PNG').build()
+      const content = Buffer.concat([png, Buffer.alloc(11 * 1024 * 1024)])
+
+      const { status, body } = await upload('video/mp4', content, 'big')
+
+      expect(status).toBe(400)
+      expect(body.error).toMatch(/too large/i)
+      expect(storedFiles()).toHaveLength(0)
+    })
+
+    // A legacy Office file is identified only as an OLE container, and text
+    // has no signature at all, so neither can be stored under a corrected type.
+    it.each([
       ['Word (.doc)', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
       ['Word (.doc)', 'application/pdf'],
       ['TXT', 'image/png'],

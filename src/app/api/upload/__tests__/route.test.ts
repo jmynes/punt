@@ -18,7 +18,11 @@ vi.mock('@/lib/auth-helpers', () => ({
 // padding, not real files. The content check is tested in content-check.test.ts
 // and src/lib/__tests__/upload-content.test.ts.
 vi.mock('@/lib/upload-content', () => ({
-  checkUploadContent: vi.fn().mockResolvedValue({ ok: true }),
+  // Content matches the declared type, which is then the type it is stored as
+  checkUploadContent: vi.fn(async (_buffer: Buffer, declaredType: string) => ({
+    ok: true,
+    type: declaredType,
+  })),
 }))
 
 import { GET, POST } from '../route'

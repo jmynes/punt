@@ -88,27 +88,12 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: `File type not allowed: ${file.type}` }, { status: 400 })
       }
 
-      // Validate file size
-      const maxSize = getMaxSizeForMimeType(file.type, settings)
-      if (file.size > maxSize) {
-        logger.warn('File too large', { name: file.name, size: file.size, maxSize })
-        return NextResponse.json(
-          {
-            error: `File too large: ${file.name}. Maximum size is ${Math.round(maxSize / 1024 / 1024)}MB`,
-          },
-          { status: 400 },
-        )
-      }
-
-      // Generate unique filename based on MIME type (prevents dual extension attacks)
-      const filename = generateFilename(file.name, file.type)
-      const filepath = getFileStorage().join(uploadDir, filename)
-
       // Read file contents
       const bytes = await file.arrayBuffer()
       const buffer = Buffer.from(bytes)
 
-      // Magic byte validation - the content must match the declared type,
+      // Magic byte validation - the content must match the declared type.
+      // A real file with the wrong label is kept as the type it really is,
       // which decides the stored extension and the Content-Type it is served with
       const contentCheck = await checkUploadContent(buffer, file.type, allowedTypes)
       if (!contentCheck.ok) {
@@ -122,6 +107,23 @@ export async function POST(request: Request) {
           { status: 400 },
         )
       }
+      const mimeType = contentCheck.type
+
+      // Validate file size
+      const maxSize = getMaxSizeForMimeType(mimeType, settings)
+      if (file.size > maxSize) {
+        logger.warn('File too large', { name: file.name, size: file.size, maxSize })
+        return NextResponse.json(
+          {
+            error: `File too large: ${file.name}. Maximum size is ${Math.round(maxSize / 1024 / 1024)}MB`,
+          },
+          { status: 400 },
+        )
+      }
+
+      // Generate unique filename based on MIME type (prevents dual extension attacks)
+      const filename = generateFilename(file.name, mimeType)
+      const filepath = getFileStorage().join(uploadDir, filename)
 
       // Write file to disk
       await getFileStorage().writeFile(filepath, buffer)
@@ -131,10 +133,10 @@ export async function POST(request: Request) {
         id: `upload-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
         filename,
         originalName: file.name,
-        mimetype: file.type,
+        mimetype: mimeType,
         size: file.size,
         url: `/uploads/${filename}`,
-        category: getFileCategoryForMimeType(file.type, settings),
+        category: getFileCategoryForMimeType(mimeType, settings),
       }
       uploadedFiles.push(fileInfo)
       logger.info('File uploaded successfully', {
