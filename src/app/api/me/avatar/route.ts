@@ -150,6 +150,8 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ success: true, avatar: user.avatar })
   } catch (error) {
+    // The row was deleted by another request after it was looked up
+    if (isRecordNotFoundError(error)) return recordNotFoundResponse()
     if (error instanceof Error) {
       if (error.message === 'Unauthorized') {
         return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -158,8 +160,6 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'Account disabled' }, { status: 403 })
       }
     }
-    // The row was deleted by another request after it was looked up
-    if (isRecordNotFoundError(error)) return recordNotFoundResponse()
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

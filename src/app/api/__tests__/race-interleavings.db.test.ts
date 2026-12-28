@@ -8,19 +8,27 @@
  */
 
 import { createHash } from 'node:crypto'
+import { readdir, unlink } from 'node:fs/promises'
+import path from 'node:path'
 import { hashSync } from 'bcryptjs'
+import sharp from 'sharp'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 interface Interleave {
   /** "<model>.<method>", e.g. "user.findMany" */
   query: string
   when?: (args: unknown) => boolean
-  /** Runs once, after the matching query returned and before the handler continues */
+  /**
+   * Runs once: after the matching query returned and before the handler
+   * continues, or (`before`) just before the matching query is sent
+   */
   then: () => Promise<unknown>
+  before?: boolean
 }
 
-const { interleave } = vi.hoisted(() => ({
+const { interleave, session } = vi.hoisted(() => ({
   interleave: { next: null as Interleave | null, fired: 0 },
+  session: { userId: 'interleave-actor' },
 }))
 
 vi.mock('@/lib/db', async (importOriginal) => {
@@ -55,12 +63,15 @@ vi.mock('@/lib/db', async (importOriginal) => {
             return (args: any) => {
               if (pending.when && !pending.when(args)) return original.call(delegate, args)
               return (async () => {
-                const result = await original.call(delegate, args)
-                if (interleave.next === pending) {
+                const fire = async () => {
+                  if (interleave.next !== pending) return
                   interleave.next = null
                   interleave.fired++
                   await pending.then()
                 }
+                if (pending.before) await fire()
+                const result = await original.call(delegate, args)
+                await fire()
                 return result
               })()
             }
@@ -77,7 +88,9 @@ const ADMIN_2 = 'interleave-admin-2'
 const USER_A = 'interleave-user-a'
 const USER_B = 'interleave-user-b'
 const NEW_ADMIN = 'interleave-new-admin'
-const USER_IDS = [ACTOR_ID, ADMIN_2, USER_A, USER_B]
+/** Signs in as itself in the "deleted before the write" tests, and is deleted there */
+const VICTIM = 'interleave-victim'
+const USER_IDS = [ACTOR_ID, ADMIN_2, USER_A, USER_B, VICTIM]
 const PASSWORD = 'Interleave-Password-1'
 const PROJECT_ID = 'interleave-project'
 const PROJECT_KEY = 'ILEAVE'
@@ -89,7 +102,7 @@ const SPRINT = 'interleave-sprint'
 const NEXT_SPRINT = 'interleave-sprint-next'
 
 vi.mock('@/lib/auth', () => ({
-  auth: vi.fn(async () => ({ user: { id: 'interleave-actor' } })),
+  auth: vi.fn(async () => ({ user: { id: session.userId } })),
 }))
 vi.mock('next/headers', () => ({
   headers: vi.fn(async () => new Headers()),
@@ -103,6 +116,13 @@ import * as dbModule from '@/lib/db'
 import { PATCH as ADMIN_USER_PATCH } from '../admin/users/[username]/route'
 import { POST as ADMIN_USER_CREATE } from '../admin/users/route'
 import { POST as VERIFY_EMAIL } from '../auth/verify-email/route'
+import { DELETE as ACCOUNT_DELETE } from '../me/account/route'
+import { DELETE as AVATAR_DELETE, POST as AVATAR_POST } from '../me/avatar/route'
+import { PATCH as EMAIL_PATCH } from '../me/email/route'
+import { PATCH as PASSWORD_PATCH } from '../me/password/route'
+import { PATCH as PROFILE_PATCH } from '../me/route'
+import { PATCH as REPOSITORY_PATCH } from '../projects/[projectId]/repository/route'
+import { DELETE as PROJECT_DELETE, PATCH as PROJECT_PATCH } from '../projects/[projectId]/route'
 import { POST as SPRINT_COMPLETE } from '../projects/[projectId]/sprints/[sprintId]/complete/route'
 import { POST as SPRINT_START } from '../projects/[projectId]/sprints/[sprintId]/start/route'
 import { PATCH as TICKET_PATCH } from '../projects/[projectId]/tickets/[ticketId]/route'
@@ -134,6 +154,12 @@ function projectParams<T extends Record<string, string>>(extra?: T) {
 /** After the next `query` (matching `when`), run `then` before the handler continues. */
 function afterQuery(query: string, then: () => Promise<unknown>, when?: Interleave['when']) {
   interleave.next = { query, then, when }
+  interleave.fired = 0
+}
+
+/** Run `then` just before the next `query` is sent. */
+function beforeQuery(query: string, then: () => Promise<unknown>) {
+  interleave.next = { query, then, before: true }
   interleave.fired = 0
 }
 
@@ -170,6 +196,7 @@ describe('a conflicting row committed between a check and its insert', () => {
   beforeEach(async () => {
     interleave.next = null
     interleave.fired = 0
+    session.userId = ACTOR_ID
     vi.spyOn(console, 'error').mockImplementation(() => {})
     await removeProjects()
     await other.user.deleteMany({ where: { username: NEW_ADMIN } })
@@ -377,5 +404,148 @@ describe('a conflicting row committed between a check and its insert', () => {
     expect(interleave.fired).toBe(1)
     expect(result).toEqual({ status: 400, body: { error: 'Email address is already in use' } })
     expect((await other.user.findUnique({ where: { id: USER_A } }))?.email).toBeNull()
+  })
+
+  // Every route looks its row up before it writes. When the row is deleted in
+  // between (an admin deletes the user, the account is deleted twice, the
+  // project is deleted while its settings are saved), Prisma's update/delete
+  // fails with P2025: the answer is "not found", not a server error.
+  describe('the row is deleted just before the write (P2025)', () => {
+    const gone = { status: 404, body: { error: 'Not found: this item no longer exists' } }
+    const deleteVictim = () => other.user.delete({ where: { id: VICTIM } })
+
+    beforeEach(async () => {
+      await other.user.deleteMany({ where: { id: VICTIM } })
+      await other.user.create({
+        data: {
+          id: VICTIM,
+          username: VICTIM,
+          name: 'Victim',
+          passwordHash: hashSync(PASSWORD, 4),
+          avatar: null,
+        },
+      })
+      session.userId = VICTIM
+    })
+
+    it('PATCH /api/me', async () => {
+      beforeQuery('user.update', deleteVictim)
+
+      const result = await PROFILE_PATCH(jsonRequest('PATCH', { name: 'New name' })).then(read)
+
+      expect(interleave.fired).toBe(1)
+      expect(result).toEqual(gone)
+    })
+
+    it('PATCH /api/me/password', async () => {
+      beforeQuery('user.update', deleteVictim)
+
+      const result = await PASSWORD_PATCH(
+        jsonRequest('PATCH', { currentPassword: PASSWORD, newPassword: 'Another-Strong-Pass-9' }),
+      ).then(read)
+
+      expect(interleave.fired).toBe(1)
+      expect(result).toEqual(gone)
+    })
+
+    it('PATCH /api/me/email', async () => {
+      beforeQuery('user.update', deleteVictim)
+
+      const result = await EMAIL_PATCH(
+        jsonRequest('PATCH', { email: 'interleave-victim@example.com', password: PASSWORD }),
+      ).then(read)
+
+      expect(interleave.fired).toBe(1)
+      expect(result).toEqual(gone)
+    })
+
+    it('POST /api/me/avatar', async () => {
+      const image = await sharp({
+        create: { width: 16, height: 16, channels: 3, background: { r: 10, g: 120, b: 200 } },
+      })
+        .png()
+        .toBuffer()
+      const file = {
+        name: 'avatar.png',
+        type: 'image/png',
+        size: image.length,
+        arrayBuffer: async () =>
+          image.buffer.slice(image.byteOffset, image.byteOffset + image.byteLength),
+      }
+      const request = new Request('http://localhost/api/me/avatar', { method: 'POST' })
+      vi.spyOn(request, 'formData').mockResolvedValue({
+        get: (field: string) => (field === 'avatar' ? file : null),
+      } as unknown as FormData)
+      beforeQuery('user.update', deleteVictim)
+
+      const result = await AVATAR_POST(request).then(read)
+
+      // The route writes the file before it updates the row: remove it
+      const avatarDir = path.join(process.cwd(), 'public', 'uploads', 'avatars')
+      for (const name of await readdir(avatarDir)) {
+        if (name.startsWith(`avatar-${VICTIM}-`)) await unlink(path.join(avatarDir, name))
+      }
+      expect(interleave.fired).toBe(1)
+      expect(result).toEqual(gone)
+    })
+
+    it('DELETE /api/me/avatar', async () => {
+      beforeQuery('user.update', deleteVictim)
+
+      const result = await AVATAR_DELETE(jsonRequest('DELETE')).then(read)
+
+      expect(interleave.fired).toBe(1)
+      expect(result).toEqual(gone)
+    })
+
+    it('DELETE /api/me/account, sent twice', async () => {
+      beforeQuery('user.delete', deleteVictim)
+
+      const result = await ACCOUNT_DELETE(
+        jsonRequest('DELETE', { password: PASSWORD, confirmation: 'DELETE MY ACCOUNT' }),
+      ).then(read)
+
+      expect(interleave.fired).toBe(1)
+      expect(result).toEqual(gone)
+    })
+
+    it('PATCH /api/projects/[projectId]', async () => {
+      session.userId = ACTOR_ID
+      beforeQuery('project.update', () => other.project.delete({ where: { id: PROJECT_ID } }))
+
+      const result = await PROJECT_PATCH(
+        jsonRequest('PATCH', { name: 'Renamed' }),
+        projectParams(),
+      ).then(read)
+
+      expect(interleave.fired).toBe(1)
+      expect(result).toEqual(gone)
+    })
+
+    it('DELETE /api/projects/[projectId], sent twice', async () => {
+      session.userId = ACTOR_ID
+      beforeQuery('project.delete', () => other.project.delete({ where: { id: PROJECT_ID } }))
+
+      const result = await PROJECT_DELETE(
+        jsonRequest('DELETE', { confirmPassword: PASSWORD }),
+        projectParams(),
+      ).then(read)
+
+      expect(interleave.fired).toBe(1)
+      expect(result).toEqual(gone)
+    })
+
+    it('PATCH /api/projects/[projectId]/repository', async () => {
+      session.userId = ACTOR_ID
+      beforeQuery('project.update', () => other.project.delete({ where: { id: PROJECT_ID } }))
+
+      const result = await REPOSITORY_PATCH(
+        jsonRequest('PATCH', { defaultBranch: 'main' }),
+        projectParams(),
+      ).then(read)
+
+      expect(interleave.fired).toBe(1)
+      expect(result).toEqual(gone)
+    })
   })
 })
