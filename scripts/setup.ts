@@ -1224,7 +1224,11 @@ async function createAdminUser(prompt: ReturnType<typeof createPrompter>) {
     }
   } catch (err) {
     fail('Failed to create admin user.')
-    if (err instanceof Error) {
+    // P2002: another process created the same username (in any case) or email
+    // between the checks above and the insert
+    if (typeof err === 'object' && err !== null && 'code' in err && err.code === 'P2002') {
+      console.log(`    ${fmt.dim('That username or email is already taken.')}`)
+    } else if (err instanceof Error) {
       console.log(`    ${fmt.dim(err.message)}`)
     }
     console.log('')

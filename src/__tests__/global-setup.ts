@@ -31,6 +31,15 @@ export async function setup() {
       env: { ...process.env },
     })
     console.log('   Applied schema to test database')
+    // The indexes Prisma cannot express (unique lower(username), ...), which
+    // `pnpm db:push` gives every real database. Idempotent, and never fails
+    // on existing rows: it reports them and skips the index.
+    // Its warnings (stderr) are shown: a skipped index makes the tests that
+    // rely on it fail.
+    execSync('pnpm exec tsx prisma/create-indexes.ts', {
+      stdio: ['ignore', 'pipe', 'inherit'],
+      env: { ...process.env },
+    })
   } catch (error) {
     const output = error instanceof Error && 'stderr' in error ? String(error.stderr) : ''
     console.error('❌ Failed to set up test database.')
