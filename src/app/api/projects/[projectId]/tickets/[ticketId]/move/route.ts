@@ -5,6 +5,10 @@ import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { TICKET_SELECT_FULL, transformTicket } from '@/lib/prisma-selects'
+import {
+  allocateTicketNumberAndOrder,
+  TICKET_ALLOCATION_TRANSACTION_OPTIONS,
+} from '@/lib/ticket-number'
 
 const moveTicketSchema = z.object({
   targetProjectId: z.string().min(1, 'Target project ID is required'),
@@ -129,19 +133,14 @@ export async function POST(
 
     // Move the ticket in a transaction
     const movedTicket = await db.$transaction(async (tx) => {
-      // Get max ticket number for target project
-      const maxResult = await tx.ticket.aggregate({
-        where: { projectId: targetProjectId },
-        _max: { number: true },
-      })
-      const nextNumber = (maxResult._max.number ?? 0) + 1
-
-      // Get max order in target column
-      const maxOrderResult = await tx.ticket.aggregate({
-        where: { columnId: targetColumn.id },
-        _max: { order: true },
-      })
-      const nextOrder = (maxOrderResult._max.order ?? -1) + 1
+      // Next number in the target project and next position in its first
+      // column. Locks the target project so tickets arriving at the same
+      // moment (moved or created) do not get the same ones.
+      const { number: nextNumber, order: nextOrder } = await allocateTicketNumberAndOrder(
+        tx,
+        targetProjectId,
+        targetColumn.id,
+      )
 
       // Delete existing ticket links (they're project-scoped)
       await tx.ticketLink.deleteMany({
@@ -195,7 +194,7 @@ export async function POST(
       })
 
       return finalTicket
-    })
+    }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
 
     if (!movedTicket) {
       return badRequestError('Failed to move ticket')

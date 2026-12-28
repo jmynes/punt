@@ -25,6 +25,7 @@ import {
 } from '@/hooks/queries/use-tickets'
 import { getTabId } from '@/hooks/use-realtime'
 import {
+  discardFailedCreates,
   moveTickets as moveTicketsAction,
   pasteTickets,
   reorderTickets as reorderTicketsAction,
@@ -443,6 +444,9 @@ export function KeyboardShortcuts() {
           useSelectionStore.getState().clearSelection()
           undoStore.pushRedo(entry)
 
+          // The toast below reports the restore before the server has answered
+          let restoredToastId: string | number | undefined
+
           // Recreate tickets in database
           ;(async () => {
             try {
@@ -473,6 +477,14 @@ export function KeyboardShortcuts() {
                 },
               }))
               const serverTickets = await batchCreateTicketsAPI(entry.projectId, ticketsToCreate)
+              // Drop the tickets the server did not recreate and say how many failed
+              discardFailedCreates({
+                projectId: entry.projectId,
+                optimisticIds: action.tickets.map(({ ticket }) => ticket.id),
+                serverTickets,
+                verb: 'restored',
+                optimisticToastId: restoredToastId,
+              })
               // Replace temp tickets with server tickets
               const boardState = useBoardStore.getState()
               for (const { ticket: tempTicket, columnId, restoreData } of action.tickets) {
@@ -505,7 +517,7 @@ export function KeyboardShortcuts() {
 
           const ticketKeys = action.tickets.map(({ ticket }) => formatTicketId(ticket))
 
-          showUndoRedoToast('success', {
+          restoredToastId = showUndoRedoToast('success', {
             title:
               action.tickets.length === 1
                 ? 'Ticket restored'
@@ -1491,6 +1503,9 @@ export function KeyboardShortcuts() {
             redoTickets.push({ ticket: redoTicket, columnId })
             redoAddTicket(entry.projectId, columnId, redoTicket)
           }
+          // The toast below reports the paste before the server has answered
+          let redoPasteToastId: string | number | undefined
+
           // Persist to database
           ;(async () => {
             try {
@@ -1519,6 +1534,14 @@ export function KeyboardShortcuts() {
                 },
               }))
               const serverTickets = await batchCreateTicketsAPI(entry.projectId, ticketsToCreate)
+              // Drop the tickets the server did not save and say how many failed
+              discardFailedCreates({
+                projectId: entry.projectId,
+                optimisticIds: redoTickets.map(({ ticket }) => ticket.id),
+                serverTickets,
+                verb: 'pasted',
+                optimisticToastId: redoPasteToastId,
+              })
               const boardState = useBoardStore.getState()
               const undoState = useUndoStore.getState()
               for (const { ticket: tempTicket, columnId } of redoTickets) {
@@ -1540,7 +1563,7 @@ export function KeyboardShortcuts() {
           })()
 
           const redoPasteTicketKeys = redoTickets.map(({ ticket }) => formatTicketId(ticket))
-          showUndoRedoToast('success', {
+          redoPasteToastId = showUndoRedoToast('success', {
             title:
               redoTickets.length === 1 ? 'Ticket pasted' : `${redoTickets.length} tickets pasted`,
             description:

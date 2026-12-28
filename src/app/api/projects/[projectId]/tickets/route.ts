@@ -20,6 +20,10 @@ import {
   validateProjectMembership,
   validateSprintNotCompletedUnresolved,
 } from '@/lib/ticket-mutations-server'
+import {
+  allocateTicketNumberAndOrder,
+  TICKET_ALLOCATION_TRANSACTION_OPTIONS,
+} from '@/lib/ticket-number'
 import { type IssueType, type Priority, RESOLUTIONS } from '@/types'
 
 const createTicketSchema = z.object({
@@ -191,20 +195,6 @@ export async function POST(
 
     // Create ticket with atomic ticket number generation
     const ticket = await db.$transaction(async (tx) => {
-      // Get max ticket number for this project
-      const maxResult = await tx.ticket.aggregate({
-        where: { projectId },
-        _max: { number: true },
-      })
-      const nextNumber = (maxResult._max.number ?? 0) + 1
-
-      // Get max order in target column
-      const maxOrderResult = await tx.ticket.aggregate({
-        where: { columnId: ticketData.columnId },
-        _max: { order: true },
-      })
-      const nextOrder = (maxOrderResult._max.order ?? -1) + 1
-
       // Look up agent info for snapshot fields if this is an MCP request
       let agentSnapshot: { name: string; ownerName: string } | null = null
       if (user.agentId) {
@@ -219,6 +209,15 @@ export async function POST(
           }
         }
       }
+
+      // Next number in the project and next position in the column. This locks
+      // the project so tickets created at the same moment do not get the same
+      // ones; it runs right before the insert to keep the lock short.
+      const { number: nextNumber, order: nextOrder } = await allocateTicketNumberAndOrder(
+        tx,
+        projectId,
+        ticketData.columnId,
+      )
 
       // Create the ticket
       const newTicket = await tx.ticket.create({
@@ -261,7 +260,7 @@ export async function POST(
       }
 
       return newTicket
-    })
+    }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
 
     // Log ticket creation in audit trail
     const activityId = await logTicketCreated(ticket.id, user.id, user)

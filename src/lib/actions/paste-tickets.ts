@@ -12,6 +12,7 @@ import { useSelectionStore } from '@/stores/selection-store'
 import { useUIStore } from '@/stores/ui-store'
 import { useUndoStore } from '@/stores/undo-store'
 import type { ColumnWithTickets, TicketWithRelations } from '@/types'
+import { discardFailedCreates } from './failed-creates'
 import type { ActionOptions, PasteResult, TicketWithColumn } from './types'
 
 /**
@@ -123,6 +124,9 @@ export function pasteTickets(params: PasteTicketsParams): PasteResult {
     // Optimistic add
     boardStore.addTicket(projectId, columnId, newTicket)
   }
+  // The toast below reports the paste before the server has answered
+  let pastedToastId: string | number | undefined
+
   // Persist to database
   ;(async () => {
     try {
@@ -133,6 +137,15 @@ export function pasteTickets(params: PasteTicketsParams): PasteResult {
       }))
 
       const serverTickets = await batchCreateTicketsAPI(projectId, ticketsToCreate)
+
+      // Drop the tickets the server did not save and say how many failed
+      discardFailedCreates({
+        projectId,
+        optimisticIds: newTickets.map(({ ticket }) => ticket.id),
+        serverTickets,
+        verb: 'pasted',
+        optimisticToastId: pastedToastId,
+      })
 
       // Replace temp tickets with server tickets
       const currentBoardState = useBoardStore.getState()
@@ -172,7 +185,7 @@ export function pasteTickets(params: PasteTicketsParams): PasteResult {
   // Show informational toast (undo via Ctrl+Z)
   const ticketKeys = newTickets.map(({ ticket }) => formatTicketId(ticket))
 
-  showUndoRedoToast('success', {
+  pastedToastId = showUndoRedoToast('success', {
     title: newTickets.length === 1 ? 'Ticket pasted' : `${newTickets.length} tickets pasted`,
     description: ticketKeys.length === 1 ? ticketKeys[0] : ticketKeys.join(', '),
     duration: toastDuration,
