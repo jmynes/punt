@@ -143,12 +143,29 @@ Events are broadcast via Server-Sent Events for multi-tab/multi-user sync.
 - `database.wiped` - Full database wipe or import (forces sign out on all tabs)
 - `database.projects.wiped` - All projects wiped (invalidates all queries)
 
+**Who receives which events:**
+
+There are three streams. A per-project stream (`/api/projects/[projectId]/events`: tickets, labels, sprints, columns, roles) is opened only for a member of that project. The two global streams (`/api/users/events`, `/api/projects/events`) can be opened by any signed-in user, so each event on them is delivered per user:
+
+| Events | Delivered to |
+|--------|--------------|
+| `project.created`, `project.updated`, `project.deleted` | Members of that project and system admins. A deleted project has no members left: the route passes the former members to `emitProjectEvent(event, { recipients })` |
+| `member.*` | Members of that project, system admins and the user whose membership changed (who is no longer a member after `member.removed`) |
+| `role.*` (global copy) | Members of that project and system admins |
+| `user.updated` | The user themselves (whole event); system admins (`name`, `avatar`, `avatarColor`, `isActive`, `isSystemAdmin`, `totpEnabled`); users who share a project with them (the same without `totpEnabled`). `sessionInvalidated` and `mcpKeyUpdated` reach the user only. A new field in `changes` reaches only the user until it is added to the lists in `events.ts` |
+| `agent.updated` | The agent's owner, system admins and users who share a project with the owner |
+| `settings.roles.updated` | System admins |
+| `branding.updated`, `database.*` | Everyone |
+
+The user who made the change always receives the event (their other tabs). The audience is read from the database once per event (`src/lib/event-audience.ts`, one query, only for users with a stream open) and never cached, so a membership or admin change applies to streams that are already open. If that query fails, only the users named by the event itself receive it. Each stream receives events in the order they were emitted.
+
 **Key files:**
-- `src/lib/events.ts` - In-memory event emitter with `subscribeToProject()`, `emitTicketEvent()`, `emitProjectEvent()`, `emitLabelEvent()`, `emitSprintEvent()`, `emitColumnEvent()`, `emitMemberEvent()`, `emitDatabaseEvent()`
+- `src/lib/events.ts` - In-memory event emitter with `subscribeToProject()`, `emitTicketEvent()`, `emitProjectEvent()`, `emitLabelEvent()`, `emitSprintEvent()`, `emitColumnEvent()`, `emitMemberEvent()`, `emitDatabaseEvent()`. A route connects a client to the global channels only with `subscribeUserStream(userId, channels, send)`, which applies the table above. `subscribeToUsers()`, `subscribeToProjects()` and the other `subscribeTo*` observers of global channels pass on every event unfiltered: they are for in-process use (tests), never for a client stream (a guard test in `src/lib/__tests__/event-streams.test.ts` fails if a route uses one)
+- `src/lib/event-audience.ts` - `resolveProjectAudience()`, `resolveUserAudience()`, `resolveSystemAdmins()`: who may receive an event, from the database
 - `src/hooks/use-realtime.ts` (per-project stream), `src/hooks/use-realtime-projects.ts` (project list), `src/hooks/use-realtime-users.ts` (users, members, branding) - Client handlers
 - `src/lib/session-expiry.ts` - Rejected-session handling: `apiFetch` reports every 401 to `handleUnauthorizedResponse()`, which checks `/api/auth/session` and, if the session is really gone, signs out and redirects to `/login?callbackUrl=<current path>` (a 401 for a wrong confirmation password leaves the session alone). `signOutToLogin()` is the shared exit for the SSE notices above and for a session that comes back without a user (`RealtimeUsersProvider`)
 - `src/lib/sse-stream.ts` - `createEventStreamResponse()`, the SSE response shared by the three events routes; registers each stream under its user (and project) so it can be closed
-- Access is checked when a stream opens, so whatever takes access away also ends the streams opened under it: `emitMemberEvent()` closes the removed user's streams for that project on `member.removed`; `emitUserEvent()` closes all of a user's streams on `sessionInvalidated` or `isActive: false`, and their project streams on `isSystemAdmin: false`. A route that disables, deletes or signs out a user must emit `user.updated` with `changes: { sessionInvalidated: true }`
+- Access is checked when a stream opens, so whatever takes access away also ends the streams opened under it: `emitMemberEvent()` closes the removed user's streams for that project on `member.removed`; `emitUserEvent()` closes all of a user's streams on `sessionInvalidated` or `isActive: false`, and their project streams on `isSystemAdmin: false`; `emitDatabaseEvent()` closes every per-project stream on `database.projects.wiped`, and on `database.wiped` (wipe or import) every stream except the global ones of the admin who ran it (that tab shows the result and signs itself out). A route that disables, deletes or signs out a user must emit `user.updated` with `changes: { sessionInvalidated: true }`
 - Events include `tabId` (via `X-Tab-Id` header) to skip echoing back to originating client
 - 30-second keepalive comments prevent connection timeout
 - `X-Accel-Buffering: no` header disables nginx buffering

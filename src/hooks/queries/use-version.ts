@@ -21,7 +21,7 @@ const DEMO_LOCAL_VERSION: LocalVersionInfo = {
 
 /**
  * Get local version info
- * This is a public endpoint, no auth required
+ * Any signed-in user may read it
  */
 export function useLocalVersion() {
   return useQuery<LocalVersionInfo>({

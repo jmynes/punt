@@ -48,3 +48,19 @@ export class NotFoundError extends ApiError {
 export function isApiError(error: unknown): error is ApiError {
   return error instanceof ApiError
 }
+
+/**
+ * Await a permission check of the auth helpers and say whether it passed, for
+ * code that reports a refusal as data instead of answering 403 (the chat
+ * tools, the git hook). Using the route's own check this way keeps the two
+ * from drifting apart. Only a refusal (403) is "no"; anything else is rethrown.
+ */
+export async function isAllowed(check: Promise<unknown>): Promise<boolean> {
+  try {
+    await check
+    return true
+  } catch (error) {
+    if (isApiError(error) && error.status === 403) return false
+    throw error
+  }
+}

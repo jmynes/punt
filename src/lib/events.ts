@@ -1,4 +1,9 @@
 import { EventEmitter } from 'node:events'
+import {
+  resolveProjectAudience,
+  resolveSystemAdmins,
+  resolveUserAudience,
+} from '@/lib/event-audience'
 
 // Connection limit constants
 const MAX_CONNECTIONS_PER_USER = 10
@@ -155,6 +160,7 @@ export interface UserEvent {
   changes?: {
     name?: string
     avatar?: string | null
+    avatarColor?: string | null
     isSystemAdmin?: boolean
     isActive?: boolean
     mcpKeyUpdated?: boolean
@@ -244,30 +250,70 @@ interface OpenStream {
   close: () => void
 }
 
-// Global channel for project-level events (visible to all authenticated users)
+/**
+ * The channels of the global event streams (`/api/users/events` and
+ * `/api/projects/events`). Any signed-in user can open those streams, so an
+ * event on one of these channels is delivered per user: see `publish`.
+ */
+export type GlobalChannel =
+  'projects' | 'users' | 'members' | 'roles' | 'settings' | 'branding' | 'database'
+
+/** A global event stream's subscription: the user it was opened for and what it carries. */
+interface StreamSubscriber {
+  userId: string
+  channels: ReadonlySet<GlobalChannel>
+  send: (event: unknown) => void
+}
+
+/** The users an event is delivered to: everyone with a stream open, or the users listed. */
+type Recipients = 'everyone' | ReadonlySet<string>
+
+// In-process observer channels (see `subscribeToProjects` and friends). They
+// carry every event unfiltered and are not what the event streams listen to.
 const PROJECTS_GLOBAL_CHANNEL = 'projects:global'
-// Global channel for user profile events (visible to all authenticated users)
 const USERS_GLOBAL_CHANNEL = 'users:global'
-// Global channel for branding events (visible to all authenticated users)
 const BRANDING_GLOBAL_CHANNEL = 'branding:global'
-// Global channel for settings events (visible to all authenticated users)
 const SETTINGS_GLOBAL_CHANNEL = 'settings:global'
-// Global channel for member events (visible to all authenticated users)
 const MEMBERS_GLOBAL_CHANNEL = 'members:global'
-// Global channel for database events (visible to all authenticated users)
 const DATABASE_GLOBAL_CHANNEL = 'database:global'
-// Global channel for role events (visible to all authenticated users)
 const ROLES_GLOBAL_CHANNEL = 'roles:global'
+
+// What a user event says about a user, by who may read it. Anything else in
+// `changes` (the sign-out notice, the API key notice, fields added later) goes
+// to the user themselves only.
+const USER_CHANGES_FOR_TEAMMATES = ['name', 'avatar', 'avatarColor', 'isActive', 'isSystemAdmin']
+const USER_CHANGES_FOR_ADMINS = [...USER_CHANGES_FOR_TEAMMATES, 'totpEnabled']
+
+/**
+ * The copy of a user event for readers who may only see some of its changes.
+ * Null when nothing in it is for them. An event without `changes` says only
+ * "this user changed" and is passed on as it is.
+ */
+function userEventLimitedTo(event: UserEvent, visible: readonly string[]): UserEvent | null {
+  if (!event.changes) return event
+  const changes = Object.fromEntries(
+    Object.entries(event.changes).filter(([key]) => visible.includes(key)),
+  )
+  if (Object.keys(changes).length === 0) return null
+  return { ...event, changes }
+}
 
 /**
  * Event emitter for real-time updates
- * - Ticket events are namespaced by project ID so clients only receive relevant updates
- * - Project events use a global channel since all users need to see project list changes
+ * - Ticket, label, sprint and column events are namespaced by project ID; a
+ *   per-project stream is opened only for a member (see sse-stream.ts)
+ * - Project, member, role, user, agent, settings, branding and database events
+ *   travel on the global streams, each to the users who may know about it
  */
 class ProjectEventEmitter extends EventEmitter {
   private userConnectionCounts: Map<string, number> = new Map()
   private projectConnectionCounts: Map<string, number> = new Map()
   private openStreams: Set<OpenStream> = new Set()
+  private streamSubscribers: Set<StreamSubscriber> = new Set()
+  // Deliveries on the global channels, one after the other in emit order.
+  // `deliveriesPending` counts those that have not finished.
+  private deliveryQueue: Promise<void> = Promise.resolve()
+  private deliveriesPending = 0
 
   constructor() {
     super()
@@ -331,12 +377,22 @@ class ProjectEventEmitter extends EventEmitter {
    * is checked again. Returns the number of streams closed.
    */
   closeUserStreams(userId: string, scope: StreamScope = 'all'): number {
+    return this.closeStreams((stream) => {
+      if (stream.userId !== userId) return false
+      if (scope === 'projects' && stream.projectId === undefined) return false
+      if (typeof scope === 'object' && stream.projectId !== scope.projectId) return false
+      return true
+    })
+  }
+
+  /**
+   * Close every open stream that matches. Returns the number of streams closed.
+   */
+  private closeStreams(matches: (stream: OpenStream) => boolean): number {
     let closed = 0
     // Copy first: close() unregisters the stream from the set being walked
     for (const stream of [...this.openStreams]) {
-      if (stream.userId !== userId) continue
-      if (scope === 'projects' && stream.projectId === undefined) continue
-      if (typeof scope === 'object' && stream.projectId !== scope.projectId) continue
+      if (!matches(stream)) continue
       this.openStreams.delete(stream)
       try {
         stream.close()
@@ -359,6 +415,136 @@ class ProjectEventEmitter extends EventEmitter {
     return count
   }
 
+  // --------------------------------------------------------------------------
+  // Global event streams: per-user delivery
+  // --------------------------------------------------------------------------
+
+  /**
+   * Subscribe a user's event stream to global channels. `send` is only called
+   * with the events that this user may receive: every `emit*` method below
+   * names its audience (see `publish`). This is the only way a route may
+   * connect a client to the global channels.
+   * Returns an unsubscribe function.
+   */
+  subscribeUserStream(
+    userId: string,
+    channels: readonly GlobalChannel[],
+    send: (event: unknown) => void,
+  ): () => void {
+    const subscriber: StreamSubscriber = { userId, channels: new Set(channels), send }
+    this.streamSubscribers.add(subscriber)
+    return () => {
+      this.streamSubscribers.delete(subscriber)
+    }
+  }
+
+  /**
+   * Number of event streams subscribed to a global channel
+   */
+  getStreamSubscriberCount(channel: GlobalChannel): number {
+    let count = 0
+    for (const subscriber of this.streamSubscribers) {
+      if (subscriber.channels.has(channel)) count++
+    }
+    return count
+  }
+
+  /**
+   * Resolves once every event emitted so far has been delivered to the streams
+   * (the audience of some events takes a database query to find).
+   */
+  async whenDelivered(): Promise<void> {
+    while (this.deliveriesPending > 0) {
+      const queue = this.deliveryQueue
+      await queue
+      // Nothing was queued behind it meanwhile: there is nothing left to wait for
+      if (this.deliveryQueue === queue) return
+    }
+  }
+
+  /** Hand an event to the streams on a channel whose user is one of the recipients. */
+  private sendTo(channel: GlobalChannel, event: unknown, recipients: Recipients): void {
+    for (const subscriber of [...this.streamSubscribers]) {
+      if (!subscriber.channels.has(channel)) continue
+      if (recipients !== 'everyone' && !recipients.has(subscriber.userId)) continue
+      try {
+        subscriber.send(event)
+      } catch {
+        // One stream failing must not keep the event from the others
+      }
+    }
+  }
+
+  /** Users with a stream on the channel, other than those already served. */
+  private otherSubscribers(channel: GlobalChannel, served: ReadonlySet<string>): string[] {
+    const userIds = new Set<string>()
+    for (const subscriber of this.streamSubscribers) {
+      if (subscriber.channels.has(channel) && !served.has(subscriber.userId)) {
+        userIds.add(subscriber.userId)
+      }
+    }
+    return [...userIds]
+  }
+
+  /**
+   * Run a delivery after the ones before it, so that every stream receives
+   * events in the order they were emitted. With nothing pending it starts at
+   * once, and whatever it does before its first `await` has happened when the
+   * `emit*` call returns. A delivery that fails is logged and delivers nothing
+   * more: an audience that cannot be determined gets no event.
+   */
+  private inOrder(deliver: () => Promise<void> | undefined): void {
+    const failed = (error: unknown) => {
+      console.error('Failed to deliver a real-time event:', error)
+    }
+    const track = (pending: Promise<void>) => {
+      this.deliveriesPending++
+      this.deliveryQueue = pending.catch(failed).finally(() => {
+        this.deliveriesPending--
+      })
+    }
+    if (this.deliveriesPending > 0) {
+      track(this.deliveryQueue.then(deliver))
+      return
+    }
+    try {
+      const pending = deliver()
+      if (pending) track(pending)
+    } catch (error) {
+      failed(error)
+    }
+  }
+
+  /**
+   * Deliver an event on a global channel to the users who may know about it:
+   *   - `known`: users the event itself names (who made the change, who it is
+   *     about, and anyone the caller lists because the database no longer
+   *     links them to it). They get it without a query.
+   *   - whoever else `resolve` picks from the other users with a stream open
+   *     (`candidates`): one database query per event, see event-audience.ts.
+   * Nobody else receives it.
+   */
+  private publish(
+    channel: GlobalChannel,
+    event: unknown,
+    known: ReadonlyArray<string | undefined>,
+    resolve: (candidates: string[]) => Promise<string[]>,
+  ): void {
+    this.inOrder(() => {
+      const served = new Set(known.filter((id): id is string => !!id))
+      this.sendTo(channel, event, served)
+      const candidates = this.otherSubscribers(channel, served)
+      if (candidates.length === 0) return undefined
+      return resolve(candidates).then((audience) => {
+        this.sendTo(channel, event, new Set(audience.filter((id) => !served.has(id))))
+      })
+    })
+  }
+
+  // --------------------------------------------------------------------------
+  // Per-project events
+  // --------------------------------------------------------------------------
+
   /**
    * Emit a ticket event to all subscribers of a project
    */
@@ -378,14 +564,19 @@ class ProjectEventEmitter extends EventEmitter {
    * channel: what a role grants decides what its members may do, and their
    * tabs must hear of it on any page (the user stream carries it), not only on
    * the project pages that hold the project stream open.
+   * Global audience: the project's members and system admins.
    */
   emitRoleEvent(event: RoleEvent) {
     this.emit(`project:${event.projectId}`, event)
     this.emit(ROLES_GLOBAL_CHANNEL, event)
+    this.publish('roles', event, [event.userId], (candidates) =>
+      resolveProjectAudience(event.projectId, candidates),
+    )
   }
 
   /**
-   * Subscribe to role events of every project (global channel)
+   * Observe the role events of every project, unfiltered, inside the server.
+   * Not for client streams: those use `subscribeUserStream`.
    * Returns an unsubscribe function
    */
   subscribeToRoles(callback: (event: RoleEvent) => void): () => void {
@@ -428,14 +619,21 @@ class ProjectEventEmitter extends EventEmitter {
   }
 
   /**
-   * Emit a project event to all subscribers (global channel)
+   * Emit a project event (global channel).
+   * Audience: the project's members and system admins. A deleted project has
+   * no members left to look up: pass the users who were its members as
+   * `recipients`, so that their tabs learn it is gone.
    */
-  emitProjectEvent(event: ProjectEvent) {
+  emitProjectEvent(event: ProjectEvent, options: { recipients?: readonly string[] } = {}) {
     this.emit(PROJECTS_GLOBAL_CHANNEL, event)
+    this.publish('projects', event, [event.userId, ...(options.recipients ?? [])], (candidates) =>
+      resolveProjectAudience(event.projectId, candidates),
+    )
   }
 
   /**
-   * Subscribe to global project events (create, update, delete)
+   * Observe every project event (create, update, delete), unfiltered, inside
+   * the server. Not for client streams: those use `subscribeUserStream`.
    * Returns an unsubscribe function
    */
   subscribeToProjects(callback: (event: ProjectEvent) => void): () => void {
@@ -451,31 +649,60 @@ class ProjectEventEmitter extends EventEmitter {
   }
 
   /**
-   * Emit a user profile event to all subscribers (global channel)
+   * Emit a user event (global channel).
+   * Audience: the user themselves (the whole event), system admins (profile,
+   * account state and 2FA changes) and the users who share a project with
+   * them (profile and account state changes). The sign-out notice
+   * (`sessionInvalidated`) and the API key notice reach the user only.
    */
   emitUserEvent(event: UserEvent) {
-    // Deliver first, so the user's own tabs still get the notice that tells
-    // them to sign out; then end what that user was streaming.
+    const sessionEnded = event.changes?.sessionInvalidated || event.changes?.isActive === false
     this.emit(USERS_GLOBAL_CHANNEL, event)
-    if (event.changes?.sessionInvalidated || event.changes?.isActive === false) {
-      // Disabled, deleted or password changed: no stream of theirs may go on
-      this.closeUserStreams(event.userId, 'all')
-    } else if (event.changes?.isSystemAdmin === false) {
-      // System admins can open any project's stream. After a demotion the
-      // per-project streams reconnect and membership is checked again.
+    if (sessionEnded || event.changes?.isSystemAdmin === false) {
+      // Disabled, deleted, password changed or no longer a system admin (who
+      // can open any project's stream): the per-project streams end now. After
+      // a demotion they reconnect and membership is checked again.
       this.closeUserStreams(event.userId, 'projects')
     }
+    this.inOrder(() => {
+      // Deliver first, so the user's own tabs still get the notice that tells
+      // them to sign out; then end the streams it travelled on.
+      const self = new Set([event.userId])
+      this.sendTo('users', event, self)
+      if (sessionEnded) this.closeUserStreams(event.userId, 'all')
+
+      const forAdmins = userEventLimitedTo(event, USER_CHANGES_FOR_ADMINS)
+      const forTeammates = userEventLimitedTo(event, USER_CHANGES_FOR_TEAMMATES)
+      if (!forAdmins && !forTeammates) return undefined
+      const candidates = this.otherSubscribers('users', self)
+      if (candidates.length === 0) return undefined
+      return resolveUserAudience(event.userId, candidates).then(({ admins, teammates }) => {
+        const adminIds = new Set(admins.filter((id) => id !== event.userId))
+        if (forAdmins) this.sendTo('users', forAdmins, adminIds)
+        if (forTeammates) {
+          const teammateIds = teammates.filter((id) => id !== event.userId && !adminIds.has(id))
+          this.sendTo('users', forTeammates, new Set(teammateIds))
+        }
+      })
+    })
   }
 
   /**
-   * Emit an agent event to all subscribers (global channel)
+   * Emit an agent event (global channel, on the user streams).
+   * Audience: the agent's owner, system admins and the users who share a
+   * project with the owner (they see the agent's name on tickets).
    */
   emitAgentEvent(event: AgentEvent) {
     this.emit(USERS_GLOBAL_CHANNEL, event)
+    this.publish('users', event, [event.userId], async (candidates) => {
+      const { admins, teammates } = await resolveUserAudience(event.userId, candidates)
+      return [...admins, ...teammates]
+    })
   }
 
   /**
-   * Subscribe to global user profile events
+   * Observe every user and agent event, unfiltered, inside the server.
+   * Not for client streams: those use `subscribeUserStream`.
    * Returns an unsubscribe function
    */
   subscribeToUsers(callback: (event: UserEvent) => void): () => void {
@@ -491,10 +718,16 @@ class ProjectEventEmitter extends EventEmitter {
   }
 
   /**
-   * Emit a branding event to all subscribers (global channel)
+   * Emit a branding event (global channel).
+   * Audience: everyone. The app name and logo are public (the login page
+   * shows them).
    */
   emitBrandingEvent(event: BrandingEvent) {
     this.emit(BRANDING_GLOBAL_CHANNEL, event)
+    this.inOrder(() => {
+      this.sendTo('branding', event, 'everyone')
+      return undefined
+    })
   }
 
   /**
@@ -514,10 +747,12 @@ class ProjectEventEmitter extends EventEmitter {
   }
 
   /**
-   * Emit a settings event to all subscribers (global channel)
+   * Emit a settings event (global channel).
+   * Audience: system admins, the only users who can read those settings.
    */
   emitSettingsEvent(event: SettingsEvent) {
     this.emit(SETTINGS_GLOBAL_CHANNEL, event)
+    this.publish('settings', event, [event.userId], resolveSystemAdmins)
   }
 
   /**
@@ -537,7 +772,10 @@ class ProjectEventEmitter extends EventEmitter {
   }
 
   /**
-   * Emit a member event to all subscribers (global channel)
+   * Emit a member event (global channel).
+   * Audience: the project's members, system admins and the user whose
+   * membership changed (after a removal, or the deletion of the project, that
+   * user is no longer a member: this event is how their tab learns it).
    */
   emitMemberEvent(event: MemberEvent) {
     this.emit(MEMBERS_GLOBAL_CHANNEL, event)
@@ -546,10 +784,14 @@ class ProjectEventEmitter extends EventEmitter {
       // when their tab happens to close
       this.closeUserStreams(event.targetUserId, { projectId: event.projectId })
     }
+    this.publish('members', event, [event.targetUserId, event.userId], (candidates) =>
+      resolveProjectAudience(event.projectId, candidates),
+    )
   }
 
   /**
-   * Subscribe to global member events
+   * Observe every member event, unfiltered, inside the server.
+   * Not for client streams: those use `subscribeUserStream`.
    * Returns an unsubscribe function
    */
   subscribeToMembers(callback: (event: MemberEvent) => void): () => void {
@@ -565,10 +807,27 @@ class ProjectEventEmitter extends EventEmitter {
   }
 
   /**
-   * Emit a database event to all subscribers (global channel)
+   * Emit a database event (global channel), then end the streams whose access
+   * the operation removed.
+   * Audience: everyone (every tab has to refetch or sign out).
+   *   - `database.projects.wiped`: every project is gone, so every per-project
+   *     stream ends. Accounts are untouched; the global streams stay.
+   *   - `database.wiped` (wipe or import): every account was deleted or
+   *     replaced, so every stream ends once it has carried the notice. The
+   *     exception is the global streams of the admin who ran it: their tab is
+   *     showing the result and signs itself out, and an ended stream would
+   *     make it leave for the login page first.
    */
   emitDatabaseEvent(event: DatabaseEvent) {
     this.emit(DATABASE_GLOBAL_CHANNEL, event)
+    this.closeStreams((stream) => stream.projectId !== undefined)
+    this.inOrder(() => {
+      this.sendTo('database', event, 'everyone')
+      if (event.type === 'database.wiped') {
+        this.closeStreams((stream) => stream.userId !== event.userId)
+      }
+      return undefined
+    })
   }
 
   /**

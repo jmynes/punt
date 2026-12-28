@@ -1,9 +1,16 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { badRequestError, handleApiError, notFoundError, validationError } from '@/lib/api-utils'
-import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
+import {
+  requireAuth,
+  requireMembership,
+  requirePermission,
+  requireProjectByKey,
+  requireTicketPermission,
+} from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
+import { PERMISSIONS } from '@/lib/permissions'
 import { TICKET_SELECT_FULL, transformTicket } from '@/lib/prisma-selects'
 import {
   allocateTicketNumberAndOrder,
@@ -19,9 +26,13 @@ const moveTicketSchema = z.object({
  * POST /api/projects/[projectId]/tickets/[ticketId]/move - Move a ticket to another project
  *
  * This endpoint moves a ticket from one project to another. It:
- * - Validates user has access to both source and target projects
+ * - Requires what deleting the ticket requires in the source project
+ *   (tickets.manage_any, or tickets.manage_own for the user's own ticket) and
+ *   what creating one requires in the target project (tickets.create)
  * - Generates a new ticket number in the target project
  * - Clears project-scoped fields: sprintId, labelIds, parentId
+ * - Detaches the ticket's subtasks, which stay in the source project (a
+ *   ticket's parent is always in its own project)
  * - Assigns the ticket to the first column of the target project
  * - Clears assigneeId if the assignee is not a member of the target project
  * - Clears watchers who are not members of the target project
@@ -92,6 +103,18 @@ export async function POST(
       return notFoundError('Ticket')
     }
 
+    // The ticket leaves the source project (as if deleted there) and arrives
+    // in the target (as if created there): being a member of both is not enough
+    await requireTicketPermission(user.id, sourceProjectId, ticket.creatorId, 'delete')
+    await requirePermission(user.id, targetProjectId, PERMISSIONS.TICKETS_CREATE)
+
+    // Subtasks stay behind and lose their parent
+    const subtasks = await db.ticket.findMany({
+      where: { parentId: ticketId },
+      select: { id: true },
+      orderBy: { number: 'asc' },
+    })
+
     // Get the first column of the target project
     const targetColumn = await db.column.findFirst({
       where: { projectId: targetProjectId },
@@ -159,6 +182,12 @@ export async function POST(
         where: { ticketId },
       })
 
+      // Detach the subtasks: their parent is about to be in another project
+      await tx.ticket.updateMany({
+        where: { parentId: ticketId },
+        data: { parentId: null },
+      })
+
       // Update the ticket
       await tx.ticket.update({
         where: { id: ticketId },
@@ -217,6 +246,18 @@ export async function POST(
       tabId,
       timestamp: Date.now(),
     })
+
+    // The subtasks left behind changed (no parent any more). No tabId: the tab
+    // that moved the ticket did not change them itself and must refetch too.
+    for (const subtask of subtasks) {
+      projectEvents.emitTicketEvent({
+        type: 'ticket.updated',
+        projectId: sourceProjectId,
+        ticketId: subtask.id,
+        userId: user.id,
+        timestamp: Date.now(),
+      })
+    }
 
     // Emit create event for target project (so it appears on target board)
     projectEvents.emitTicketEvent({

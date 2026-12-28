@@ -72,8 +72,14 @@ export function useRealtimeUsers(enabled = true): RealtimeStatus {
 
   const queryClient = useQueryClient()
   const { data: session, update: updateSession } = useSession()
-  const currentUserId = session?.user?.id
   const tabId = getTabId()
+
+  // The handlers below read the session through this ref. next-auth returns a
+  // new `update` function (and session object) whenever it refetches the
+  // session, on mount and on window focus; as dependencies of `connect` they
+  // closed the stream and opened it again each time.
+  const sessionRef = useRef({ currentUserId: session?.user?.id, updateSession })
+  sessionRef.current = { currentUserId: session?.user?.id, updateSession }
 
   const [status, setStatus] = useState<RealtimeStatus>(isDemo ? 'connected' : 'disconnected')
   const eventSourceRef = useRef<EventSource | null>(null)
@@ -141,6 +147,8 @@ export function useRealtimeUsers(enabled = true): RealtimeStatus {
 
         // Skip events from this tab (already handled optimistically)
         if (data.tabId && data.tabId === tabId) return
+
+        const { currentUserId, updateSession } = sessionRef.current
 
         // Handle user profile updates
         if (data.type === 'user.updated') {
@@ -323,7 +331,7 @@ export function useRealtimeUsers(enabled = true): RealtimeStatus {
         }
       }, delay)
     }
-  }, [tabId, queryClient, updateSession, cleanup, currentUserId])
+  }, [tabId, queryClient, cleanup])
 
   // Effect to manage connection lifecycle
   useEffect(() => {
