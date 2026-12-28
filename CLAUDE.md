@@ -289,6 +289,7 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 | `src/lib/base-path.ts` | Subpath deployment support: `withBasePath()`, `apiFetch()` (also reports 401s, see `setUnauthorizedListener()`), `assetUrl()` |
 | `src/lib/session-expiry.ts` | `handleUnauthorizedResponse()`, `signOutToLogin()`: send a tab whose session was rejected to the login page |
 | `src/lib/prisma-selects.ts` | Shared select clauses, `transformTicket()` |
+| `src/lib/project-visibility.ts` | `visibleProjectsWhere(user)`: Prisma filter for the projects a user can see (members; system admins see all). Use it for any query that reads across projects |
 | `src/lib/serve-upload.ts` | Request-time serving of `public/uploads` (used by `src/app/uploads/[...path]/route.ts`; `next start` only serves files present at startup) |
 | `src/lib/agent-attribution.ts` | `toAgentSummary()`, `withAgentSummary()`, `loadLiveAgentNames()` for activity/comment responses |
 | `src/lib/sprint-utils.ts` | `resolveSprintName()`, `getSprintNumberLabel()`, `alignSprintWindow()`, `isCompletedColumn()` |

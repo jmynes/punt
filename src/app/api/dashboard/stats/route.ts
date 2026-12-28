@@ -1,17 +1,20 @@
 import { NextResponse } from 'next/server'
 import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import { visibleProjectsWhere } from '@/lib/project-visibility'
 
 /**
  * GET /api/dashboard/stats - Get aggregated dashboard statistics
- * Returns ticket counts by status category (open, in progress, completed)
+ * Returns ticket counts by status category (open, in progress, completed),
+ * counting only the projects the user can see (same rule as the project list)
  */
 export async function GET() {
   try {
-    await requireAuth()
+    const user = await requireAuth()
 
-    // Get all tickets with their column names
+    // Get the tickets of the user's projects with their column names
     const tickets = await db.ticket.findMany({
+      where: { project: visibleProjectsWhere(user) },
       select: {
         id: true,
         column: {
