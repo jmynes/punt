@@ -15,7 +15,7 @@ vi.mock('@/hooks/queries/use-tickets', () => ({
   batchCreateTicketsAPI: vi.fn(),
 }))
 vi.mock('@/lib/toast', () => ({
-  showToast: { error: vi.fn(), success: vi.fn() },
+  showToast: { error: vi.fn(), success: vi.fn(), dismiss: vi.fn() },
 }))
 vi.mock('@/lib/undo-toast', () => ({
   showUndoRedoToast: vi.fn(),
@@ -195,6 +195,103 @@ describe('pasteTickets', () => {
         .getColumns(PROJECT_ID)
         .flatMap((c) => c.tickets.map((t) => t.id))
       expect(ids).not.toContain(tempId)
+    })
+
+    describe('when the server saves only some of the tickets', () => {
+      const boardTitles = () =>
+        useBoardStore
+          .getState()
+          .getColumns(PROJECT_ID)
+          .flatMap((c) => c.tickets.map((t) => t.title))
+
+      beforeEach(() => {
+        const others = ['B', 'C', 'D'].map((title, i) =>
+          createMockTicket({ id: `ticket-${i + 2}`, number: i + 2, columnId: 'col-1', title }),
+        )
+        columns = seedColumns([original, ...others])
+        useBoardStore.setState({ projects: { [PROJECT_ID]: columns }, _hasHydrated: true })
+        vi.mocked(showUndoRedoToast).mockReturnValue('pasted-toast')
+
+        // The server saves the copies of "Original" and "C" and rejects the rest.
+        mockBatchCreate.mockImplementation(async (_projectId, toCreate) => {
+          const map = new Map<string, TicketWithRelations>()
+          for (const { tempId, columnId, ticketData } of toCreate) {
+            if (ticketData.title === 'Original (copy)' || ticketData.title === 'C (copy)') {
+              map.set(
+                tempId,
+                createMockTicket({ id: `server-${tempId}`, columnId, title: ticketData.title }),
+              )
+            }
+          }
+          return map
+        })
+      })
+
+      const pasteFour = () =>
+        pasteTickets({
+          projectId: PROJECT_ID,
+          columns,
+          copiedIds: ['ticket-1', 'ticket-2', 'ticket-3', 'ticket-4'],
+        })
+
+      it('removes the optimistic rows of the tickets that were not saved', async () => {
+        pasteFour()
+        expect(boardTitles()).toHaveLength(8) // all four copies shown optimistically
+
+        await vi.waitFor(() => {
+          expect(boardTitles().sort()).toEqual(
+            ['B', 'C', 'C (copy)', 'D', 'Original', 'Original (copy)'].sort(),
+          )
+        })
+        const ids = useBoardStore
+          .getState()
+          .getColumns(PROJECT_ID)
+          .flatMap((c) => c.tickets.map((t) => t.id))
+        expect(ids.filter((id) => id.startsWith('server-'))).toHaveLength(2)
+      })
+
+      it('tells the user how many tickets failed and takes back the success toast', async () => {
+        pasteFour()
+
+        await vi.waitFor(() => {
+          expect(showToast.error).toHaveBeenCalledWith(
+            '2 of 4 tickets could not be pasted',
+            expect.anything(),
+          )
+        })
+        expect(showToast.dismiss).toHaveBeenCalledWith('pasted-toast')
+      })
+
+      it('leaves only the saved tickets selected', async () => {
+        pasteFour()
+
+        await vi.waitFor(() => expect(showToast.error).toHaveBeenCalled())
+        const selected = [...useSelectionStore.getState().selectedTicketIds]
+        expect(selected).toHaveLength(2)
+        expect(selected.every((id) => id.startsWith('server-'))).toBe(true)
+      })
+
+      it('reports nothing when every ticket was saved', async () => {
+        mockBatchCreate.mockImplementation(async (_projectId, toCreate) => {
+          const map = new Map<string, TicketWithRelations>()
+          for (const { tempId, columnId } of toCreate) {
+            map.set(tempId, createMockTicket({ id: `server-${tempId}`, columnId }))
+          }
+          return map
+        })
+
+        pasteFour()
+
+        await vi.waitFor(() => {
+          const ids = useBoardStore
+            .getState()
+            .getColumns(PROJECT_ID)
+            .flatMap((c) => c.tickets.map((t) => t.id))
+          expect(ids.filter((id) => id.startsWith('server-'))).toHaveLength(4)
+        })
+        expect(showToast.error).not.toHaveBeenCalled()
+        expect(showToast.dismiss).not.toHaveBeenCalled()
+      })
     })
   })
 })
