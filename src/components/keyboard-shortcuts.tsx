@@ -2,7 +2,7 @@
 
 import { useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import {
   Dialog,
@@ -11,7 +11,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { attachmentKeys } from '@/hooks/queries/use-attachments'
 import { ticketLinkKeys } from '@/hooks/queries/use-ticket-links'
 import { columnKeys, ticketKeys } from '@/hooks/queries/use-tickets'
 import { getTabId } from '@/hooks/use-realtime'
@@ -20,6 +19,12 @@ import {
   pasteTickets,
   reorderTickets as reorderTicketsAction,
 } from '@/lib/actions'
+import {
+  redoAttachmentAdd,
+  redoAttachmentDelete,
+  undoAttachmentAdd,
+  undoAttachmentDelete,
+} from '@/lib/actions/attachment-undo'
 import { deleteTickets } from '@/lib/actions/delete-tickets'
 import {
   redoDeleteTickets,
@@ -41,7 +46,7 @@ import { apiFetch, withBasePath } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
 import { isEditableTarget } from '@/lib/keyboard-utils'
 import { formatTicketId, formatTicketIds } from '@/lib/ticket-format'
-import { getEffectiveDuration, rawToast, showToast } from '@/lib/toast'
+import { getEffectiveDuration, showToast } from '@/lib/toast'
 import { showUndoRedoToast } from '@/lib/undo-toast'
 import { useBoardStore } from '@/stores/board-store'
 import { useSelectionStore } from '@/stores/selection-store'
@@ -67,8 +72,6 @@ export function KeyboardShortcuts() {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [showShortcuts, setShowShortcuts] = useState(false)
   const [ticketsToDelete, setTicketsToDelete] = useState<TicketWithRelations[]>([])
-  // Track the current attachment toast to dismiss it when a new one is shown
-  const lastAttachmentToastRef = useRef<string | number | undefined>(undefined)
 
   // Handle Ctrl+click to close modals/drawers (workaround for Radix not handling modifier clicks)
   useEffect(() => {
@@ -744,128 +747,17 @@ export function KeyboardShortcuts() {
             duration: 3000,
           })
         } else if (entry.action.type === 'attachmentAdd') {
-          const action = entry.action
-          // Undo attachment add: delete the added attachments
-          // Set processing to block subsequent Ctrl+Z/Y during async operation
-          undoStore.setProcessing(true)
-          undoStore.pushRedo(entry)
-
-          const fileNames =
-            action.attachments.length === 1
-              ? `"${action.attachments[0].attachment.originalName}"`
-              : `${action.attachments.length} files`
-          const attTicketKey = action.attachments[0]?.ticketKey ?? ''
-
-          // Create toast FIRST so we capture the correct toast ID for the async IIFE
-          if (lastAttachmentToastRef.current) rawToast.dismiss(lastAttachmentToastRef.current)
-          const attAddToastId = showUndoRedoToast('error', {
-            title:
-              action.attachments.length === 1
-                ? 'Attachment removed'
-                : `${action.attachments.length} attachments removed`,
-            description: `${fileNames} from ${attTicketKey}`,
-            duration: 3000,
+          // Undo attachment add = remove the attachments. Holds the lock until
+          // the server has answered: redo needs the tokens of the removals.
+          undoAttachmentAdd(entry, queryClient).finally(() => {
+            useUndoStore.getState().setProcessing(false)
           })
-          lastAttachmentToastRef.current = attAddToastId
-
-          // Delete the attachments asynchronously
-          ;(async () => {
-            try {
-              if (!isDemoMode()) {
-                const tabId = getTabId()
-                for (const att of action.attachments) {
-                  await apiFetch(
-                    `/api/projects/${att.projectId}/tickets/${att.ticketId}/attachments/${att.attachment.id}`,
-                    {
-                      method: 'DELETE',
-                      headers: { ...(tabId && { 'X-Tab-Id': tabId }) },
-                    },
-                  )
-                  queryClient.invalidateQueries({
-                    queryKey: attachmentKeys.forTicket(att.projectId, att.ticketId),
-                  })
-                }
-                queryClient.invalidateQueries({
-                  queryKey: ticketKeys.byProject(entry.projectId),
-                })
-              }
-            } catch (err) {
-              console.error('Failed to undo attachment add:', err)
-              showToast.error('Failed to undo attachment add')
-            } finally {
-              useUndoStore.getState().setProcessing(false)
-            }
-          })()
         } else if (entry.action.type === 'attachmentDelete') {
-          const action = entry.action
-          // Undo attachment delete: re-add the deleted attachments
-          // Set processing to block subsequent Ctrl+Z/Y during async operation
-          undoStore.setProcessing(true)
-          undoStore.pushRedo(entry)
-
-          const fileNames =
-            action.attachments.length === 1
-              ? `"${action.attachments[0].attachment.originalName}"`
-              : `${action.attachments.length} files`
-          const attTicketKey = action.attachments[0]?.ticketKey ?? ''
-
-          // Create toast FIRST, then dismiss previous attachment toast
-          if (lastAttachmentToastRef.current) rawToast.dismiss(lastAttachmentToastRef.current)
-          const attDelToastId = showUndoRedoToast('success', {
-            title:
-              action.attachments.length === 1
-                ? 'Attachment restored'
-                : `${action.attachments.length} attachments restored`,
-            description: `${fileNames} to ${attTicketKey}`,
-            duration: 3000,
+          // Undo attachment delete = put the attachments back as they were,
+          // from the tokens of their removals
+          undoAttachmentDelete(entry, queryClient).finally(() => {
+            useUndoStore.getState().setProcessing(false)
           })
-          lastAttachmentToastRef.current = attDelToastId
-
-          // Re-add the attachments asynchronously
-          ;(async () => {
-            try {
-              if (!isDemoMode()) {
-                const tabId = getTabId()
-                for (const att of action.attachments) {
-                  const res = await apiFetch(
-                    `/api/projects/${att.projectId}/tickets/${att.ticketId}/attachments`,
-                    {
-                      method: 'POST',
-                      headers: {
-                        'Content-Type': 'application/json',
-                        ...(tabId && { 'X-Tab-Id': tabId }),
-                      },
-                      body: JSON.stringify({
-                        attachments: [
-                          {
-                            filename: att.attachment.filename,
-                            originalName: att.attachment.originalName,
-                            mimeType: att.attachment.mimetype,
-                            size: att.attachment.size,
-                            url: att.attachment.url,
-                          },
-                        ],
-                      }),
-                    },
-                  )
-                  if (res.ok) {
-                    await res.json()
-                  }
-                  queryClient.invalidateQueries({
-                    queryKey: attachmentKeys.forTicket(att.projectId, att.ticketId),
-                  })
-                }
-                queryClient.invalidateQueries({
-                  queryKey: ticketKeys.byProject(entry.projectId),
-                })
-              }
-            } catch (err) {
-              console.error('Failed to undo attachment delete:', err)
-              showToast.error('Failed to restore attachments')
-            } finally {
-              useUndoStore.getState().setProcessing(false)
-            }
-          })()
         } else if (entry.action.type === 'linkCreate') {
           // Undo link create: delete the created link
           const action = entry.action
@@ -1409,124 +1301,16 @@ export function KeyboardShortcuts() {
           })
           redoStore.pushColumnDelete(entry.projectId, action.column, action.movedToColumnId, true)
         } else if (entry.action.type === 'attachmentAdd') {
-          const action = entry.action
-          // Redo attachment add: re-add the attachments
-          // Set processing to block subsequent Ctrl+Z/Y during async operation
-          redoStore.setProcessing(true)
-
-          const fileNames =
-            action.attachments.length === 1
-              ? `"${action.attachments[0].attachment.originalName}"`
-              : `${action.attachments.length} files`
-          const attTicketKey = action.attachments[0]?.ticketKey ?? ''
-
-          if (lastAttachmentToastRef.current) rawToast.dismiss(lastAttachmentToastRef.current)
-          const redoAttAddToastId = showUndoRedoToast('success', {
-            title:
-              action.attachments.length === 1
-                ? 'Attachment re-added'
-                : `${action.attachments.length} attachments re-added`,
-            description: `${fileNames} to ${attTicketKey}`,
-            duration: 3000,
+          // Redo attachment add = put the attachments back as they were when
+          // the add was undone
+          redoAttachmentAdd(entry, queryClient).finally(() => {
+            useUndoStore.getState().setProcessing(false)
           })
-          lastAttachmentToastRef.current = redoAttAddToastId
-
-          // Re-add the attachments and update IDs
-          ;(async () => {
-            try {
-              if (!isDemoMode()) {
-                const tabId = getTabId()
-                for (const att of action.attachments) {
-                  const res = await apiFetch(
-                    `/api/projects/${att.projectId}/tickets/${att.ticketId}/attachments`,
-                    {
-                      method: 'POST',
-                      headers: {
-                        'Content-Type': 'application/json',
-                        ...(tabId && { 'X-Tab-Id': tabId }),
-                      },
-                      body: JSON.stringify({
-                        attachments: [
-                          {
-                            filename: att.attachment.filename,
-                            originalName: att.attachment.originalName,
-                            mimeType: att.attachment.mimetype,
-                            size: att.attachment.size,
-                            url: att.attachment.url,
-                          },
-                        ],
-                      }),
-                    },
-                  )
-                  if (res.ok) {
-                    await res.json()
-                  }
-                  queryClient.invalidateQueries({
-                    queryKey: attachmentKeys.forTicket(att.projectId, att.ticketId),
-                  })
-                }
-                queryClient.invalidateQueries({
-                  queryKey: ticketKeys.byProject(entry.projectId),
-                })
-              }
-            } catch (err) {
-              console.error('Failed to redo attachment add:', err)
-            } finally {
-              useUndoStore.getState().setProcessing(false)
-            }
-          })()
-
-          redoStore.pushAttachmentAdd(entry.projectId, action.attachments, true)
         } else if (entry.action.type === 'attachmentDelete') {
-          const action = entry.action
-          // Redo attachment delete: re-delete the attachments
-          // Set processing to block subsequent Ctrl+Z/Y during async operation
-          redoStore.setProcessing(true)
-          ;(async () => {
-            try {
-              if (!isDemoMode()) {
-                const tabId = getTabId()
-                for (const att of action.attachments) {
-                  await apiFetch(
-                    `/api/projects/${att.projectId}/tickets/${att.ticketId}/attachments/${att.attachment.id}`,
-                    {
-                      method: 'DELETE',
-                      headers: { ...(tabId && { 'X-Tab-Id': tabId }) },
-                    },
-                  )
-                  queryClient.invalidateQueries({
-                    queryKey: attachmentKeys.forTicket(att.projectId, att.ticketId),
-                  })
-                }
-                queryClient.invalidateQueries({
-                  queryKey: ticketKeys.byProject(entry.projectId),
-                })
-              }
-            } catch (err) {
-              console.error('Failed to redo attachment delete:', err)
-            } finally {
-              useUndoStore.getState().setProcessing(false)
-            }
-          })()
-
-          const fileNames =
-            action.attachments.length === 1
-              ? `"${action.attachments[0].attachment.originalName}"`
-              : `${action.attachments.length} files`
-          const attTicketKey = action.attachments[0]?.ticketKey ?? ''
-
-          if (lastAttachmentToastRef.current) rawToast.dismiss(lastAttachmentToastRef.current)
-          const redoAttDelToastId = showUndoRedoToast('error', {
-            title:
-              action.attachments.length === 1
-                ? 'Attachment deleted'
-                : `${action.attachments.length} attachments deleted`,
-            description: `${fileNames} from ${attTicketKey}`,
-            duration: 3000,
+          // Redo attachment delete = remove the attachments again
+          redoAttachmentDelete(entry, queryClient).finally(() => {
+            useUndoStore.getState().setProcessing(false)
           })
-          lastAttachmentToastRef.current = redoAttDelToastId
-
-          redoStore.pushAttachmentDelete(entry.projectId, action.attachments, true)
         } else if (entry.action.type === 'linkCreate') {
           // Redo link create: re-create the link
           const action = entry.action

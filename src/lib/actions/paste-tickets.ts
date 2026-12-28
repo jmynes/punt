@@ -4,7 +4,9 @@
  */
 
 import { batchCreateTicketsAPI } from '@/hooks/queries/use-tickets'
+import type { TicketCreateNote } from '@/lib/data-provider'
 import { formatTicketId } from '@/lib/ticket-format'
+import { getEffectiveDuration, showToast } from '@/lib/toast'
 import { showUndoRedoToast } from '@/lib/undo-toast'
 import { useBoardStore } from '@/stores/board-store'
 import { useSelectionStore } from '@/stores/selection-store'
@@ -63,6 +65,23 @@ function createTicketData(ticket: TicketWithRelations) {
     labels: ticket.labels,
     watchers: ticket.watchers,
   }
+}
+
+/**
+ * Tell the user what a pasted ticket was created without: an assignee or
+ * watchers of the original who are no longer members of the project.
+ */
+function showPasteNotes(notes: TicketCreateNote[]): void {
+  if (notes.length === 0) return
+  showToast.warning(
+    notes.length === 1
+      ? `${notes[0].key} was pasted with changes`
+      : `${notes.length} tickets were pasted with changes`,
+    {
+      description: notes.map(({ key, notes }) => `${key}: pasted ${notes.join(', ')}`).join('. '),
+      duration: getEffectiveDuration(10000),
+    },
+  )
 }
 
 export interface PasteTicketsParams {
@@ -148,7 +167,10 @@ export function pasteTickets(params: PasteTicketsParams): PasteResult {
         ticketData: createTicketData(ticket),
       }))
 
-      const serverTickets = await batchCreateTicketsAPI(projectId, ticketsToCreate)
+      const { tickets: serverTickets, notes } = await batchCreateTicketsAPI(
+        projectId,
+        ticketsToCreate,
+      )
 
       // Replace temp tickets with server tickets
       const currentBoardState = useBoardStore.getState()
@@ -184,6 +206,7 @@ export function pasteTickets(params: PasteTicketsParams): PasteResult {
         description: savedTickets.map(formatTicketId).join(', '),
         duration: toastDuration,
       })
+      showPasteNotes(notes)
       return serverTickets
     } catch (error) {
       console.error('Failed to persist pasted tickets:', error)

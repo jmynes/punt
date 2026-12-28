@@ -391,17 +391,34 @@ describe('permanent ticket numbers', { timeout: 120_000 }, () => {
       expect(await storedNumbers()).toEqual([3])
     })
 
-    it('refuses to restore a ticket that still exists', async () => {
+    it('restores a ticket once: the same request again changes nothing', async () => {
       await createTicket('a')
       const b = await createTicket('b')
       const { undoToken } = await deleteTicket(b.body.id)
       expect((await restore([undoToken])).status).toBe(200)
 
+      // The token is spent. The ticket it restored is still there, so this is
+      // the same request sent twice, and it is answered as done (see
+      // restore/__tests__/single-use.db.test.ts)
       const again = await restore([undoToken])
 
-      expect(again.status).toBe(409)
-      expect(again.body.error).toContain('TPERM-2')
+      expect(again.status).toBe(200)
+      expect(again.body.alreadyRestored).toEqual([b.body.id])
+      expect(again.body.tickets.map((t: { number: number }) => t.number)).toEqual([2])
       expect(await storedNumbers()).toEqual([1, 2])
+    })
+
+    it('refuses a spent token once the ticket is deleted again', async () => {
+      await createTicket('a')
+      const b = await createTicket('b')
+      const { undoToken } = await deleteTicket(b.body.id)
+      expect((await restore([undoToken])).status).toBe(200)
+      await deleteTicket(b.body.id)
+
+      const again = await restore([undoToken])
+
+      expect(again.status).toBe(410)
+      expect(await storedNumbers()).toEqual([1])
     })
   })
 

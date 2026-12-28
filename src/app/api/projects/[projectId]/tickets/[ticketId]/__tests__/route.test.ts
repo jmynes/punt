@@ -32,8 +32,14 @@ vi.mock('@/lib/ticket-number', () => ({
   retireTicketNumber: vi.fn(),
   TICKET_ALLOCATION_TRANSACTION_OPTIONS: { maxWait: 1, timeout: 1 },
 }))
-vi.mock('@/lib/ticket-snapshot', () => ({ captureTicketSnapshot: vi.fn() }))
-vi.mock('@/lib/undo-token', () => ({ issueUndoToken: vi.fn(() => 'signed-token') }))
+vi.mock('@/lib/ticket-snapshot', () => ({
+  captureTicketSnapshot: vi.fn(),
+  TICKET_SNAPSHOT_VERSION: 7,
+}))
+vi.mock('@/lib/undo-token', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/undo-token')>()),
+  issueUndoToken: vi.fn(() => 'signed-token'),
+}))
 vi.mock('@/lib/prisma-selects', () => ({
   TICKET_SELECT_FULL: {},
   transformTicket: (t: unknown) => t,
@@ -121,8 +127,9 @@ describe('DELETE /api/projects/[projectId]/tickets/[ticketId]', () => {
     // The snapshot is taken in the transaction that deletes, before the delete
     expect(mCapture).toHaveBeenCalledWith(db, 'PUNT', 't1')
     expect(mCapture.mock.invocationCallOrder[0]).toBeLessThan(mDelete.mock.invocationCallOrder[0])
+    // ... and signed with the version of the snapshot, which restore checks
     expect(mIssue).toHaveBeenCalledWith(
-      { kind: 'ticket', projectId: 'PUNT', userId: 'u1' },
+      { kind: 'ticket', projectId: 'PUNT', userId: 'u1', version: 7 },
       SNAPSHOT,
     )
   })

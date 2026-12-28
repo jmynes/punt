@@ -87,6 +87,7 @@ const TYPED_ERRORS = [
  * `requireSystemAdmin`, and why.
  */
 const NO_AUTH_HELPER: Record<string, string> = {
+  '../[...path]/route.ts': 'answers 404 for a path that is not an endpoint, whoever asks',
   '../auth/[...nextauth]/route.ts': 'Auth.js sign-in, sign-out and session endpoints',
   '../auth/2fa/verify/route.ts': 'second step of sign-in: no session yet',
   '../auth/check-2fa/route.ts': 'first step of sign-in: no session yet',

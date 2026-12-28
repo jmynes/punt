@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
 import { logger } from '@/lib/logger'
+import { USED_UNDO_TOKEN_ENDPOINT } from '@/lib/undo-token-store'
 
 interface RateLimitConfig {
   limit: number
@@ -207,6 +208,10 @@ async function takeSlot(
  *
  * Expired counters are harmless (the next request restarts them); this only
  * keeps the table small. Returns the number of rows deleted.
+ *
+ * The table also holds the record of each used undo token
+ * (`@/lib/undo-token-store`), whose `windowStart` is the time the token
+ * expires. Those must stay until then, and go afterwards.
  */
 export async function cleanupExpiredRateLimits(): Promise<number> {
   const now = Date.now()
@@ -224,9 +229,11 @@ export async function cleanupExpiredRateLimits(): Promise<number> {
           windowStart: { lte: new Date(now - windowMs) },
         })),
         {
-          endpoint: { notIn: Object.keys(RATE_LIMITS) },
+          endpoint: { notIn: [...Object.keys(RATE_LIMITS), USED_UNDO_TOKEN_ENDPOINT] },
           windowStart: { lte: new Date(now - longestWindowMs) },
         },
+        // A used undo token, once the token itself has expired
+        { endpoint: USED_UNDO_TOKEN_ENDPOINT, windowStart: { lte: new Date(now) } },
       ],
     },
   })

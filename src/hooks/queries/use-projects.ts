@@ -3,9 +3,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { getTabId } from '@/hooks/use-realtime'
-import { apiFetch } from '@/lib/base-path'
-import { getDataProvider, type ProjectSummary as ProviderProjectSummary } from '@/lib/data-provider'
-import { HttpError } from '@/lib/http-error'
+import {
+  getDataProvider,
+  type ProjectDetail,
+  type ProjectSummary as ProviderProjectSummary,
+} from '@/lib/data-provider'
 import { forgetProjects, pruneProjectCaches } from '@/lib/project-cache'
 import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
@@ -23,34 +25,18 @@ export const projectKeys = {
   detail: (id: string) => ['projects', id] as const,
 }
 
-export interface ProjectDetail {
-  id: string
-  name: string
-  key: string
-  color: string
-  description: string | null
-  showAddColumnButton: boolean | null
-  effectiveShowAddColumnButton: boolean
-  createdAt: string
-  updatedAt: string
-  role: string
-  _count: { tickets: number; members: number }
-}
+export type { ProjectDetail }
 
 /**
- * Fetch a single project's details (including board settings)
+ * Fetch a single project's details (including board settings).
+ *
+ * Through the data provider, like every other read: in demo mode there is no
+ * server to ask, and the answer comes from the browser's storage.
  */
 export function useProjectDetail(projectKey: string) {
   return useQuery<ProjectDetail>({
     queryKey: projectKeys.detail(projectKey),
-    queryFn: async () => {
-      const res = await apiFetch(`/api/projects/${projectKey}`)
-      if (!res.ok) {
-        const error = await res.json().catch(() => ({ error: 'Failed to fetch project' }))
-        throw new HttpError(res.status, error.error || 'Failed to fetch project')
-      }
-      return res.json()
-    },
+    queryFn: () => getDataProvider(getTabId()).getProjectDetail(projectKey),
     staleTime: 1000 * 60, // 1 minute
   })
 }

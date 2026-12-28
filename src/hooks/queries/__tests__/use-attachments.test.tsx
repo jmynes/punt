@@ -5,12 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
 import { showToast } from '@/lib/toast'
-import {
-  useAddAttachments,
-  useRemoveAttachment,
-  useTicketAttachments,
-  useUploadConfig,
-} from '../use-attachments'
+import { useAddAttachments, useTicketAttachments, useUploadConfig } from '../use-attachments'
 
 vi.mock('@/lib/base-path', () => ({ apiFetch: vi.fn() }))
 vi.mock('@/hooks/use-realtime', () => ({ getTabId: vi.fn(() => 'tab-1') }))
@@ -104,34 +99,5 @@ describe('useAddAttachments', () => {
     result.current.mutate({ projectId: P, ticketId: T, attachments: [attachment] })
     await waitFor(() => expect(result.current.isError).toBe(true))
     expect(showToast.error).toHaveBeenCalledWith('too big')
-  })
-})
-
-describe('useRemoveAttachment', () => {
-  it('DELETEs through apiFetch (base path, 401 handling)', async () => {
-    mockApiFetch.mockResolvedValue(ok({}))
-    const { result } = renderHook(() => useRemoveAttachment(), { wrapper })
-    result.current.mutate({ projectId: P, ticketId: T, attachmentId: 'a1' })
-    await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(mockApiFetch).toHaveBeenCalledWith(
-      `/api/projects/${P}/tickets/${T}/attachments/a1`,
-      expect.objectContaining({ method: 'DELETE' }),
-    )
-  })
-
-  it('is a no-op in demo mode', async () => {
-    mockIsDemoMode.mockReturnValue(true)
-    const { result } = renderHook(() => useRemoveAttachment(), { wrapper })
-    result.current.mutate({ projectId: P, ticketId: T, attachmentId: 'a1' })
-    await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(mockApiFetch).not.toHaveBeenCalled()
-  })
-
-  it('toasts on error', async () => {
-    mockApiFetch.mockResolvedValue(fail('forbidden'))
-    const { result } = renderHook(() => useRemoveAttachment(), { wrapper })
-    result.current.mutate({ projectId: P, ticketId: T, attachmentId: 'a1' })
-    await waitFor(() => expect(result.current.isError).toBe(true))
-    expect(showToast.error).toHaveBeenCalledWith('forbidden')
   })
 })

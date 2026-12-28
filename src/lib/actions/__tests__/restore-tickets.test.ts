@@ -92,7 +92,7 @@ function serverRestores(notes: TicketRestoreNote[] = []) {
       if (!snapshot) throw new TicketBatchError('This undo is not valid', undefined, 400)
       tickets.set(snapshot.id, { ...snapshot, title: `${snapshot.title} (from server)` })
     }
-    return { tickets, notes }
+    return { tickets, notes, alreadyRestored: [] }
   })
 }
 
@@ -174,6 +174,7 @@ describe('undoDeleteTickets', () => {
                 ['real-5', { ...fifth, title: 'Fifth (from server)' }],
               ]),
               notes: [],
+              alreadyRestored: [],
             })
         }),
     )
@@ -254,6 +255,7 @@ describe('undoDeleteTickets', () => {
         ['real-5', fifth],
       ]),
       notes: [],
+      alreadyRestored: [],
     })
 
     await undoDeleteTickets(deletedEntry(), queryClient)
@@ -292,8 +294,67 @@ describe('undoDeleteTickets', () => {
     expect(redoStack).toHaveLength(0)
   })
 
+  it('treats a retry as done when the first try restored the tickets and only its answer was lost', async () => {
+    // The request timed out on the way back: the server restored the tickets
+    mockRestore.mockRejectedValueOnce(new TicketBatchError('Failed to fetch'))
+    await undoDeleteTickets(deletedEntry(), queryClient)
+    expect(boardIds()).toEqual(['kept'])
+    vi.mocked(showToast.error).mockClear()
+
+    // Ctrl+Z again, as the message said. The server answers with the tickets
+    // as they are and says it had restored them already.
+    mockRestore.mockImplementationOnce(async (_projectId, undoTokens) => ({
+      tickets: new Map(
+        undoTokens.map((token) => {
+          const snapshot = serverSnapshots.get(token) as TicketWithRelations
+          return [snapshot.id, { ...snapshot, title: `${snapshot.title} (from server)` }]
+        }),
+      ),
+      notes: [],
+      alreadyRestored: ['real-2', 'real-5'],
+    }))
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    await undoDeleteTickets(popUndo(), queryClient)
+
+    // The tickets are shown, nothing is reported as failed, and the list is
+    // read again from the server
+    expect(boardTickets().map((t) => t.title)).toEqual([
+      'Kept',
+      'Second (from server)',
+      'Fifth (from server)',
+    ])
+    expect(showToast.error).not.toHaveBeenCalled()
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['tickets', 'project', PROJECT_ID] })
+    // Undone: redo deletes them again
+    const { undoStack, redoStack } = useUndoStore.getState()
+    expect(undoStack).toHaveLength(0)
+    expect(redoStack).toHaveLength(1)
+  })
+
+  it('still reports a real conflict: the number was taken by another ticket', async () => {
+    mockRestore.mockRejectedValue(
+      new TicketBatchError(
+        'PUNT-2 cannot be restored: its number is in use by another ticket',
+        undefined,
+        409,
+      ),
+    )
+
+    await undoDeleteTickets(deletedEntry(), queryClient)
+
+    expect(boardIds()).toEqual(['kept'])
+    expect(showToast.error).toHaveBeenCalledWith(
+      '2 tickets could not be restored',
+      expect.objectContaining({
+        description:
+          'PUNT-2 cannot be restored: its number is in use by another ticket. None of them was saved.',
+      }),
+    )
+    expect(useUndoStore.getState().undoStack).toHaveLength(0)
+  })
+
   it('drops the undo when the server refuses it for good', async () => {
-    // Already restored, expired, or not this user's: asking again cannot help
+    // Used up, expired, or not this user's: asking again cannot help
     mockRestore.mockRejectedValue(new TicketBatchError('This undo has expired', undefined, 410))
 
     await undoDeleteTickets(deletedEntry(), queryClient)

@@ -13,14 +13,17 @@ import {
   type BurndownData,
   type BurndownUnit,
   type CompleteSprintInput,
+  type CreatedTickets,
   type CreateLabelInput,
   type CreateProjectInput,
   type CreateSprintInput,
   type CreateTicketInput,
+  type CreateTicketsOptions,
   type DashboardStats,
   type DataProvider,
   type DeletedTicketReceipt,
   type ExtendSprintInput,
+  type ProjectDetail,
   type ProjectSummary,
   type ProjectWithDetails,
   type RestoredTickets,
@@ -72,6 +75,10 @@ export class APIDataProvider implements DataProvider {
     } catch {
       return null
     }
+  }
+
+  async getProjectDetail(projectKey: string): Promise<ProjectDetail> {
+    return this.fetchJson(`/api/projects/${projectKey}`)
   }
 
   async createProject(data: CreateProjectInput): Promise<ProjectSummary> {
@@ -170,15 +177,16 @@ export class APIDataProvider implements DataProvider {
   async createTickets(
     projectId: string,
     tickets: CreateTicketInput[],
-  ): Promise<TicketWithRelations[]> {
-    const body = await this.postTicketBatch<{ tickets?: TicketWithRelations[] }>(
+    options: CreateTicketsOptions = {},
+  ): Promise<CreatedTickets> {
+    const body = await this.postTicketBatch<Partial<CreatedTickets>>(
       `/api/projects/${projectId}/tickets/batch`,
-      { tickets },
+      { tickets, ...(options.dropFormerMembers && { dropFormerMembers: true }) },
     )
     if (!Array.isArray(body.tickets) || body.tickets.length !== tickets.length) {
       throw new TicketBatchError('The server did not answer with the tickets that were sent')
     }
-    return body.tickets
+    return { tickets: body.tickets, notes: Array.isArray(body.notes) ? body.notes : [] }
   }
 
   async updateTicket(
@@ -208,7 +216,12 @@ export class APIDataProvider implements DataProvider {
     if (!Array.isArray(body.tickets) || body.tickets.length !== undoTokens.length) {
       throw new TicketBatchError('The server did not answer with the tickets that were restored')
     }
-    return { tickets: body.tickets, notes: Array.isArray(body.notes) ? body.notes : [] }
+    return {
+      tickets: body.tickets,
+      notes: Array.isArray(body.notes) ? body.notes : [],
+      // A repeat of a restore that already happened is answered as a success
+      alreadyRestored: Array.isArray(body.alreadyRestored) ? body.alreadyRestored : [],
+    }
   }
 
   // ============================================================================

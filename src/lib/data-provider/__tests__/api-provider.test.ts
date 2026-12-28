@@ -316,6 +316,18 @@ describe('APIDataProvider URL/method/body contract', () => {
   })
 })
 
+describe('APIDataProvider.getProjectDetail', () => {
+  it('reads the project by key and reports a refusal with its status', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse({ id: 'p1', key: 'PUNT' }))
+    expect(await new APIDataProvider().getProjectDetail('PUNT')).toEqual({ id: 'p1', key: 'PUNT' })
+    expect(lastCall()[0]).toBe('/api/projects/PUNT')
+
+    fetchMock.mockImplementation(async () => jsonResponse({ error: 'Project not found' }, 404))
+    const error = await new APIDataProvider().getProjectDetail('GONE').catch((e) => e)
+    expect(error).toMatchObject({ status: 404, message: 'Project not found' })
+  })
+})
+
 describe('APIDataProvider.createTickets', () => {
   const tickets = [
     { title: 'A', columnId: 'c1' },
@@ -335,7 +347,22 @@ describe('APIDataProvider.createTickets', () => {
     expect(init.method).toBe('POST')
     expect(JSON.parse(init.body as string)).toEqual({ tickets })
     expect((init.headers as Record<string, string>)['X-Tab-Id']).toBe('tab-3')
-    expect(created.map((t) => t.id)).toEqual(['srv-a', 't-9'])
+    expect(created.tickets.map((t) => t.id)).toEqual(['srv-a', 't-9'])
+    expect(created.notes).toEqual([])
+  })
+
+  it('asks for copies without former members only when told to, and passes on what was left out', async () => {
+    const notes = [{ ticketId: 'srv-a', key: 'PUNT-4', notes: ['without its assignee (left)'] }]
+    fetchMock.mockImplementation(async () =>
+      jsonResponse({ tickets: [{ id: 'srv-a' }, { id: 't-9' }], notes }, 201),
+    )
+
+    const created = await new APIDataProvider().createTickets('p1', tickets, {
+      dropFormerMembers: true,
+    })
+
+    expect(JSON.parse(lastCall()[1].body as string)).toEqual({ tickets, dropFormerMembers: true })
+    expect(created.notes).toEqual(notes)
   })
 
   it('throws the server message with the position of the ticket that was refused', async () => {
@@ -414,7 +441,19 @@ describe('APIDataProvider.restoreTickets', () => {
     expect(init.method).toBe('POST')
     expect((init.headers as Record<string, string>)['X-Tab-Id']).toBe('tab-3')
     expect(JSON.parse(init.body as string)).toEqual({ undoTokens: ['token-1'] })
-    expect(result).toEqual({ tickets: restored, notes: [] })
+    expect(result).toEqual({ tickets: restored, notes: [], alreadyRestored: [] })
+  })
+
+  it('passes on a repeated restore as the success it is, naming what was already back', async () => {
+    // The first request restored the ticket and its answer was lost; the
+    // server answers the second with the ticket and says so
+    fetchMock.mockImplementation(async () =>
+      jsonResponse({ tickets: restored, notes: [], alreadyRestored: ['t1'] }),
+    )
+
+    const result = await new APIDataProvider().restoreTickets('p1', ['token-1'])
+
+    expect(result).toEqual({ tickets: restored, notes: [], alreadyRestored: ['t1'] })
   })
 
   it('passes on what the server left out of a restored ticket', async () => {
@@ -427,8 +466,9 @@ describe('APIDataProvider.restoreTickets', () => {
   it.each([
     [400, 'This undo is not valid'],
     [403, 'Forbidden: this undo belongs to another user'],
-    [409, 'PUNT-4 cannot be restored: the ticket still exists or was already restored'],
+    [409, 'PUNT-4 cannot be restored: its number is in use by another ticket'],
     [410, 'This undo has expired'],
+    [410, 'This undo has already been used'],
   ])('reports a refusal (%i) as final: asking again cannot help', async (status, message) => {
     fetchMock.mockImplementation(async () => jsonResponse({ error: message }, status))
 
