@@ -44,18 +44,64 @@ Content-Type: multipart/form-data
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `file` | File | The file to upload |
+| `files` | File | The file to upload. Repeat the field for several files. |
+| `projectId` | string | Key or id of the project the files are for. You must be a member (`403` otherwise, `404` for an unknown project). Its members can open the files. Without it, only you can. |
 
 ### Response
 
 ```json
 {
-  "url": "/uploads/screenshot-1705312800000-abc123.png",
-  "filename": "screenshot.png",
-  "mimeType": "image/png",
-  "size": 102400
+  "success": true,
+  "files": [
+    {
+      "id": "screenshot-1705312800000-abc123",
+      "filename": "screenshot-1705312800000-abc123.png",
+      "originalName": "screenshot.png",
+      "mimetype": "image/png",
+      "size": 102400,
+      "url": "/uploads/screenshot-1705312800000-abc123.png",
+      "category": "image"
+    }
+  ]
 }
 ```
+
+## Download File
+
+```http
+GET /uploads/{filename}
+```
+
+Uploaded files are not public. The request needs a session cookie or an
+`X-MCP-API-Key` header of a user who may see the file:
+
+| File | Who can open it |
+|------|-----------------|
+| Uploaded with a `projectId` | Members of that project, and system admins |
+| Uploaded without one | The uploader, and system admins |
+| `/uploads/avatars/*`, `/uploads/branding/*` | Anyone, without signing in |
+
+A file belongs to the one project it was uploaded for. Referring to it from a
+ticket of another project does not open it to that project's members. Moving a
+ticket to another project moves its attachments and embedded images with it.
+
+| Status | Meaning |
+|--------|---------|
+| `200` / `206` | The file, or the requested byte range (`Range` is supported) |
+| `304` | Not modified (`If-None-Match` matched the `ETag`) |
+| `401` | No session and no API key. Never a redirect to the login page. |
+| `404` | No such file, or one you may not see (the two are not told apart) |
+
+Response headers:
+
+| Header | Value |
+|--------|-------|
+| `Cache-Control` | `private, no-cache` (avatars and logo: `private, max-age=31536000, immutable`) |
+| `ETag` | Changes when the file does |
+| `Content-Disposition` | `inline` for images, video and PDF; `attachment` for everything else |
+| `X-Content-Type-Options` | `nosniff` |
+
+The image optimizer (`/_next/image`) does not serve `/uploads/` URLs.
 
 ### Validation
 
@@ -121,7 +167,7 @@ Uploaded avatars are automatically:
 
 ### Storage Location
 
-Files are stored in `public/uploads/` inside the PUNT install directory and served at `/uploads/...`:
+Files are stored in `public/uploads/` inside the PUNT install directory and served at `/uploads/...` (see [Download File](#download-file) for who can open them):
 
 ```
 public/uploads/

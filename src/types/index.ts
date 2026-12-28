@@ -134,7 +134,11 @@ export interface UserSummary {
   id: string
   username: string
   name: string
-  email: string
+  /**
+   * Present for the signed-in user themselves. Other people's addresses are
+   * sent to system admins only, and never with tickets, comments or activity.
+   */
+  email?: string | null
   avatar: string | null
   avatarColor?: string | null
   isSystemAdmin?: boolean

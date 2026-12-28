@@ -3,14 +3,21 @@ import { handleApiError } from '@/lib/api-utils'
 import { requireAuth, requirePermission, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { PERMISSIONS } from '@/lib/permissions'
+import { directoryModeFor, seesEmailAddresses } from '@/lib/user-directory'
 
 /**
- * GET /api/projects/[projectId]/available-users - Get users NOT in the project
- * Returns active users who are not already members of this project.
+ * GET /api/projects/[projectId]/available-users - Users who can be added to the project
  * Requires members.manage permission.
  *
+ * Answers `{ mode, users }` (the rules are in `src/lib/user-directory.ts`):
+ * - `mode: 'browse'`: active users who are not members yet, at most 20.
+ *   A system admin gets email addresses and can search them. Anyone else
+ *   (only where registration is closed) gets names and usernames.
+ * - `mode: 'exact'`: no list. Where anyone can register, a project owner
+ *   adds a person by exact username or email address (POST .../members).
+ *
  * Query params:
- * - search: optional string to filter by name/email
+ * - search: optional text to filter by (browse mode only)
  */
 export async function GET(
   request: Request,
@@ -24,50 +31,37 @@ export async function GET(
     // Check permission to manage members
     await requirePermission(user.id, projectId, PERMISSIONS.MEMBERS_MANAGE)
 
+    const mode = await directoryModeFor(user)
+    if (mode === 'exact') {
+      // Nothing to browse and nothing to search: not even a count
+      return NextResponse.json({ mode, users: [] })
+    }
+
+    const withEmail = seesEmailAddresses(user)
+
     // Get search query
     const url = new URL(request.url)
     const search = url.searchParams.get('search')?.trim() || ''
 
-    // Get existing member user IDs
-    const existingMembers = await db.projectMember.findMany({
-      where: { projectId },
-      select: { userId: true },
-    })
-    const existingUserIds = existingMembers.map((m) => m.userId)
-
-    // Build where clause
-    type WhereClause = {
-      isActive: true
-      id?: { notIn: string[] }
-      OR?: Array<
-        | { name: { contains: string; mode: 'insensitive' } }
-        | { email: { contains: string; mode: 'insensitive' } }
-        | { username: { contains: string; mode: 'insensitive' } }
-      >
-    }
-
-    const where: WhereClause = { isActive: true }
-
-    if (existingUserIds.length > 0) {
-      where.id = { notIn: existingUserIds }
-    }
-
-    if (search) {
-      where.OR = [
-        { name: { contains: search, mode: 'insensitive' } },
-        { email: { contains: search, mode: 'insensitive' } },
-        { username: { contains: search, mode: 'insensitive' } },
-      ]
-    }
-
     // Find active users not in the project
-    const availableUsers = await db.user.findMany({
-      where,
+    const users = await db.user.findMany({
+      where: {
+        isActive: true,
+        projects: { none: { projectId } },
+        ...(search && {
+          OR: [
+            { name: { contains: search, mode: 'insensitive' as const } },
+            { username: { contains: search, mode: 'insensitive' as const } },
+            // Searching addresses tells whether one belongs to an account
+            ...(withEmail ? [{ email: { contains: search, mode: 'insensitive' as const } }] : []),
+          ],
+        }),
+      },
       select: {
         id: true,
         username: true,
         name: true,
-        email: true,
+        email: withEmail,
         avatar: true,
         avatarColor: true,
       },
@@ -75,7 +69,7 @@ export async function GET(
       take: 20, // Limit results for performance
     })
 
-    return NextResponse.json(availableUsers)
+    return NextResponse.json({ mode, users })
   } catch (error) {
     return handleApiError(error, 'fetch available users')
   }

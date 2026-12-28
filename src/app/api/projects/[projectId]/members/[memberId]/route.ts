@@ -12,6 +12,7 @@ import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { isValidPermission, PERMISSIONS, parsePermissions } from '@/lib/permissions'
 import { canAssignRole, canManageMember, isMember } from '@/lib/permissions/check'
+import { memberUserSelect } from '@/lib/user-directory'
 
 // Schema for updating a member
 const updateMemberSchema = z.object({
@@ -47,15 +48,8 @@ export async function GET(
     const member = await db.projectMember.findFirst({
       where: { id: memberId, projectId },
       include: {
-        user: {
-          select: {
-            id: true,
-            username: true,
-            name: true,
-            email: true,
-            avatar: true,
-          },
-        },
+        // Email addresses are sent to system admins only
+        user: { select: memberUserSelect(user) },
         role: {
           select: {
             id: true,
@@ -233,14 +227,7 @@ export async function PATCH(
       where: { id: memberId },
       data: updateData,
       include: {
-        user: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            avatar: true,
-          },
-        },
+        user: { select: memberUserSelect(user) },
         role: {
           select: {
             id: true,

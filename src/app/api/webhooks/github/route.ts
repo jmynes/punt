@@ -19,6 +19,17 @@ import { moveTicketToColumn } from '@/lib/ticket-positions'
  * Users configure a webhook in their GitHub repo settings pointing to:
  *   https://your-punt-instance.com/api/webhooks/github
  *
+ * The endpoint is public, so a push is processed only when it is
+ * authenticated: signed with the project's webhook secret (HMAC SHA-256 of
+ * the raw body, `X-Hub-Signature-256`). A project without a secret processes
+ * nothing, unless it has opted in to unsigned webhooks ("Accept unsigned
+ * webhooks" in Project Settings > Hooks): then anyone who knows the
+ * repository URL can send commits. A secret always wins over the opt-in.
+ *
+ * Every push that is not accepted gets the same 401 (`rejected()`), whether
+ * the repository is unknown, the project has no secret, or the signature is
+ * missing or wrong.
+ *
  * Setup:
  * 1. In PUNT: Go to Project Settings > Repository and set a webhook secret
  * 2. In GitHub: Go to repo Settings > Webhooks > Add webhook
@@ -111,11 +122,55 @@ async function findProjectByRepoUrl(repoUrl: string, repoFullName: string) {
       id: true,
       key: true,
       webhookSecret: true,
+      acceptUnsignedWebhooks: true,
       commitPatterns: true,
     },
   })
 
   return project
+}
+
+/** Stands in for the secret of a project that has none, so the same work is done. */
+const NO_SECRET = 'no-webhook-secret-configured'
+
+/**
+ * Whether a push may be processed for the project its repository maps to.
+ *
+ * - The project has a secret: the signature must be valid. The opt-in to
+ *   unsigned webhooks does not apply.
+ * - No secret: only if the project has opted in to unsigned webhooks.
+ * - No project: never.
+ *
+ * A signature is computed in every case, so how long the answer takes does
+ * not tell an unknown repository from a wrong signature.
+ */
+function isAuthorizedPush(
+  project: { webhookSecret: string | null; acceptUnsignedWebhooks: boolean } | null,
+  rawBody: string,
+  signature: string | null,
+): boolean {
+  const signatureIsValid = verifySignature(rawBody, signature, project?.webhookSecret || NO_SECRET)
+  if (!project) return false
+  if (project.webhookSecret) return signatureIsValid
+  return project.acceptUnsignedWebhooks
+}
+
+/**
+ * The one answer to a push that is not accepted. It does not say which of the
+ * reasons applies, names no project and repeats nothing from the request:
+ * the caller is not authenticated.
+ */
+function rejected() {
+  return NextResponse.json(
+    {
+      error: 'Webhook rejected',
+      hint:
+        'The repository is not linked to a project, or the request is not signed with ' +
+        "that project's webhook secret. Set the same secret in the repository's webhook " +
+        'settings and in Project Settings > Hooks.',
+    },
+    { status: 401 },
+  )
 }
 
 /**
@@ -335,27 +390,17 @@ export async function POST(request: Request) {
       payload.repository.full_name,
     )
 
-    if (!project) {
-      return NextResponse.json(
-        {
-          error: 'No project found for this repository',
-          repository: payload.repository.full_name,
-          hint: 'Configure the repository URL in Project Settings > Repository',
-        },
-        { status: 404 },
-      )
-    }
-
-    // Verify webhook signature if secret is configured
-    if (project.webhookSecret) {
-      if (!verifySignature(rawBody, signature, project.webhookSecret)) {
-        return NextResponse.json({ error: 'Invalid webhook signature' }, { status: 401 })
+    // Signed with the project's secret, or unsigned for a project that opted
+    // in to that. Anything else changes nothing and learns nothing.
+    const authorized = isAuthorizedPush(project, rawBody, signature)
+    if (!project || !authorized) {
+      if (project && !project.webhookSecret) {
+        // For the operator: the project's settings page shows the same notice
+        console.warn(
+          `[Webhook] Rejected a push for project ${project.key}: it has no webhook secret and does not accept unsigned webhooks`,
+        )
       }
-    } else if (signature) {
-      // Signature provided but no secret configured - warn but continue
-      console.warn(
-        `[Webhook] Project ${project.key} received signed webhook but has no secret configured`,
-      )
+      return rejected()
     }
 
     // Get commits to process
@@ -446,7 +491,7 @@ export async function GET() {
       steps: [
         '1. In PUNT: Go to Project Settings > Repository',
         '2. Set your Repository URL (e.g., https://github.com/owner/repo)',
-        '3. Generate or set a Webhook Secret',
+        '3. Generate a Webhook Secret (without one, pushes are rejected unless the project accepts unsigned webhooks)',
         '4. In GitHub: Go to repo Settings > Webhooks > Add webhook',
         '5. Set Payload URL to: https://your-punt-instance.com/api/webhooks/github',
         '6. Set Content type to: application/json',

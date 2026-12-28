@@ -135,6 +135,7 @@ export function MembersTab({ projectId, projectKey }: MembersTabProps) {
     return members.filter(
       (m) =>
         m.user.name.toLowerCase().includes(searchLower) ||
+        m.user.username?.toLowerCase().includes(searchLower) ||
         m.user.email?.toLowerCase().includes(searchLower) ||
         m.role.name.toLowerCase().includes(searchLower),
     )
@@ -709,7 +710,10 @@ function MemberCard({
             </Badge>
           )}
         </div>
-        <p className="text-sm text-zinc-500">{member.user.email}</p>
+        {/* Email addresses are sent to system admins only */}
+        <p className="text-sm text-zinc-500">
+          {member.user.email || (member.user.username ? `@${member.user.username}` : '')}
+        </p>
         {hasOverrides && (
           <div className="flex items-center gap-1 mt-1">
             <Settings className="h-3 w-3 text-amber-500" />

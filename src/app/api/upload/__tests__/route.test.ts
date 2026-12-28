@@ -16,6 +16,9 @@ vi.mock('@/lib/auth-helpers', () => ({
   getCurrentUser: vi.fn().mockResolvedValue({ id: 'test-user-id', name: 'Test User' }),
 }))
 
+// No database here: the Upload rows are tested in upload-project.db.test.ts
+vi.mock('@/lib/upload-access', () => ({ recordUploads: vi.fn(async () => {}) }))
+
 // Accept every file's content here: the mock files are a signature plus
 // padding, not real files. The content check is tested in content-check.test.ts
 // and src/lib/__tests__/upload-content.test.ts.

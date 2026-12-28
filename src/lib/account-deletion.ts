@@ -63,7 +63,9 @@ function isForeignKeyError(error: unknown): boolean {
  *   entries, ticket edit history, chat sessions, agents (MCP API keys), tokens.
  * - Content shared with a project stays, no longer attributed to anybody:
  *   tickets they reported or were assigned, activity entries, attachments they
- *   uploaded, sprints they completed, invitations they sent.
+ *   uploaded, sprints they completed, invitations they sent. The files they
+ *   uploaded to a project stay readable by its members (the Upload row keeps
+ *   its project); a file they uploaded for no project is left to system admins.
  *
  * Rate limit counters are not a relation: they are kept under the user's id or
  * username, and are removed here.

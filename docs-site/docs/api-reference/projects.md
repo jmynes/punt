@@ -209,6 +209,55 @@ GET /api/projects/[projectId]/members
 ]
 ```
 
+Email addresses are not part of this response, except for system admins, who
+also get `user.email`.
+
+### Add Member
+
+```http
+POST /api/projects/[projectId]/members
+```
+
+Requires the `members.manage` permission.
+
+```json
+{
+  "identifier": "janedoe",
+  "roleId": "clx1role2"
+}
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `identifier` | string | The person's exact username or exact email address (case is ignored; a part of either does not match) |
+| `userId` | string | Alternative to `identifier`: the user's id |
+| `roleId` | string | A role of this project |
+
+For everyone but system admins this request cannot be used to find out which
+accounts exist: an unknown name, a disabled account and the email address of
+someone who is already a member all get the same `404`, and such misses are
+limited to 10 per 15 minutes per person (`429` after that).
+
+### Users Who Can Be Added
+
+```http
+GET /api/projects/[projectId]/available-users?search=...
+```
+
+Requires the `members.manage` permission.
+
+```json
+{
+  "mode": "exact",
+  "users": []
+}
+```
+
+| `mode` | Meaning |
+|--------|---------|
+| `exact` | There is no list. Returned to project owners: PUNT lets anyone register, so they add people by exact username or email address (see above). `users` is always empty. |
+| `browse` | `users` holds up to 20 active users who are not members yet. Returned to system admins, with `email`, and searchable by name, username or email address. |
+
 ### Member Roles
 
 | Role | Permissions |
