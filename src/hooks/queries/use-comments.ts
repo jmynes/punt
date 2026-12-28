@@ -6,6 +6,7 @@ import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import type { UserSummary } from '@/lib/data-provider'
 import { demoStorage, isDemoMode } from '@/lib/demo'
+import { areServerIds } from '@/lib/temp-id'
 import { showToast } from '@/lib/toast'
 
 export interface CommentInfo {
@@ -50,7 +51,8 @@ export function useTicketComments(projectId: string, ticketId: string) {
       }
       return res.json()
     },
-    enabled: !!projectId && !!ticketId,
+    // Not while either id is an optimistic placeholder (see @/lib/temp-id)
+    enabled: areServerIds(projectId, ticketId),
   })
 }
 

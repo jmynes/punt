@@ -8,6 +8,8 @@
 
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { isApiError } from '@/lib/api-errors'
+import { handleApiError } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
@@ -169,6 +171,7 @@ export async function POST(request: Request) {
       counts,
     })
   } catch (error) {
+    if (isApiError(error)) return handleApiError(error, 'wipe projects')
     console.error('Project wipe error:', error)
     return Response.json({ error: 'Failed to wipe projects' }, { status: 500 })
   }

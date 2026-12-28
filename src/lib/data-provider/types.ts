@@ -11,6 +11,7 @@ import type {
   LabelSummary,
   Priority,
   SprintSummary,
+  SprintSystemDefaults,
   TicketWithRelations,
 } from '@/types'
 
@@ -193,6 +194,7 @@ export interface SprintSettings {
   defaultStartTime: string // HH:mm format (e.g., "09:00")
   defaultEndTime: string // HH:mm format (e.g., "17:00")
   storyPointScale: string | null // "sequential", "fibonacci", or null (use global default)
+  systemDefaults?: SprintSystemDefaults // What "use the global default" resolves to
 }
 
 // ============================================================================

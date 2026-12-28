@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { demoStorage, isDemoMode } from '@/lib/demo'
+import { areServerIds } from '@/lib/temp-id'
 import { showToast } from '@/lib/toast'
 import type { LinkType, TicketLinkSummary } from '@/types'
 import { ticketKeys } from './use-tickets'
@@ -68,7 +69,8 @@ export function useTicketLinks(
       return res.json()
     },
     staleTime: 1000 * 60, // 1 minute
-    enabled: options?.enabled ?? true,
+    // Not while either id is an optimistic placeholder (see @/lib/temp-id)
+    enabled: (options?.enabled ?? true) && areServerIds(projectId, ticketId),
   })
 }
 

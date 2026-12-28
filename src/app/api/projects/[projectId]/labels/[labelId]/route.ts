@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { handleApiError, uniqueConflictToNull } from '@/lib/api-utils'
 import {
   requireAuth,
   requireMembership,
@@ -65,16 +66,7 @@ export async function GET(
 
     return NextResponse.json(tickets)
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message.startsWith('Forbidden:')) {
-        return NextResponse.json({ error: error.message }, { status: 403 })
-      }
-    }
-    console.error('Failed to fetch label tickets:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'fetch label tickets')
   }
 }
 
@@ -144,14 +136,21 @@ export async function PATCH(
     }
 
     // Update the label
-    const updatedLabel = await db.label.update({
-      where: { id: labelId },
-      data: {
-        ...(name && { name }),
-        ...(color && { color }),
-      },
-      select: LABEL_SELECT,
-    })
+    const updatedLabel = await uniqueConflictToNull(
+      db.label.update({
+        where: { id: labelId },
+        data: {
+          ...(name && { name }),
+          ...(color && { color }),
+        },
+        select: LABEL_SELECT,
+      }),
+    )
+
+    if (!updatedLabel) {
+      // A concurrent request took the name between the check above and this update
+      return NextResponse.json({ error: 'A label with this name already exists' }, { status: 409 })
+    }
 
     // Emit real-time event for other clients
     const tabId = request.headers.get('X-Tab-Id') || undefined
@@ -166,16 +165,7 @@ export async function PATCH(
 
     return NextResponse.json(updatedLabel)
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message.startsWith('Forbidden:')) {
-        return NextResponse.json({ error: error.message }, { status: 403 })
-      }
-    }
-    console.error('Failed to update label:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'update label')
   }
 }
 
@@ -223,15 +213,6 @@ export async function DELETE(
 
     return NextResponse.json({ success: true })
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message.startsWith('Forbidden:')) {
-        return NextResponse.json({ error: error.message }, { status: 403 })
-      }
-    }
-    console.error('Failed to delete label:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'delete label')
   }
 }

@@ -9,11 +9,11 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { TimeScroller } from '@/components/ui/time-scroller'
 import { useSprintSettings, useUpdateSprintSettings } from '@/hooks/queries/use-sprints'
-import { useSystemSettings } from '@/hooks/queries/use-system-settings'
 import { useCtrlSave } from '@/hooks/use-ctrl-save'
 import { useHasPermission } from '@/hooks/use-permissions'
 import { PERMISSIONS } from '@/lib/permissions'
 import {
+  resolveStoryPointScale,
   STORY_POINT_SCALE_LABELS,
   STORY_POINT_SCALES,
   type StoryPointScale,
@@ -34,7 +34,9 @@ interface FormData {
 
 export function SprintsTab({ projectId, projectKey: _projectKey }: SprintsTabProps) {
   const { data: settings, isLoading } = useSprintSettings(projectId)
-  const { data: systemSettings } = useSystemSettings()
+  // System-wide defaults come with the project's settings: the admin settings
+  // endpoint is not readable by project admins who are not system admins
+  const systemDefaults = settings?.systemDefaults
   const updateSettings = useUpdateSprintSettings(projectId)
 
   const canEditSettings = useHasPermission(projectId, PERMISSIONS.SPRINTS_MANAGE)
@@ -93,21 +95,22 @@ export function SprintsTab({ projectId, projectKey: _projectKey }: SprintsTabPro
   }, [settings])
 
   const isAtSystemDefaults =
-    formData.defaultSprintDuration === (systemSettings?.defaultSprintDuration ?? 14) &&
-    formData.autoCarryOverIncomplete === (systemSettings?.defaultAutoCarryOver ?? true) &&
-    formData.defaultStartTime === (systemSettings?.defaultSprintStartTime ?? '09:00') &&
-    formData.defaultEndTime === (systemSettings?.defaultSprintEndTime ?? '17:00') &&
-    formData.storyPointScale === (systemSettings?.storyPointScale ?? 'sequential')
+    formData.defaultSprintDuration === (systemDefaults?.defaultSprintDuration ?? 14) &&
+    formData.autoCarryOverIncomplete === (systemDefaults?.autoCarryOverIncomplete ?? true) &&
+    formData.defaultStartTime === (systemDefaults?.defaultStartTime ?? '09:00') &&
+    formData.defaultEndTime === (systemDefaults?.defaultEndTime ?? '17:00') &&
+    formData.storyPointScale ===
+      resolveStoryPointScale(null, systemDefaults?.storyPointScale ?? null)
 
   const handleResetToSystemDefaults = useCallback(() => {
     setFormData({
-      defaultSprintDuration: systemSettings?.defaultSprintDuration ?? 14,
-      autoCarryOverIncomplete: systemSettings?.defaultAutoCarryOver ?? true,
-      defaultStartTime: systemSettings?.defaultSprintStartTime ?? '09:00',
-      defaultEndTime: systemSettings?.defaultSprintEndTime ?? '17:00',
-      storyPointScale: systemSettings?.storyPointScale ?? 'sequential',
+      defaultSprintDuration: systemDefaults?.defaultSprintDuration ?? 14,
+      autoCarryOverIncomplete: systemDefaults?.autoCarryOverIncomplete ?? true,
+      defaultStartTime: systemDefaults?.defaultStartTime ?? '09:00',
+      defaultEndTime: systemDefaults?.defaultEndTime ?? '17:00',
+      storyPointScale: resolveStoryPointScale(null, systemDefaults?.storyPointScale ?? null),
     })
-  }, [systemSettings])
+  }, [systemDefaults])
 
   const isValid = formData.defaultSprintDuration >= 1 && formData.defaultSprintDuration <= 90
   const isPending = updateSettings.isPending
