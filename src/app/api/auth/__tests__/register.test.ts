@@ -13,7 +13,9 @@ vi.mock('@/lib/db', () => ({
 }))
 
 vi.mock('@/lib/rate-limit', () => ({
-  checkRateLimit: vi.fn().mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() }),
+  consumeRateLimit: vi
+    .fn()
+    .mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() }),
   getClientIp: vi.fn().mockReturnValue('127.0.0.1'),
 }))
 

@@ -17,7 +17,9 @@ vi.mock('@/lib/db', () => ({
 }))
 
 vi.mock('@/lib/rate-limit', () => ({
-  checkRateLimit: vi.fn().mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() }),
+  consumeRateLimit: vi
+    .fn()
+    .mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() }),
   getClientIp: vi.fn().mockReturnValue('127.0.0.1'),
 }))
 
@@ -28,11 +30,11 @@ vi.mock('@/lib/email', () => ({
 
 import { db } from '@/lib/db'
 import { isTokenExpired } from '@/lib/email'
-import { checkRateLimit } from '@/lib/rate-limit'
+import { consumeRateLimit } from '@/lib/rate-limit'
 
 // biome-ignore lint/suspicious/noExplicitAny: partial mock for testing
 const mockDb = vi.mocked(db) as any
-const mockCheckRateLimit = vi.mocked(checkRateLimit)
+const mockConsumeRateLimit = vi.mocked(consumeRateLimit)
 const mockIsTokenExpired = vi.mocked(isTokenExpired)
 
 function createGetRequest(token: string | null): Request {
@@ -148,7 +150,7 @@ describe('Verify Email API - Token Validation (GET)', () => {
 describe('Verify Email API - Email Verification (POST)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockCheckRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
+    mockConsumeRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
     mockIsTokenExpired.mockReturnValue(false)
     mockDb.$transaction.mockResolvedValue([])
   })
@@ -205,7 +207,7 @@ describe('Verify Email API - Email Verification (POST)', () => {
   })
 
   it('should be rate limited', async () => {
-    mockCheckRateLimit.mockResolvedValue({
+    mockConsumeRateLimit.mockResolvedValue({
       allowed: false,
       remaining: 0,
       resetAt: new Date(Date.now() + 900000),
@@ -238,7 +240,7 @@ describe('Verify Email API - Email Verification (POST)', () => {
 describe('Verify Email API - Input Validation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockCheckRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
+    mockConsumeRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
   })
 
   it('should reject missing token', async () => {

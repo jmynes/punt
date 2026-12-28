@@ -16,7 +16,9 @@ vi.mock('@/lib/auth-helpers', () => ({
 }))
 
 vi.mock('@/lib/rate-limit', () => ({
-  checkRateLimit: vi.fn().mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() }),
+  consumeRateLimit: vi
+    .fn()
+    .mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() }),
   getClientIp: vi.fn().mockReturnValue('127.0.0.1'),
 }))
 
@@ -48,12 +50,12 @@ import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
 import { projectEvents } from '@/lib/events'
 import { validatePasswordStrength, verifyPassword } from '@/lib/password'
-import { checkRateLimit } from '@/lib/rate-limit'
+import { consumeRateLimit } from '@/lib/rate-limit'
 
 // biome-ignore lint/suspicious/noExplicitAny: partial mock for testing
 const mockDb = vi.mocked(db) as any
 const mockRequireAuth = vi.mocked(requireAuth)
-const mockCheckRateLimit = vi.mocked(checkRateLimit)
+const mockConsumeRateLimit = vi.mocked(consumeRateLimit)
 const mockVerifyPassword = vi.mocked(verifyPassword)
 const mockValidatePassword = vi.mocked(validatePasswordStrength)
 const mockIsDemoMode = vi.mocked(isDemoMode)
@@ -71,7 +73,7 @@ describe('Password Change API - Authentication', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockIsDemoMode.mockReturnValue(false)
-    mockCheckRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
+    mockConsumeRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
   })
 
   it('should require authentication', async () => {
@@ -114,7 +116,7 @@ describe('Password Change API - Current Password Verification', () => {
       isSystemAdmin: false,
       isActive: true,
     })
-    mockCheckRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
+    mockConsumeRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
     mockDb.user.findUnique.mockResolvedValue({ passwordHash: 'current_hash' })
     mockValidatePassword.mockReturnValue({ valid: true, errors: [] })
   })
@@ -194,7 +196,7 @@ describe('Password Change API - Password Strength Validation', () => {
       isSystemAdmin: false,
       isActive: true,
     })
-    mockCheckRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
+    mockConsumeRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
     mockDb.user.findUnique.mockResolvedValue({ passwordHash: 'current_hash' })
     // First call: auth (true), second call: same-password check (false = different password)
     mockVerifyPassword.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
@@ -266,7 +268,7 @@ describe('Password Change API - Rate Limiting', () => {
   })
 
   it('should rate limit password change attempts', async () => {
-    mockCheckRateLimit.mockResolvedValue({
+    mockConsumeRateLimit.mockResolvedValue({
       allowed: false,
       remaining: 0,
       resetAt: new Date(Date.now() + 900000),
@@ -286,7 +288,7 @@ describe('Password Change API - Rate Limiting', () => {
 
   it('should include rate limit headers on 429', async () => {
     const resetAt = new Date(Date.now() + 900000)
-    mockCheckRateLimit.mockResolvedValue({
+    mockConsumeRateLimit.mockResolvedValue({
       allowed: false,
       remaining: 0,
       resetAt,
@@ -317,7 +319,7 @@ describe('Password Change API - Session Invalidation', () => {
       isSystemAdmin: false,
       isActive: true,
     })
-    mockCheckRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
+    mockConsumeRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
     mockDb.user.findUnique.mockResolvedValue({ passwordHash: 'current_hash' })
     // First call: auth (true), second call: same-password check (false = different password)
     mockVerifyPassword.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
@@ -396,7 +398,7 @@ describe('Password Change API - Input Validation', () => {
       isSystemAdmin: false,
       isActive: true,
     })
-    mockCheckRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
+    mockConsumeRateLimit.mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() })
   })
 
   it('should reject missing currentPassword', async () => {

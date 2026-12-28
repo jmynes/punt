@@ -5,7 +5,7 @@ import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
 import { verifyPassword } from '@/lib/password'
-import { checkRateLimit } from '@/lib/rate-limit'
+import { consumeRateLimit } from '@/lib/rate-limit'
 import {
   decryptTotpSecret,
   generateRecoveryCodes,
@@ -44,7 +44,7 @@ export async function POST(request: Request) {
     const currentUser = await requireAuth()
 
     // Rate limit recovery code regeneration attempts
-    const rateLimit = await checkRateLimit(currentUser.id, 'me/2fa')
+    const rateLimit = await consumeRateLimit(currentUser.id, 'me/2fa')
     if (!rateLimit.allowed) {
       return rateLimitExceeded(rateLimit)
     }

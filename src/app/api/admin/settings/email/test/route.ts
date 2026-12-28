@@ -8,7 +8,7 @@ import {
 } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { isEmailConfigured, sendTestEmail } from '@/lib/email'
-import { checkRateLimit, getClientIp } from '@/lib/rate-limit'
+import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
 
 const TestEmailSchema = z.object({
   email: z.string().email('Invalid email address'),
@@ -25,7 +25,7 @@ export async function POST(request: Request) {
 
     // Rate limit test emails
     const clientIp = getClientIp(request)
-    const rateLimit = await checkRateLimit(clientIp, 'admin/email-test')
+    const rateLimit = await consumeRateLimit(clientIp, 'admin/email-test')
     if (!rateLimit.allowed) {
       return rateLimitExceeded(rateLimit)
     }

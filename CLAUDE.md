@@ -118,7 +118,7 @@ Routes follow RESTful conventions in `src/app/api/`. Key categories:
 | Admin | `/api/admin/*` | Users, settings, database ops (requires `isSystemAdmin`) |
 | SSE | `/api/*/events` | Real-time updates for multi-tab/multi-user sync |
 
-**Rate limiting** (`src/lib/rate-limit.ts`): Database-backed. Key limits: login 10/15min, register 5/hour, password change 5/15min.
+**Rate limiting** (`src/lib/rate-limit.ts`): Database-backed. Key limits: login 10 failures/15min, register 5/hour, password change 5/15min (all limits are in `RATE_LIMITS`). `consumeRateLimit(identifier, endpoint)` checks and counts in one atomic statement; there is deliberately no check-only function. Every call counts, except on the login-style routes (`/api/auth/check-2fa`, `/api/auth/2fa/verify`), which pass `{ countOnly: 'failures' }` and call `refund()` on the result once the attempt has succeeded.
 
 ### Real-time Events (SSE)
 

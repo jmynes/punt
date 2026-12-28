@@ -7,7 +7,7 @@ import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
 import { projectEvents } from '@/lib/events'
 import { verifyPassword } from '@/lib/password'
-import { checkRateLimit } from '@/lib/rate-limit'
+import { consumeRateLimit } from '@/lib/rate-limit'
 import {
   decryptTotpSecret,
   markRecoveryCodeUsed,
@@ -32,7 +32,7 @@ export async function POST(request: Request) {
     const currentUser = await requireAuth()
 
     // Rate limit 2FA disable attempts
-    const rateLimit = await checkRateLimit(currentUser.id, 'me/2fa')
+    const rateLimit = await consumeRateLimit(currentUser.id, 'me/2fa')
     if (!rateLimit.allowed) {
       return rateLimitExceeded(rateLimit)
     }

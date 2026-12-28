@@ -11,7 +11,7 @@ import {
   sendPasswordResetEmail,
   TOKEN_EXPIRY,
 } from '@/lib/email'
-import { checkRateLimit, getClientIp } from '@/lib/rate-limit'
+import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
 
 const forgotPasswordSchema = z.object({
   email: z.string().email('Invalid email address'),
@@ -48,17 +48,18 @@ export async function POST(request: Request) {
       })
     }
 
-    // Rate limit by email to prevent enumeration attacks
-    const rateLimit = await checkRateLimit(normalizedEmail, 'auth/forgot-password')
-    if (!rateLimit.allowed) {
-      return rateLimitExceeded(rateLimit)
-    }
-
-    // Also rate limit by IP to prevent mass enumeration from single source
+    // Rate limit by IP to prevent mass enumeration from single source. This comes
+    // first so that a client over its own limit cannot use up an address's limit.
     const clientIp = getClientIp(request)
-    const ipRateLimit = await checkRateLimit(clientIp, 'auth/forgot-password')
+    const ipRateLimit = await consumeRateLimit(clientIp, 'auth/forgot-password')
     if (!ipRateLimit.allowed) {
       return rateLimitExceeded(ipRateLimit)
+    }
+
+    // Also rate limit by email to prevent enumeration attacks
+    const rateLimit = await consumeRateLimit(normalizedEmail, 'auth/forgot-password')
+    if (!rateLimit.allowed) {
+      return rateLimitExceeded(rateLimit)
     }
 
     // Find user by email (if exists)

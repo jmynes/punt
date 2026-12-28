@@ -4,7 +4,7 @@ import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
 import { verifyPassword } from '@/lib/password'
-import { checkRateLimit, getClientIp } from '@/lib/rate-limit'
+import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
 import {
   decryptTotpSecret,
   markRecoveryCodeUsed,
@@ -95,7 +95,7 @@ export async function DELETE(request: Request) {
 
     // Rate limiting
     const ip = getClientIp(request)
-    const rateLimit = await checkRateLimit(ip, 'me/account/delete')
+    const rateLimit = await consumeRateLimit(ip, 'me/account/delete')
     if (!rateLimit.allowed) {
       return NextResponse.json(
         { error: 'Too many requests. Please try again later.' },
