@@ -5,16 +5,16 @@
  *
  * `updateTicket` (`src/lib/ticket-update.ts`) is what
  * `PATCH /api/projects/<key>/tickets/<id>` does. The chat assistant's
- * `update_ticket` tool and the git hook make the same change through the same
- * function, so the same change must leave the same rows whichever way it came
- * in: the ticket, its activity timeline, its sprint history, the activity on
+ * `update_ticket` tool, the git hook and the GitHub webhook make the same
+ * change through the same function, so the same change must leave the same
+ * rows whichever way it came in: the ticket, its activity timeline, its sprint history, the activity on
  * the tickets it blocks, and the event the open boards receive.
  *
  * Every test makes one change twice, on two tickets that start out identical:
  * the first through the ticket route, the second through the other writer.
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { type FixtureUser, jsonRequest, memberProject } from '@/__tests__/utils/member-project'
 import type { Prisma } from '@/generated/prisma/client'
@@ -40,6 +40,7 @@ vi.mock('@/lib/auth-helpers', async (importOriginal) => {
 
 import { POST as GIT_HOOK } from '@/app/api/integrations/git-hook/route'
 import { PATCH } from '@/app/api/projects/[projectId]/tickets/[ticketId]/route'
+import { POST as GITHUB_WEBHOOK } from '@/app/api/webhooks/github/route'
 import { executeTool } from '@/lib/chat/executor'
 
 // The shared test database can be slow when other suites run next to this one
@@ -100,6 +101,31 @@ async function commit(ticketId: string, verb: string) {
   return { status: response.status, update: body.updates[0] as Record<string, unknown> }
 }
 
+const WEBHOOK_SECRET = 'whsec_tupd_0123456789abcdef0123456789'
+const REPOSITORY = 'tupd/repository'
+
+/** GitHub delivers a push with one commit that names the ticket. */
+async function push(ticketId: string, verb: string) {
+  const body = JSON.stringify({
+    ref: 'refs/heads/main',
+    repository: { full_name: REPOSITORY, html_url: `https://github.com/${REPOSITORY}` },
+    commits: [{ id: 'abcdef1234567', message: `${verb} ${await keyOf(ticketId)}` }],
+  })
+  const response = await GITHUB_WEBHOOK(
+    new Request('http://localhost/api/webhooks/github', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-GitHub-Event': 'push',
+        'X-Hub-Signature-256': `sha256=${createHmac('sha256', WEBHOOK_SECRET).update(body).digest('hex')}`,
+      },
+      body,
+    }),
+  )
+  const answer = await response.json()
+  return { status: response.status, update: answer.updates?.[0] as Record<string, unknown> }
+}
+
 /** Everything an update can change on the ticket itself. */
 async function ticketRow(ticketId: string) {
   const row = await db.ticket.findUniqueOrThrow({
@@ -158,12 +184,22 @@ const eventsFor = (ticketId: string) =>
     .filter((event) => event.ticketId === ticketId)
     .map((event) => ({ type: event.type, projectId: event.projectId, userId: event.userId }))
 
-/** The two tickets ended up the same, and so did everything written about them. */
-async function expectSameOutcome() {
+/**
+ * The two tickets ended up the same, and so did everything written about them.
+ *
+ * @param by who changed ticket `b`. A push that GitHub delivers has no user of
+ *   this application behind it: the same rows and the same event, in nobody's
+ *   name.
+ */
+async function expectSameOutcome(by: 'the same user' | 'nobody' = 'the same user') {
+  const author = <T extends { userId?: string | null }>(row: T): T =>
+    by === 'nobody' ? { ...row, userId: row.userId === undefined ? undefined : null } : row
   expect(await ticketRow(b)).toEqual(await ticketRow(a))
-  expect(await activityRows(b)).toEqual(await activityRows(a))
+  expect(await activityRows(b)).toEqual((await activityRows(a)).map(author))
   expect(await sprintHistoryRows(b)).toEqual(await sprintHistoryRows(a))
-  expect(eventsFor(b)).toEqual(eventsFor(a))
+  expect(eventsFor(b)).toEqual(
+    eventsFor(a).map((event) => (by === 'nobody' ? { ...event, userId: undefined } : event)),
+  )
 }
 
 beforeEach(async () => {
@@ -396,5 +432,64 @@ describe('the git hook changes a ticket the way PATCH tickets/<id> does', () => 
     expect(await ticketRow(b)).toMatchObject({ columnId: IN_PROGRESS, resolution: null })
     expect((await activityRows(b)).map((row) => row.action)).toEqual(['moved'])
     await expectSameOutcome()
+  })
+})
+
+describe('the GitHub webhook changes a ticket the way PATCH tickets/<id> does', () => {
+  beforeEach(async () => {
+    await db.project.update({
+      where: { id: projectId },
+      data: {
+        repositoryUrl: `https://github.com/${REPOSITORY}`,
+        webhookSecret: WEBHOOK_SECRET,
+      },
+    })
+  })
+
+  it('"fixes KEY-n" in a pushed commit is a move to Done: resolved, logged and announced', async () => {
+    await twins({ sprintId: SPRINT_ACTIVE })
+
+    expect((await patch(a, { columnId: DONE })).status).toBe(200)
+    expect(await push(b, 'fixes')).toMatchObject({
+      status: 200,
+      update: { action: 'close', success: true },
+    })
+
+    expect(await ticketRow(b)).toMatchObject({ columnId: DONE, resolution: 'Done', resolved: true })
+    // Nobody of this application made the change: the timeline says "System"
+    expect((await activityRows(b)).map((row) => [row.action, row.userId])).toEqual([
+      ['moved', null],
+      ['resolution_changed', null],
+    ])
+    await expectSameOutcome('nobody')
+  })
+
+  it('"wip KEY-n" in a pushed commit is a move to In Progress', async () => {
+    await twins()
+
+    expect((await patch(a, { columnId: IN_PROGRESS })).status).toBe(200)
+    expect(await push(b, 'wip')).toMatchObject({
+      status: 200,
+      update: { action: 'in_progress', success: true },
+    })
+
+    expect(await ticketRow(b)).toMatchObject({ columnId: IN_PROGRESS, resolution: null })
+    expect((await activityRows(b)).map((row) => row.action)).toEqual(['moved'])
+    await expectSameOutcome('nobody')
+  })
+
+  it('a ticket that is already done is left as it is', async () => {
+    await twins({
+      columnId: DONE,
+      resolution: "Won't Fix",
+      resolvedAt: new Date('2026-01-01T10:00:00Z'),
+    })
+    const before = await ticketRow(b)
+
+    expect((await push(b, 'fixes')).update).toMatchObject({ action: 'close', success: true })
+
+    expect(await ticketRow(b)).toEqual(before)
+    expect(await activityRows(b)).toEqual([])
+    expect(eventsFor(b)).toEqual([])
   })
 })

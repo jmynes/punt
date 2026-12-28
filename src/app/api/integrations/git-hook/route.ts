@@ -8,7 +8,7 @@ import { requireTicketPermission } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { parseCommitMessage, type TicketAction } from '@/lib/git-hooks'
 import { isCompletedColumn } from '@/lib/sprint-utils'
-import { findTicketForUpdate, updateTicket } from '@/lib/ticket-update'
+import { moveTicketToStatus } from '@/lib/ticket-update'
 
 /**
  * Hash an MCP API key using SHA-256
@@ -133,27 +133,6 @@ async function findInProgressColumn(projectId: string) {
 }
 
 /**
- * Change the status of a ticket the way PATCH tickets/[ticketId] does for
- * `{ columnId }`: to the bottom of the column, with the resolution that goes
- * with it (set to "Done" in a Done column, cleared outside one), an activity
- * entry and the `ticket.moved` event. The caller has checked the right to
- * edit the ticket.
- *
- * @returns why the ticket was not moved, or null when it was
- */
-async function moveToColumn(
-  projectId: string,
-  ticketId: string,
-  columnId: string,
-  userId: string,
-): Promise<string | null> {
-  const existing = await findTicketForUpdate(projectId, ticketId)
-  if (!existing) return 'Ticket no longer exists'
-  const updated = await updateTicket({ id: userId }, projectId, existing, { columnId })
-  return 'invalid' in updated ? updated.invalid : null
-}
-
-/**
  * Process a single ticket action.
  */
 async function processTicketAction(
@@ -274,7 +253,12 @@ async function processTicketAction(
 
       // Only update if not already done
       if (!isCompletedColumn(ticket.column.name)) {
-        const refused = await moveToColumn(project.id, ticket.id, doneColumn.id, userId)
+        const refused = await moveTicketToStatus(
+          { id: userId },
+          project.id,
+          ticket.id,
+          doneColumn.id,
+        )
         if (refused) {
           return { ticketKey, action, success: false, message: refused, ticketId: ticket.id }
         }
@@ -310,7 +294,12 @@ async function processTicketAction(
         currentColName === 'doing'
 
       if (!isAlreadyInProgress && !isCompletedColumn(ticket.column.name)) {
-        const refused = await moveToColumn(project.id, ticket.id, inProgressColumn.id, userId)
+        const refused = await moveTicketToStatus(
+          { id: userId },
+          project.id,
+          ticket.id,
+          inProgressColumn.id,
+        )
         if (refused) {
           return { ticketKey, action, success: false, message: refused, ticketId: ticket.id }
         }

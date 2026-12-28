@@ -16,7 +16,7 @@
  */
 
 import type { Prisma, PrismaClient } from '@/generated/prisma/client'
-import { lockProject, TICKET_ALLOCATION_TRANSACTION_OPTIONS } from '@/lib/ticket-number'
+import { lockProject } from '@/lib/ticket-number'
 import {
   applyPlacements,
   type PlacedTicket,
@@ -138,29 +138,6 @@ export async function placeTickets(
   }
 
   return { tickets: placed, changedIds: changed.map((ticket) => ticket.id) }
-}
-
-/**
- * Move one ticket to the bottom of another column and write `data` with it,
- * in one transaction: a status change made outside the ticket routes. Only
- * the GitHub webhook still uses it; the chat assistant and the git hook
- * change a ticket with `updateTicket()` (`src/lib/ticket-update.ts`), which
- * also couples the resolution, logs the change and keeps the sprint history.
- * `data` must not contain `order`.
- */
-export async function moveTicketToColumn(
-  client: Pick<PrismaClient, '$transaction'>,
-  projectId: string,
-  ticketId: string,
-  columnId: string,
-  data: Omit<Prisma.TicketUpdateInput, 'order' | 'column' | 'project'> = {},
-): Promise<void> {
-  await client.$transaction(async (tx) => {
-    await placeTickets(tx, projectId, [{ ticketIds: [ticketId], columnId }])
-    if (Object.keys(data).length > 0) {
-      await tx.ticket.update({ where: { id: ticketId }, data, select: { id: true } })
-    }
-  }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
 }
 
 /** A repair rewrites up to every ticket of a project in one transaction. */

@@ -48,7 +48,6 @@ import { executeTool } from '@/lib/chat/executor'
 import { TICKET_ALLOCATION_TRANSACTION_OPTIONS } from '@/lib/ticket-number'
 import {
   countTicketTies,
-  moveTicketToColumn,
   placeTickets,
   repairTicketOrders,
   TicketPlacementError,
@@ -403,37 +402,6 @@ describe('ticket position rule on the server', () => {
           ['r', 2],
         ],
       })
-    })
-
-    it('moveTicketToColumn puts the ticket at the bottom and writes the other fields with it', async () => {
-      const resolvedAt = new Date('2026-05-01T12:00:00Z')
-
-      await moveTicketToColumn(db, PROJECT_ID, ticketId('b'), COLUMNS.done, {
-        resolution: 'Done',
-        resolvedAt,
-      })
-
-      expect(await board()).toEqual({
-        todo: ['a', 'c'],
-        doing: ['x', 'y'],
-        done: ['p', 'q', 'r', 'b'],
-      })
-      await expectCleanPositions()
-      const moved = await db.ticket.findUniqueOrThrow({ where: { id: ticketId('b') } })
-      expect(moved.resolution).toBe('Done')
-      expect(moved.resolvedAt).toEqual(resolvedAt)
-    })
-
-    it('moveTicketToColumn changes nothing when the other fields cannot be written', async () => {
-      const before = await stored()
-
-      await expect(
-        moveTicketToColumn(db, PROJECT_ID, ticketId('b'), COLUMNS.done, {
-          assignee: { connect: { id: 'no-such-user' } },
-        }),
-      ).rejects.toThrow()
-
-      expect(await stored()).toEqual(before)
     })
 
     it('a closing commit sent by the git hook lands at the bottom of Done', async () => {

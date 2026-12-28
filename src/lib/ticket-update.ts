@@ -192,9 +192,13 @@ export type UpdateTicketOutcome =
  *     for the project's open boards
  *
  * The one place a ticket's fields are changed, for the ticket route, the chat
- * tool and the git hook alike, so none of them can skip a step another takes.
- * The caller reads the ticket with `findTicketForUpdate` and checks the right
- * to edit it first (`requireTicketPermission`).
+ * tool, the git hook and the GitHub webhook alike, so none of them can skip a
+ * step another takes. The caller reads the ticket with `findTicketForUpdate`
+ * and checks the right to edit it first (`requireTicketPermission`).
+ *
+ * @param user who changes the ticket, or null when no user of this
+ *   application does (a push that GitHub delivers): the activity entries then
+ *   have no author and the timeline shows them as "System"
  *
  * Position: the ticket moves when the column changes or when one of `order`
  * (its rank in the project), `beforeTicketId` or `afterTicketId` (a ticket of
@@ -209,13 +213,15 @@ export type UpdateTicketOutcome =
  *   changed the ticket itself.
  */
 export async function updateTicket(
-  user: TicketEditor,
+  user: TicketEditor | null,
   projectId: string,
   existingTicket: TicketBeforeUpdate,
   data: UpdateTicketData,
   options: { tabId?: string } = {},
 ): Promise<UpdateTicketOutcome> {
   const ticketId = existingTicket.id
+  // Who the activity entries and the event name; nobody for a webhook
+  const userId = user?.id ?? null
 
   const {
     labelIds,
@@ -551,7 +557,7 @@ export async function updateTicket(
     // Await to get activity IDs for undo support
     const result = await logBatchChanges(
       ticketId,
-      user.id,
+      userId,
       resolvedChanges,
       activityGroupId ?? undefined,
       user,
@@ -593,7 +599,7 @@ export async function updateTicket(
       if (newResolution && !existingTicket.resolution) {
         // Blocker resolved
         for (const blockedId of blockedTicketIds) {
-          logTicketActivity(blockedId, user.id, 'blocker_resolved', {
+          logTicketActivity(blockedId, userId, 'blocker_resolved', {
             agent: user,
             field: 'blocker',
             newValue: JSON.stringify({
@@ -631,7 +637,7 @@ export async function updateTicket(
               },
             })
             if (unresolvedBlockers === 0) {
-              logTicketActivity(blockedId, user.id, 'unblocked', {
+              logTicketActivity(blockedId, userId, 'unblocked', {
                 agent: user,
                 field: 'blocker',
               })
@@ -641,7 +647,7 @@ export async function updateTicket(
       } else if (!newResolution && existingTicket.resolution) {
         // Blocker reopened (resolution cleared)
         for (const blockedId of blockedTicketIds) {
-          logTicketActivity(blockedId, user.id, 'blocker_reopened', {
+          logTicketActivity(blockedId, userId, 'blocker_reopened', {
             agent: user,
             field: 'blocker',
             newValue: JSON.stringify({ ticketKey, ticketId }),
@@ -663,10 +669,33 @@ export async function updateTicket(
     type: eventType,
     projectId,
     ticketId,
-    userId: user.id,
+    userId: userId ?? undefined,
     tabId: options.tabId,
     timestamp: Date.now(),
   })
 
   return { ticket, activityIds, activityGroupId, eventType }
+}
+
+/**
+ * Change the status of a ticket the way PATCH tickets/[ticketId] does for
+ * `{ columnId }`: to the bottom of the column, with the resolution that goes
+ * with it (set to "Done" in a Done column, cleared outside one), an activity
+ * entry and the `ticket.moved` event. What a commit message asks for ("fixes
+ * KEY-1", "wip KEY-1"), from the git hook or the GitHub webhook. The caller
+ * has checked that the change is allowed.
+ *
+ * @param user as for `updateTicket`
+ * @returns why the ticket was not moved, or null when it was
+ */
+export async function moveTicketToStatus(
+  user: TicketEditor | null,
+  projectId: string,
+  ticketId: string,
+  columnId: string,
+): Promise<string | null> {
+  const existing = await findTicketForUpdate(projectId, ticketId)
+  if (!existing) return 'Ticket no longer exists'
+  const updated = await updateTicket(user, projectId, existing, { columnId })
+  return 'invalid' in updated ? updated.invalid : null
 }

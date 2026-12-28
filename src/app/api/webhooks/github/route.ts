@@ -3,14 +3,13 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { handleApiError } from '@/lib/api-utils'
 import { db } from '@/lib/db'
-import { projectEvents } from '@/lib/events'
 import {
   type CommitPattern,
   parseCommitMessageWithPatterns,
   type TicketAction,
 } from '@/lib/git-hooks'
 import { isCompletedColumn } from '@/lib/sprint-utils'
-import { moveTicketToColumn } from '@/lib/ticket-positions'
+import { moveTicketToStatus } from '@/lib/ticket-update'
 
 /**
  * GitHub Webhook Integration
@@ -266,18 +265,13 @@ async function processTicketAction(
       }
 
       if (!isCompletedColumn(ticket.column.name)) {
-        // To the bottom of the column, ranked by the shared position rule
-        await moveTicketToColumn(db, projectId, ticket.id, doneColumn.id, {
-          resolution: 'Done',
-          resolvedAt: new Date(),
-        })
-
-        projectEvents.emitTicketEvent({
-          type: 'ticket.moved',
-          projectId,
-          ticketId: ticket.id,
-          timestamp: Date.now(),
-        })
+        // As PATCH tickets/[ticketId] moves a ticket to Done: resolved,
+        // logged in its timeline and announced to the open boards. No user
+        // of this application made the change.
+        const refused = await moveTicketToStatus(null, projectId, ticket.id, doneColumn.id)
+        if (refused) {
+          return { ticketKey, action, success: false, message: refused }
+        }
       }
 
       return {
@@ -306,18 +300,10 @@ async function processTicketAction(
         currentColName === 'doing'
 
       if (!isAlreadyInProgress && !isCompletedColumn(ticket.column.name)) {
-        // To the bottom of the column; clear the resolution if it was done
-        await moveTicketToColumn(db, projectId, ticket.id, inProgressColumn.id, {
-          resolution: null,
-          resolvedAt: null,
-        })
-
-        projectEvents.emitTicketEvent({
-          type: 'ticket.moved',
-          projectId,
-          ticketId: ticket.id,
-          timestamp: Date.now(),
-        })
+        const refused = await moveTicketToStatus(null, projectId, ticket.id, inProgressColumn.id)
+        if (refused) {
+          return { ticketKey, action, success: false, message: refused }
+        }
       }
 
       return {
