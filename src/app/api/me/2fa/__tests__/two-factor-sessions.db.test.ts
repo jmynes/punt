@@ -366,6 +366,25 @@ describe('POST /api/me/2fa/disable', () => {
     expect(received).toEqual([])
   })
 
+  // What a second request gets when two of them race and the other one won:
+  // a true answer about the account, and no further change
+  it('answers that two-factor is not enabled, and signs nobody out, once it is already off', async () => {
+    await setTwoFactor(false)
+    const acting = await signIn()
+    const other = await signIn()
+    actingAs(acting)
+
+    const result = await DISABLE_2FA(post({ password: PASSWORD, totpCode: '123456' }))
+
+    expect(result.status).toBe(400)
+    expect(await result.json()).toEqual({ error: 'Two-factor authentication is not enabled' })
+    const user = await db.user.findUniqueOrThrow({ where: { id: USER_ID } })
+    expect(user.passwordChangedAt).toBeNull()
+    expect(await isAccepted(acting)).toBe(true)
+    expect(await isAccepted(other)).toBe(true)
+    expect(received).toEqual([])
+  })
+
   it('keeps the acting session through enabling and then disabling', async () => {
     await setTwoFactor(false)
     const other = await signIn()
