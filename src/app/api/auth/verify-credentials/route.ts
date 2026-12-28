@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server'
+import { isApiError } from '@/lib/api-errors'
+import { handleApiError } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { verifyPassword } from '@/lib/password'
@@ -39,12 +41,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ verified: true })
   } catch (error) {
-    if (error instanceof Error && error.message === 'Unauthorized') {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-    if (error instanceof Error && error.message === 'Forbidden') {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-    }
+    if (isApiError(error)) return handleApiError(error, 'verify credentials')
     console.error('Verify credentials error:', error)
     return NextResponse.json({ error: 'Failed to verify credentials' }, { status: 500 })
   }

@@ -6,6 +6,8 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod/v4'
 import { Prisma } from '@/generated/prisma/client'
+import { isApiError } from '@/lib/api-errors'
+import { handleApiError } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
 import {
   decryptSession,
@@ -139,9 +141,7 @@ export async function GET() {
       mcpServerDetails,
     })
   } catch (error) {
-    if (error instanceof Error && error.message === 'Not authenticated') {
-      return Response.json({ error: 'Not authenticated' }, { status: 401 })
-    }
+    if (isApiError(error)) return handleApiError(error, 'handle Claude session request')
     return Response.json({ error: 'Internal server error' }, { status: 500 })
   }
 }
@@ -225,9 +225,7 @@ export async function POST(request: Request) {
       mcpServerDetails,
     })
   } catch (error) {
-    if (error instanceof Error && error.message === 'Not authenticated') {
-      return Response.json({ error: 'Not authenticated' }, { status: 401 })
-    }
+    if (isApiError(error)) return handleApiError(error, 'handle Claude session request')
 
     console.error('Error uploading Claude session:', error)
     return Response.json({ error: 'Failed to save session' }, { status: 500 })
@@ -270,9 +268,7 @@ export async function DELETE(request: Request) {
       message: 'Claude session removed',
     })
   } catch (error) {
-    if (error instanceof Error && error.message === 'Not authenticated') {
-      return Response.json({ error: 'Not authenticated' }, { status: 401 })
-    }
+    if (isApiError(error)) return handleApiError(error, 'handle Claude session request')
     return Response.json({ error: 'Internal server error' }, { status: 500 })
   }
 }
@@ -365,9 +361,7 @@ export async function PATCH(request: Request) {
       ...(enabledMcpServers !== undefined && { enabledMcpServers }),
     })
   } catch (error) {
-    if (error instanceof Error && error.message === 'Not authenticated') {
-      return Response.json({ error: 'Not authenticated' }, { status: 401 })
-    }
+    if (isApiError(error)) return handleApiError(error, 'handle Claude session request')
     return Response.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

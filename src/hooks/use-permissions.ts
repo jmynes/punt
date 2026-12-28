@@ -5,6 +5,7 @@ import { useMemo } from 'react'
 import { apiFetch } from '@/lib/base-path'
 import { DEMO_ROLE, isDemoMode } from '@/lib/demo'
 import { ALL_PERMISSIONS } from '@/lib/permissions/constants'
+import { areServerIds } from '@/lib/temp-id'
 import { useRoleSimulationStore } from '@/stores/role-simulation-store'
 import type { Permission, RoleSummary } from '@/types'
 import { useCurrentUser } from './use-current-user'
@@ -50,7 +51,8 @@ export function useMyPermissions(projectId: string) {
       }
       return res.json()
     },
-    enabled: !!projectId && !!user,
+    // A project still being created has a placeholder id the server does not know
+    enabled: areServerIds(projectId) && !!user,
     staleTime: 1000 * 60, // 1 minute
   })
 
@@ -106,7 +108,8 @@ export function useMyRealPermissions(projectId: string) {
       }
       return res.json()
     },
-    enabled: !!projectId && !!user,
+    // A project still being created has a placeholder id the server does not know
+    enabled: areServerIds(projectId) && !!user,
     staleTime: 1000 * 60,
   })
 }

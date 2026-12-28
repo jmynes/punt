@@ -10,6 +10,18 @@ const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? ''
  * Auth configuration for proxy (route protection)
  * This config is used by proxy.ts (runs on Node.js runtime in Next.js 16+)
  * Kept separate from main auth.ts for cleaner separation of concerns
+ *
+ * What the `authorized` callback does with a request that has no session:
+ *
+ *   /api/auth/*, /api/branding, /api/webhooks/*   passed through (public)
+ *   /api/* with an X-API-Key or X-MCP-API-Key     passed through; the route
+ *                                                 handler validates the key
+ *   any other /api/*                              401 {"error":"Unauthorized"}
+ *   auth pages (/login, /register, ...), /invite  passed through
+ *   any other page                                302 to /login?callbackUrl=...
+ *
+ * The session here is only "the cookie decodes": this config has no database
+ * access. Route handlers do the real check (requireAuth in auth-helpers.ts).
  */
 export const authConfig: NextAuthConfig = {
   pages: {
@@ -77,8 +89,16 @@ export const authConfig: NextAuthConfig = {
         return Response.redirect(new URL(`${basePath}/`, nextUrl))
       }
 
-      // Protect all other routes - redirect to login if not authenticated
+      // Protect all other routes
       if (!isLoggedIn && !isOnAuthPage) {
+        // API requests get a status the caller can act on. A redirect to the
+        // login page would be followed by fetch() and arrive as "200 text/html".
+        // (Requests with an API key header never get here: see above.)
+        if (pathname.startsWith('/api/')) {
+          return Response.json({ error: 'Unauthorized' }, { status: 401 })
+        }
+
+        // Page requests are redirected to the login page
         const loginUrl = new URL(`${basePath}/login`, nextUrl)
         // Construct callbackUrl with pathname and query string
         // Use stripped pathname for callbackUrl to avoid double basePath after login

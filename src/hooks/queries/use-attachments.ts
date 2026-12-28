@@ -5,6 +5,7 @@ import { ticketKeys } from '@/hooks/queries/use-tickets'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
+import { areServerIds } from '@/lib/temp-id'
 import { showToast } from '@/lib/toast'
 import type { AttachmentInfo } from '@/types'
 
@@ -54,7 +55,8 @@ export function useTicketAttachments(projectId: string, ticketId: string) {
       }
       return res.json()
     },
-    enabled: !!projectId && !!ticketId,
+    // Not while either id is an optimistic placeholder (see @/lib/temp-id)
+    enabled: areServerIds(projectId, ticketId),
   })
 }
 

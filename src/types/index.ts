@@ -195,6 +195,16 @@ export interface SprintCompletionResult {
   nextSprint?: SprintSummary
 }
 
+// System-wide sprint defaults, in the shape of the project settings. Sent with
+// the project's sprint settings so members do not need the admin-only settings.
+export interface SprintSystemDefaults {
+  defaultSprintDuration: number
+  autoCarryOverIncomplete: boolean
+  defaultStartTime: string // HH:mm format (e.g., "09:00")
+  defaultEndTime: string // HH:mm format (e.g., "17:00")
+  storyPointScale: string // "sequential" or "fibonacci"
+}
+
 // Project sprint settings
 export interface ProjectSprintSettingsData {
   defaultSprintDuration: number
@@ -203,6 +213,7 @@ export interface ProjectSprintSettingsData {
   defaultStartTime: string // HH:mm format (e.g., "09:00")
   defaultEndTime: string // HH:mm format (e.g., "17:00")
   storyPointScale: string | null // "sequential", "fibonacci", or null (use global default)
+  systemDefaults?: SprintSystemDefaults // What "use the global default" resolves to
 }
 
 // Attachment info from database

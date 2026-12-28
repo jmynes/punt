@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { rateLimitExceeded } from '@/lib/api-utils'
+import { rateLimitExceeded, uniqueConflictToNull } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
@@ -202,18 +202,25 @@ export async function POST(request: Request) {
     }
 
     // Create project with default columns and system defaults
-    const project = await db.project.create({
-      data: projectData as Parameters<typeof db.project.create>[0]['data'],
-      select: {
-        id: true,
-        name: true,
-        key: true,
-        color: true,
-        description: true,
-        createdAt: true,
-        updatedAt: true,
-      },
-    })
+    const project = await uniqueConflictToNull(
+      db.project.create({
+        data: projectData as Parameters<typeof db.project.create>[0]['data'],
+        select: {
+          id: true,
+          name: true,
+          key: true,
+          color: true,
+          description: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      }),
+    )
+
+    if (!project) {
+      // A concurrent request took the key between the check above and this insert
+      return NextResponse.json({ error: 'Project key already exists' }, { status: 400 })
+    }
 
     // Create sprint settings seeded from system defaults
     await db.projectSprintSettings.create({

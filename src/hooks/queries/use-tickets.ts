@@ -6,6 +6,7 @@ import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { getDataProvider } from '@/lib/data-provider'
 import { isDemoMode } from '@/lib/demo'
+import { areServerIds } from '@/lib/temp-id'
 import { toCreateTicketInput, toUpdateTicketInput } from '@/lib/ticket-mutations'
 import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
@@ -546,7 +547,8 @@ export function useTicketSprintHistory(projectId: string, ticketId: string | und
       }
       return res.json()
     },
-    enabled: !!projectId && !!ticketId,
+    // Not while either id is an optimistic placeholder (see @/lib/temp-id)
+    enabled: areServerIds(projectId, ticketId),
     staleTime: 1000 * 60 * 5, // 5 minutes - history changes rarely
   })
 }

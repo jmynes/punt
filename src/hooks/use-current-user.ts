@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useSession } from 'next-auth/react'
 import { apiFetch } from '@/lib/base-path'
 import { DEMO_TEAM_SUMMARIES, DEMO_USER_SUMMARY, isDemoMode } from '@/lib/demo'
+import { areServerIds } from '@/lib/temp-id'
 import type { UserSummary } from '@/types'
 
 /**
@@ -87,7 +88,8 @@ export function useProjectMembers(projectId?: string): UserSummary[] {
       const responseData = await res.json()
       return responseData.map((m: { user: UserSummary }) => m.user) as UserSummary[]
     },
-    enabled: !!projectId && !demo,
+    // A project still being created has a placeholder id the server does not know
+    enabled: areServerIds(projectId) && !demo,
   })
 
   if (demo) {

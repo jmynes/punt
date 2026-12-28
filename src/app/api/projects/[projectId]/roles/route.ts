@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { handleApiError, validationError } from '@/lib/api-utils'
+import { handleApiError, uniqueConflictToNull, validationError } from '@/lib/api-utils'
 import { requireAuth, requirePermission, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
@@ -124,28 +124,35 @@ export async function POST(
     const position = (maxPositionRole?.position ?? 0) + 1
 
     // Create the role
-    const role = await db.role.create({
-      data: {
-        name,
-        color,
-        description,
-        permissions: validPermissions,
-        isDefault: false, // Custom roles are never default
-        position,
-        projectId,
-      },
-      select: {
-        id: true,
-        name: true,
-        color: true,
-        description: true,
-        permissions: true,
-        isDefault: true,
-        position: true,
-        createdAt: true,
-        updatedAt: true,
-      },
-    })
+    const role = await uniqueConflictToNull(
+      db.role.create({
+        data: {
+          name,
+          color,
+          description,
+          permissions: validPermissions,
+          isDefault: false, // Custom roles are never default
+          position,
+          projectId,
+        },
+        select: {
+          id: true,
+          name: true,
+          color: true,
+          description: true,
+          permissions: true,
+          isDefault: true,
+          position: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      }),
+    )
+
+    if (!role) {
+      // A concurrent request took the name between the check above and this insert
+      return NextResponse.json({ error: 'A role with this name already exists' }, { status: 400 })
+    }
 
     // Emit SSE event for real-time updates
     const tabId = request.headers.get('X-Tab-Id') || undefined

@@ -72,8 +72,8 @@ All data operations go through the `DataProvider` interface, which abstracts whe
 
 **Key files:**
 - `src/lib/auth.ts` - Main NextAuth config with credentials provider
-- `src/lib/auth.config.ts` - Edge-compatible config for middleware
-- `src/middleware.ts` - Route protection (redirects to `/login`)
+- `src/lib/auth.config.ts` - Config for the proxy: the `authorized` callback decides what a request without a session gets
+- `src/proxy.ts` - Route protection (Next.js 16 proxy, formerly middleware): pages redirect to `/login`, API requests get 401
 - `src/lib/auth-helpers.ts` - Server-side utilities: `getCurrentUser()`, `requireAuth()`, `requireSystemAdmin()`, `requireProjectMember()`, `requireProjectAdmin()`, `requireProjectOwner()`
 - `src/lib/url-validation.ts` - Safe redirect URL validation (`isValidRedirectUrl()`, `getSafeRedirectUrl()`)
 
@@ -85,7 +85,7 @@ All data operations go through the `DataProvider` interface, which abstracts whe
 - `isActive` flag checked before login (soft delete mechanism)
 - `passwordChangedAt` field invalidates sessions after password change
 
-**Protected routes:** All routes except `/api/auth/*`, `/login`, `/register`, `/invite`. Middleware redirects unauthenticated users to `/login?callbackUrl={path}`.
+**Protected routes:** All routes except `/api/auth/*`, `/api/branding`, `/api/webhooks/*`, the auth pages (`/login`, `/register`, `/forgot-password`, `/reset-password`, `/verify-email`, `/setup`) and `/invite/*`. For an unauthenticated request the proxy redirects a page to `/login?callbackUrl={path}` and answers an `/api/*` request with `401 {"error":"Unauthorized"}` (never a redirect). API requests carrying `X-MCP-API-Key` or `X-API-Key` pass the proxy; the route handler validates the key. The proxy only checks that the session cookie decodes: route handlers do the real check with `requireAuth()`.
 
 **Client hooks** (`src/hooks/use-current-user.ts`):
 - `useCurrentUser()` - Returns `UserSummary | null`
@@ -105,6 +105,9 @@ All data operations go through the `DataProvider` interface, which abstracts whe
 - `requireProjectAdmin(userId, projectId)` - Requires admin or owner role
 - `requireProjectOwner(userId, projectId)` - Requires owner role only
 - Used in `/api/projects/[projectId]` routes: GET requires member, PATCH requires admin, DELETE requires owner
+- `requireProjectByKey(keyOrId)` - Resolves a key or id; throws `NotFoundError` for an unknown project
+
+**Status codes from the helpers:** they throw typed errors (`src/lib/api-errors.ts`) and `handleApiError(error, action)` answers with the error's status: 401 not signed in, 404 unknown project, 403 signed in but not a member or lacking the permission (in that order, so only signed-in users can tell a missing project from one they cannot see). End a route's `catch` with `handleApiError`; do not match on `error.message`. Throw a typed error, never a plain `Error`, for anything that is the caller's fault.
 
 ### API Routes
 
@@ -204,7 +207,7 @@ SessionProvider (NextAuth)
 
 ### Key Patterns
 
-- **Optimistic updates**: Store updates happen immediately; before-drag snapshots saved for undo.
+- **Optimistic updates**: Store updates happen immediately; before-drag snapshots saved for undo. A row not saved yet has a placeholder id (`temp-<timestamp>`, `ticket-<timestamp>-<random>`); queries keyed on an id must use `enabled: areServerIds(...)` (`src/lib/temp-id.ts`) so the server is never asked about one.
 - **Multi-select**: Click=single, Shift+Click=range, Ctrl/Cmd+Click=toggle. `lastSelectedId` tracks range anchor.
 - **Undo/Redo**: Action-centric with project-scoped entries. Toast buttons trigger undo.
 - **Soft deletes**: Users have `isActive` flag instead of hard deletion.
@@ -267,7 +270,7 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 **Input Validation:**
 - Open redirect prevention: `callbackUrl` validated via `getSafeRedirectUrl()` - only relative paths allowed
 - Rate limiting: Database-backed, client fingerprinting when `TRUST_PROXY=false`
-- Registration race condition handling: Prisma P2002 unique constraint errors return 400 (not 500)
+- Unique-constraint races: a route that checks "already exists?" and then writes must also handle the write failing with Prisma `P2002` (two requests can both pass the check). Wrap that one write in `uniqueConflictToNull()` (`src/lib/api-utils.ts`) and answer as the pre-check does (register, admin user create, project key, label/role names, members, ticket links, email changes do)
 - Zod schemas on all API payloads
 - Username validation: 3-30 chars, alphanumeric/dash/underscore, Unicode NFC normalization
 
@@ -285,7 +288,9 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 
 | Module | Purpose |
 |--------|---------|
-| `src/lib/api-utils.ts` | API response helpers (`handleApiError`, `validationError`, `notFoundError`) |
+| `src/lib/api-utils.ts` | API response helpers (`handleApiError`, `validationError`, `notFoundError`), unique-constraint races (`isUniqueConstraintError`, `uniqueConflictToNull`) |
+| `src/lib/api-errors.ts` | Typed errors thrown by the auth helpers (`UnauthorizedError` 401, `ForbiddenError` 403, `NotFoundError` 404); `handleApiError` maps them |
+| `src/lib/temp-id.ts` | Optimistic placeholder ids: `isTempId()`, `areServerIds()` for a query's `enabled` |
 | `src/lib/base-path.ts` | Subpath deployment support: `withBasePath()`, `apiFetch()` (also reports 401s, see `setUnauthorizedListener()`), `assetUrl()` |
 | `src/lib/session-expiry.ts` | `handleUnauthorizedResponse()`, `signOutToLogin()`: send a tab whose session was rejected to the login page |
 | `src/lib/prisma-selects.ts` | Shared select clauses, `transformTicket()` |
