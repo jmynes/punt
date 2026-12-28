@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { demoStorage, isDemoMode } from '@/lib/demo'
+import { HttpError } from '@/lib/http-error'
 import { showToast } from '@/lib/toast'
 import type { Permission, ProjectMemberWithRole } from '@/types'
 
@@ -60,7 +61,7 @@ export function useProjectMembers(projectId: string) {
       const res = await apiFetch(`/api/projects/${projectId}/members`)
       if (!res.ok) {
         const error = await res.json()
-        throw new Error(error.error || 'Failed to fetch members')
+        throw new HttpError(res.status, error.error || 'Failed to fetch members')
       }
       return res.json()
     },
@@ -79,7 +80,7 @@ export function useMember(projectId: string, memberId: string) {
       const res = await apiFetch(`/api/projects/${projectId}/members/${memberId}`)
       if (!res.ok) {
         const error = await res.json()
-        throw new Error(error.error || 'Failed to fetch member')
+        throw new HttpError(res.status, error.error || 'Failed to fetch member')
       }
       return res.json()
     },
@@ -260,7 +261,7 @@ export function useAvailableUsers(projectId: string, search = '') {
       const res = await apiFetch(`/api/projects/${projectId}/available-users${query}`)
       if (!res.ok) {
         const error = await res.json()
-        throw new Error(error.error || 'Failed to fetch available users')
+        throw new HttpError(res.status, error.error || 'Failed to fetch available users')
       }
       return res.json()
     },

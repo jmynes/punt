@@ -6,6 +6,7 @@
  */
 
 import { apiFetch } from '@/lib/base-path'
+import { HttpError } from '@/lib/http-error'
 import type { ColumnWithTickets, LabelSummary, SprintSummary, TicketWithRelations } from '@/types'
 import {
   type BrandingSettings,
@@ -51,7 +52,8 @@ export class APIDataProvider implements DataProvider {
     const res = await apiFetch(url, { ...options, headers })
     if (!res.ok) {
       const error = await res.json().catch(() => ({ error: 'Request failed' }))
-      throw new Error(error.error || `HTTP ${res.status}`)
+      // Carries the status, so a query is not retried after a 4xx
+      throw new HttpError(res.status, error.error || `HTTP ${res.status}`)
     }
     return res.json()
   }

@@ -5,6 +5,7 @@ import { useEffect } from 'react'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { getDataProvider, type ProjectSummary as ProviderProjectSummary } from '@/lib/data-provider'
+import { HttpError } from '@/lib/http-error'
 import { pruneProjectCaches } from '@/lib/project-cache'
 import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
@@ -39,7 +40,7 @@ export function useProjectDetail(projectKey: string) {
       const res = await apiFetch(`/api/projects/${projectKey}`)
       if (!res.ok) {
         const error = await res.json().catch(() => ({ error: 'Failed to fetch project' }))
-        throw new Error(error.error || 'Failed to fetch project')
+        throw new HttpError(res.status, error.error || 'Failed to fetch project')
       }
       return res.json()
     },

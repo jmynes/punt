@@ -3,6 +3,7 @@
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
+import { HttpError } from '@/lib/http-error'
 import { areServerIds } from '@/lib/temp-id'
 import type { UserSummary } from '@/types'
 
@@ -98,7 +99,7 @@ export function useTicketActivity(projectId: string, ticketId: string) {
       )
       if (!res.ok) {
         const error = await res.json()
-        throw new Error(error.error || 'Failed to fetch activity')
+        throw new HttpError(res.status, error.error || 'Failed to fetch activity')
       }
       return res.json()
     },

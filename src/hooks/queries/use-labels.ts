@@ -5,6 +5,7 @@ import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { getDataProvider } from '@/lib/data-provider'
 import { demoStorage, isDemoMode } from '@/lib/demo'
+import { HttpError } from '@/lib/http-error'
 import { showToast } from '@/lib/toast'
 import type { LabelSummary } from '@/types'
 
@@ -77,7 +78,7 @@ export function useProjectLabelsWithCounts(projectId: string) {
       })
       if (!res.ok) {
         const error = await res.json()
-        throw new Error(error.error || 'Failed to fetch labels')
+        throw new HttpError(res.status, error.error || 'Failed to fetch labels')
       }
       return res.json()
     },
@@ -193,7 +194,7 @@ export function useLabelTickets(projectId: string, labelId: string | null, enabl
       })
       if (!res.ok) {
         const error = await res.json()
-        throw new Error(error.error || 'Failed to fetch label tickets')
+        throw new HttpError(res.status, error.error || 'Failed to fetch label tickets')
       }
       return res.json()
     },

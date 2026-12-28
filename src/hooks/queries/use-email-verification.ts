@@ -2,6 +2,7 @@
 
 import { useQuery } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/base-path'
+import { HttpError } from '@/lib/http-error'
 
 export interface EmailVerificationStatus {
   email: string | null
@@ -22,7 +23,7 @@ export function useEmailVerificationStatus() {
     queryFn: async () => {
       const res = await apiFetch('/api/me/verification-status')
       if (!res.ok) {
-        throw new Error('Failed to fetch verification status')
+        throw new HttpError(res.status, 'Failed to fetch verification status')
       }
       return res.json()
     },

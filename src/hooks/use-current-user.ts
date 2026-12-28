@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useSession } from 'next-auth/react'
 import { apiFetch } from '@/lib/base-path'
 import { DEMO_TEAM_SUMMARIES, DEMO_USER_SUMMARY, isDemoMode } from '@/lib/demo'
+import { HttpError } from '@/lib/http-error'
 import { areServerIds } from '@/lib/temp-id'
 import type { UserSummary } from '@/types'
 
@@ -83,7 +84,7 @@ export function useProjectMembers(projectId?: string): UserSummary[] {
     queryFn: async () => {
       const res = await apiFetch(`/api/projects/${projectId}/members`)
       if (!res.ok) {
-        throw new Error('Failed to fetch project members')
+        throw new HttpError(res.status, 'Failed to fetch project members')
       }
       const responseData = await res.json()
       return responseData.map((m: { user: UserSummary }) => m.user) as UserSummary[]

@@ -64,6 +64,7 @@ import {
 import { useCurrentUser, useIsSystemAdmin } from '@/hooks/use-current-user'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
+import { HttpError } from '@/lib/http-error'
 import { showToast } from '@/lib/toast'
 import { cn, getAvatarColor, getInitials } from '@/lib/utils'
 import { type MemberSnapshot, useAdminUndoStore } from '@/stores/admin-undo-store'
@@ -245,7 +246,7 @@ function AddToProjectDialog({
       const res = await apiFetch(`/api/admin/users/${username}/available-projects`)
       if (!res.ok) {
         const data = await res.json()
-        throw new Error(data.error || 'Failed to fetch available projects')
+        throw new HttpError(res.status, data.error || 'Failed to fetch available projects')
       }
       return res.json()
     },
@@ -711,7 +712,7 @@ function UserProfileContent() {
       const res = await apiFetch(`/api/users/${username}`)
       if (!res.ok) {
         const data = await res.json()
-        throw new Error(data.error || 'Failed to fetch user')
+        throw new HttpError(res.status, data.error || 'Failed to fetch user')
       }
       return res.json()
     },

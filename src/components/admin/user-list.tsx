@@ -75,6 +75,7 @@ import { useCurrentUser } from '@/hooks/use-current-user'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch, withBasePath } from '@/lib/base-path'
 import { demoStorage, isDemoMode } from '@/lib/demo'
+import { HttpError } from '@/lib/http-error'
 import { isEditableTarget } from '@/lib/keyboard-utils'
 import { showToast } from '@/lib/toast'
 import { getAvatarColor, getInitials } from '@/lib/utils'
@@ -233,7 +234,7 @@ export function UserList() {
       const queryString = buildQueryString()
       const res = await apiFetch(`/api/admin/users?${queryString}`)
       if (!res.ok) {
-        throw new Error('Failed to fetch users')
+        throw new HttpError(res.status, 'Failed to fetch users')
       }
       return res.json()
     },

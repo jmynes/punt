@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
 import type { EmailProviderType, EmailSettings } from '@/lib/email/types'
+import { HttpError } from '@/lib/http-error'
 import type { StoryPointScale } from '@/lib/story-points'
 import type { RepoHostingProvider, SystemSettings } from '@/lib/system-settings'
 import { showToast } from '@/lib/toast'
@@ -95,7 +96,7 @@ export function useSystemSettings() {
       const res = await apiFetch('/api/admin/settings')
       if (!res.ok) {
         const error = await res.json()
-        throw new Error(error.error || 'Failed to fetch system settings')
+        throw new HttpError(res.status, error.error || 'Failed to fetch system settings')
       }
       return res.json()
     },

@@ -6,6 +6,7 @@ import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import type { UserSummary } from '@/lib/data-provider'
 import { demoStorage, isDemoMode } from '@/lib/demo'
+import { HttpError } from '@/lib/http-error'
 import { areServerIds } from '@/lib/temp-id'
 import { showToast } from '@/lib/toast'
 
@@ -47,7 +48,7 @@ export function useTicketComments(projectId: string, ticketId: string) {
       const res = await apiFetch(`/api/projects/${projectId}/tickets/${ticketId}/comments`)
       if (!res.ok) {
         const error = await res.json()
-        throw new Error(error.error || 'Failed to fetch comments')
+        throw new HttpError(res.status, error.error || 'Failed to fetch comments')
       }
       return res.json()
     },

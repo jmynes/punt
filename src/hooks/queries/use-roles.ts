@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { demoStorage, isDemoMode } from '@/lib/demo'
+import { HttpError } from '@/lib/http-error'
 import { showToast } from '@/lib/toast'
 import type { Permission, RoleWithPermissions } from '@/types'
 
@@ -48,7 +49,7 @@ export function useProjectRoles(projectId: string) {
       const res = await apiFetch(`/api/projects/${projectId}/roles`)
       if (!res.ok) {
         const error = await res.json()
-        throw new Error(error.error || 'Failed to fetch roles')
+        throw new HttpError(res.status, error.error || 'Failed to fetch roles')
       }
       return res.json()
     },
@@ -67,7 +68,7 @@ export function useRole(projectId: string, roleId: string) {
       const res = await apiFetch(`/api/projects/${projectId}/roles/${roleId}`)
       if (!res.ok) {
         const error = await res.json()
-        throw new Error(error.error || 'Failed to fetch role')
+        throw new HttpError(res.status, error.error || 'Failed to fetch role')
       }
       return res.json()
     },
@@ -90,7 +91,7 @@ export function useRoleDefaults(projectId: string) {
       }
 
       const res = await apiFetch(`/api/projects/${projectId}/roles/reset-defaults`)
-      if (!res.ok) throw new Error('Failed to fetch role defaults')
+      if (!res.ok) throw new HttpError(res.status, 'Failed to fetch role defaults')
       return res.json()
     },
     enabled: !!projectId && !isDemoMode(),
