@@ -573,8 +573,8 @@ export function TicketDetailDrawer({ ticket, projectKey, onClose }: TicketDetail
   const saveTicketEdit = useCallback(
     (oldTicket: TicketWithRelations, updates: Partial<TicketWithRelations>) => {
       // Resolution and status go together (a resolution moves the ticket to
-      // Done, as the server does): the request, the optimistic update and the
-      // undo entry all carry the coupled change
+      // Done, as the server does): the undo entry carries the coupled change,
+      // as this tab expects it
       const changes = effectiveTicketChanges(
         oldTicket,
         updates,
@@ -585,11 +585,14 @@ export function TicketDetailDrawer({ ticket, projectKey, onClose }: TicketDetail
       // that changes the column remembers where the ticket sat
       recordTicketEdit(projectId, oldTicket, changes)
 
-      // Use API mutation (optimistic update is handled by the mutation)
+      // The request carries what the user changed and nothing else: the
+      // server couples resolution and status for the ticket as it is stored,
+      // which somebody else may have moved since this tab last heard of it.
+      // The mutation shows the coupled change and takes over the answer.
       updateTicketMutation.mutate({
         projectId,
         ticketId: oldTicket.id,
-        updates: changes,
+        updates,
         previousTicket: oldTicket,
       })
     },
@@ -659,9 +662,9 @@ export function TicketDetailDrawer({ ticket, projectKey, onClose }: TicketDetail
       updates.parentId = tempParentId
     }
     if (tempResolution !== (ticket.resolution || null)) {
+      // The date it was resolved on is the server's to set (it keeps the
+      // date of a ticket that is resolved already)
       updates.resolution = tempResolution
-      // Sync resolvedAt: set fresh timestamp on any resolution change, clear when unresolved
-      updates.resolvedAt = tempResolution ? new Date() : null
     }
     if (tempEnvironment !== (ticket.environment || '')) {
       updates.environment = tempEnvironment || null

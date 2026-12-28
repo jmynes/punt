@@ -27,74 +27,19 @@ import {
 import type { BoardPlaces } from '@/lib/actions/types'
 import { isDemoMode } from '@/lib/demo'
 import { demoStorage } from '@/lib/demo/demo-storage'
-import { isCompletedColumn } from '@/lib/sprint-utils'
+import { effectiveTicketChanges } from '@/lib/ticket-coupling'
 import { toUpdateTicketInput } from '@/lib/ticket-mutations'
 import { useBoardStore } from '@/stores/board-store'
 import { useUndoStore } from '@/stores/undo-store'
 import type { ColumnWithTickets, TicketWithRelations } from '@/types'
+
+export { effectiveTicketChanges }
 
 /** A ticket of an `update` undo entry: as it was before and after the edit. */
 export interface EditedTicket {
   ticketId: string
   before: TicketWithRelations
   after: TicketWithRelations
-}
-
-/**
- * What an edit comes to once resolution and status are coupled, the way the
- * server couples them for the same request (`resolveResolutionColumnCoupling`):
- *
- *   - a move to a Done column sets the resolution "Done", a move out of one
- *     clears it;
- *   - a resolution set on a ticket outside Done moves it to the Done column;
- *   - `resolvedAt` follows the resolution.
- *
- * The optimistic update, the request and the undo entry all use the result,
- * so undo takes back the coupled changes too.
- */
-export function effectiveTicketChanges(
-  ticket: TicketWithRelations,
-  changes: Partial<TicketWithRelations>,
-  columns: ColumnWithTickets[],
-): Partial<TicketWithRelations> {
-  const effective = { ...changes }
-
-  // Column change -> auto-couple resolution
-  if ('columnId' in effective && effective.columnId) {
-    const targetCol = columns.find((c) => c.id === effective.columnId)
-    if (targetCol) {
-      const targetIsDone = isCompletedColumn(targetCol.name)
-      if (targetIsDone && !ticket.resolution && !('resolution' in effective)) {
-        effective.resolution = 'Done'
-        effective.resolvedAt = new Date()
-      } else if (!targetIsDone && ticket.resolution && !('resolution' in effective)) {
-        effective.resolution = null
-        effective.resolvedAt = null
-      }
-    }
-  }
-
-  // Resolution set without column change -> auto-move to done column
-  if ('resolution' in effective && effective.resolution && !('columnId' in effective)) {
-    const currentCol = columns.find((c) => c.tickets.some((t) => t.id === ticket.id))
-    if (currentCol && !isCompletedColumn(currentCol.name)) {
-      const doneCol = columns.find((c) => isCompletedColumn(c.name))
-      if (doneCol) {
-        effective.columnId = doneCol.id
-      }
-    }
-  }
-
-  // Resolution change -> update resolvedAt
-  if ('resolution' in effective) {
-    if (effective.resolution && !ticket.resolution) {
-      effective.resolvedAt = effective.resolvedAt ?? new Date()
-    } else if (effective.resolution === null && ticket.resolution) {
-      effective.resolvedAt = null
-    }
-  }
-
-  return effective
 }
 
 /**

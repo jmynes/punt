@@ -174,9 +174,18 @@ describe('createTicket resolves relations', () => {
 
 describe('updateTicket maps inputs', () => {
   beforeEach(() => {
+    store.getTicket.mockReturnValue(createMockTicket({ id: 't1' }))
     store.updateTicket.mockImplementation(
       (_p, _t, updates) => ({ ...createMockTicket({ id: 't1' }), ...updates }) as never,
     )
+  })
+
+  it('refuses a ticket that does not exist', async () => {
+    store.getTicket.mockReturnValue(null)
+    await expect(
+      new DemoDataProvider().updateTicket('p1', 'gone', { priority: 'high' }),
+    ).rejects.toThrow('Ticket not found')
+    expect(store.updateTicket).not.toHaveBeenCalled()
   })
 
   it('converts resolvedAt strings to Date and clears with null', async () => {
@@ -196,9 +205,13 @@ describe('updateTicket maps inputs', () => {
   })
 })
 
-describe('bulk moves', () => {
+describe('moves', () => {
   it('are not offered by the provider: the ticket actions place tickets (PUNT-462)', () => {
     expect('moveTickets' in new DemoDataProvider()).toBe(false)
+  })
+
+  it('there is no single-ticket move either: it had no caller (PUNT-466)', () => {
+    expect('moveTicket' in new DemoDataProvider()).toBe(false)
   })
 })
 

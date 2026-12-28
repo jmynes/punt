@@ -5,6 +5,7 @@
  * Used in demo mode for a fully client-side experience.
  */
 
+import { effectiveTicketChanges } from '@/lib/ticket-coupling'
 import { applyPlacements } from '@/lib/ticket-order'
 import { rankAboveOf, restoredRankPlacements } from '@/lib/ticket-restore-rank'
 import type { ColumnWithTickets, LabelSummary, SprintSummary, TicketWithRelations } from '@/types'
@@ -23,7 +24,6 @@ import {
   type DataProvider,
   type DeletedTicketReceipt,
   type ExtendSprintInput,
-  type MoveTicketInput,
   type ProjectSummary,
   type ProjectWithDetails,
   type RestoredTickets,
@@ -208,8 +208,21 @@ export class DemoDataProvider implements DataProvider {
     ticketId: string,
     data: UpdateTicketInput,
   ): Promise<TicketWithRelations> {
-    // Build the updates object (exclude reporterId and resolvedAt from spread to handle separately)
-    const { reporterId: _reporterId, resolvedAt: rawResolvedAt, ...restData } = data
+    const stored = demoStorage.getTicket(projectId, ticketId)
+    if (!stored) throw new Error('Ticket not found')
+
+    // The fields of the ticket. Where it goes (`columnId`, a neighbour, a
+    // rank) is not one of them: that is a placement, applied below by the
+    // rule the server uses. `reporterId` and `resolvedAt` are converted.
+    const {
+      reporterId: _reporterId,
+      resolvedAt: rawResolvedAt,
+      columnId,
+      order,
+      beforeTicketId,
+      afterTicketId,
+      ...restData
+    } = data
     const updates: Partial<TicketWithRelations> = { ...restData }
 
     // Handle resolvedAt: convert string to Date if needed
@@ -243,7 +256,36 @@ export class DemoDataProvider implements DataProvider {
       updates.creator = allUsers.find((u) => u.id === data.reporterId) || DEMO_USER_SUMMARY
     }
 
-    const updated = demoStorage.updateTicket(projectId, ticketId, updates)
+    // Resolution and status go together, as on the server: coupled against
+    // the ticket as it is stored (a column the ticket is in already is no move)
+    const coupled = effectiveTicketChanges(
+      stored,
+      columnId !== undefined && columnId !== stored.columnId ? { ...updates, columnId } : updates,
+      demoStorage.getColumnsWithTickets(projectId),
+    )
+    const { columnId: toColumnId, ...fields } = coupled
+    if (!demoStorage.updateTicket(projectId, ticketId, fields)) throw new Error('Ticket not found')
+
+    // Where the ticket goes: next to the given ticket or at the given rank,
+    // and into another column at its bottom unless told where. Every ticket
+    // the move passes gets its rank from the shared rule, so none is shared.
+    const placed =
+      beforeTicketId !== undefined || afterTicketId !== undefined || order !== undefined
+    if (toColumnId !== undefined || placed) {
+      const tickets = demoStorage.getTickets(projectId)
+      const was = new Map(tickets.map((t) => [t.id, t]))
+      const ranked = applyPlacements(tickets, [
+        { ticketIds: [ticketId], columnId: toColumnId, beforeTicketId, afterTicketId, rank: order },
+      ])
+      for (const place of ranked) {
+        const before = was.get(place.id)
+        if (before?.order !== place.order || before?.columnId !== place.columnId) {
+          demoStorage.setTicketPlace(projectId, place.id, place)
+        }
+      }
+    }
+
+    const updated = demoStorage.getTicket(projectId, ticketId)
     if (!updated) throw new Error('Ticket not found')
     return updated
   }
@@ -316,14 +358,6 @@ export class DemoDataProvider implements DataProvider {
       restored.tickets = restored.tickets.map((t) => placed.get(t.id) ?? t)
     }
     return restored
-  }
-
-  async moveTicket(
-    projectId: string,
-    ticketId: string,
-    data: MoveTicketInput,
-  ): Promise<TicketWithRelations> {
-    return this.updateTicket(projectId, ticketId, data)
   }
 
   // ============================================================================

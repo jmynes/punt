@@ -81,6 +81,99 @@ describe('Undo Store', () => {
     })
   })
 
+  describe('what a move entry remembers of the board (PUNT-466)', () => {
+    const board = () => [
+      {
+        id: 'col-1',
+        name: 'To Do',
+        tickets: [
+          createMockTicket({ id: 'ticket-1', order: 0, title: 'A long description' }),
+          createMockTicket({ id: 'ticket-2', order: 1 }),
+        ],
+      },
+      { id: 'col-2', name: 'Done', tickets: [createMockTicket({ id: 'ticket-3', order: 2 })] },
+    ]
+    const PLACE_KEYS = ['id', 'number', 'order', 'resolution', 'resolvedAt', 'updatedAt']
+
+    it('who sat where, not two copies of every ticket', () => {
+      useUndoStore
+        .getState()
+        .pushMove(
+          PROJECT_ID,
+          [{ ticketId: 'ticket-1', fromColumnId: 'col-1', toColumnId: 'col-2' }],
+          'To Do',
+          'Done',
+          board(),
+          board(),
+        )
+
+      const entry = useUndoStore.getState().undoStack[0]
+      if (entry?.action.type !== 'move') throw new Error('expected a move entry')
+      for (const places of [entry.action.placesBefore, entry.action.placesAfter]) {
+        expect(places?.map((column) => column.tickets.map((t) => t.id))).toEqual([
+          ['ticket-1', 'ticket-2'],
+          ['ticket-3'],
+        ])
+        expect(Object.keys(places?.[0] ?? {}).sort()).toEqual(['id', 'tickets'])
+        expect(Object.keys(places?.[0].tickets[0] ?? {}).sort()).toEqual(PLACE_KEYS)
+      }
+      // A board move: undo also returns the card to its column
+      expect(entry.action.rankOnly).toBeFalsy()
+    })
+
+    it('a copy: what happens to the board later does not reach the entry', () => {
+      const before = board()
+      useUndoStore.getState().pushMove(PROJECT_ID, [], 'To Do', 'Done', before, before, false, true)
+      before[0].tickets[0].order = 99
+      before[0].tickets.pop()
+
+      const entry = useUndoStore.getState().undoStack[0]
+      if (entry?.action.type !== 'move') throw new Error('expected a move entry')
+      expect(entry.action.placesBefore?.[0].tickets.map((t) => [t.id, t.order])).toEqual([
+        ['ticket-1', 0],
+        ['ticket-2', 1],
+      ])
+      // A table reorder: undo restores the rank and leaves the status alone
+      expect(entry.action.rankOnly).toBe(true)
+    })
+
+    it('a sprint move that ranked rows remembers their places the same way', () => {
+      const moves = [{ ticketId: 'ticket-1', fromSprintId: null, toSprintId: 'sprint-1' }]
+      const rankedIds = ['ticket-1', 'ticket-2']
+      useUndoStore.getState().pushSprintMove(PROJECT_ID, moves, 'Backlog', 'Sprint 1', false, {
+        placesBefore: board(),
+        placesAfter: board(),
+        rankedIds,
+      })
+      rankedIds.push('ticket-3')
+
+      const entry = useUndoStore.getState().undoStack[0]
+      if (entry?.action.type !== 'sprintMove') throw new Error('expected a sprint move entry')
+      expect(entry.action.ranks?.rankedIds).toEqual(['ticket-1', 'ticket-2'])
+      expect(Object.keys(entry.action.ranks?.placesBefore[0].tickets[0] ?? {}).sort()).toEqual(
+        PLACE_KEYS,
+      )
+      expect(Object.keys(entry.action.ranks?.placesAfter[1].tickets[0] ?? {}).sort()).toEqual(
+        PLACE_KEYS,
+      )
+    })
+
+    it('a sprint move without a position remembers no places', () => {
+      useUndoStore
+        .getState()
+        .pushSprintMove(
+          PROJECT_ID,
+          [{ ticketId: 'ticket-1', fromSprintId: null, toSprintId: 'sprint-1' }],
+          'Backlog',
+          'Sprint 1',
+        )
+
+      const entry = useUndoStore.getState().undoStack[0]
+      if (entry?.action.type !== 'sprintMove') throw new Error('expected a sprint move entry')
+      expect(entry.action.ranks).toBeUndefined()
+    })
+  })
+
   describe('popUndo', () => {
     it('should return and remove the last undo entry', () => {
       const ticket = createMockTicket({ id: 'ticket-1' })

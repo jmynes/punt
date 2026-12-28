@@ -199,21 +199,21 @@ async function expectInSync(): Promise<Record<ColumnName, string[]>> {
 function lastMoveEntry() {
   const entry = useUndoStore.getState().undoStack.at(-1)
   if (entry?.action.type !== 'move') throw new Error('expected a move entry')
-  const { originalColumns, afterColumns, moves } = entry.action
-  if (!originalColumns || !afterColumns) throw new Error('expected column snapshots')
-  return { originalColumns, afterColumns, moves }
+  const { placesBefore, placesAfter, moves } = entry.action
+  if (!placesBefore || !placesAfter) throw new Error('expected the places of the board')
+  return { placesBefore, placesAfter, moves }
 }
 
 /** What Ctrl+Z does for a move: put the moved tickets back, then tell the server. */
 async function undoLastMove() {
-  const { originalColumns, moves } = lastMoveEntry()
-  await restoreTicketPlaces(PROJECT_ID, originalColumns, moves).persist()
+  const { placesBefore, moves } = lastMoveEntry()
+  await restoreTicketPlaces(PROJECT_ID, placesBefore, moves).persist()
 }
 
 /** What Ctrl+Y does for a move that was undone. */
 async function redoLastMove() {
-  const { afterColumns, moves } = lastMoveEntry()
-  await restoreTicketPlaces(PROJECT_ID, afterColumns, moves).persist()
+  const { placesAfter, moves } = lastMoveEntry()
+  await restoreTicketPlaces(PROJECT_ID, placesAfter, moves).persist()
 }
 
 async function cleanup() {

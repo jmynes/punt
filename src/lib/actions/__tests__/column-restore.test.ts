@@ -11,6 +11,7 @@ import {
   buildColumnRestoreUpdates,
   type ColumnRestoreUpdate,
   changedPositions,
+  copyColumns,
   restoreTicketPlaces,
 } from '../column-restore'
 import { moveTickets, reorderTickets } from '../ticket-actions'
@@ -339,16 +340,22 @@ describe('restore requests for the undo entry of a real move', () => {
   function lastMoveEntry() {
     const entry = useUndoStore.getState().undoStack.at(-1)
     if (entry?.action.type !== 'move') throw new Error('expected a move entry')
-    const { originalColumns, afterColumns, moves } = entry.action
-    if (!originalColumns || !afterColumns) throw new Error('expected column snapshots')
-    return { originalColumns, afterColumns, moves }
+    const { placesBefore, placesAfter, moves } = entry.action
+    if (!placesBefore || !placesAfter) throw new Error('expected the places of the board')
+    // The entry holds who sat where; the test also wants the boards themselves
+    return { placesBefore, placesAfter, originalColumns, afterColumns: board(), moves }
   }
+
+  /** The board before the action of the test (the seed) */
+  let originalColumns: ColumnWithTickets[]
+  const board = () => copyColumns(useBoardStore.getState().getColumns(PROJECT_ID))
 
   beforeEach(() => {
     vi.clearAllMocks()
     vi.mocked(apiFetch).mockResolvedValue(new Response(null, { status: 200 }))
     useUndoStore.setState({ undoStack: [], redoStack: [], isProcessing: false })
     seedBoard()
+    originalColumns = board()
   })
 
   it('undo of a multi-card move puts every card back in its column and place', async () => {
@@ -360,14 +367,14 @@ describe('restore requests for the undo entry of a real move', () => {
       toIndex: 1,
       tabId,
     })
-    const { originalColumns, moves } = lastMoveEntry()
+    const { placesBefore, moves } = lastMoveEntry()
     const boardAfterMove = useBoardStore.getState().getColumns(PROJECT_ID)
     expect(layout(boardAfterMove)).toEqual({
       'col-todo': ['a', 'f'],
       'col-doing': ['x', 'b', 'c', 'd', 'e', 'y'],
     })
 
-    const updates = buildColumnRestoreUpdates(originalColumns, boardAfterMove, moves)
+    const updates = buildColumnRestoreUpdates(placesBefore, boardAfterMove, moves)
 
     expect(updates.map((u) => u.ticketId)).toEqual(['b', 'c', 'd', 'e'])
     expect(layout(applyOnServer(boardAfterMove, updates))).toEqual({
@@ -384,10 +391,10 @@ describe('restore requests for the undo entry of a real move', () => {
       toIndex: 1,
       tabId,
     })
-    const { originalColumns, afterColumns, moves } = lastMoveEntry()
+    const { placesAfter, afterColumns, moves } = lastMoveEntry()
 
     // After undo the board is back at the original snapshot
-    const updates = buildColumnRestoreUpdates(afterColumns, originalColumns, moves)
+    const updates = buildColumnRestoreUpdates(placesAfter, originalColumns, moves)
     const redone = applyOnServer(originalColumns, updates)
 
     expect(layout(redone)).toEqual(layout(afterColumns))
@@ -403,11 +410,11 @@ describe('restore requests for the undo entry of a real move', () => {
       targetIndex: 0,
       tabId,
     })
-    const { originalColumns, moves } = lastMoveEntry()
+    const { placesBefore, moves } = lastMoveEntry()
     const boardAfterReorder = useBoardStore.getState().getColumns(PROJECT_ID)
     expect(layout(boardAfterReorder)['col-todo']).toEqual(['f', 'a', 'b', 'c', 'd', 'e'])
 
-    const updates = buildColumnRestoreUpdates(originalColumns, boardAfterReorder, moves)
+    const updates = buildColumnRestoreUpdates(placesBefore, boardAfterReorder, moves)
 
     expect(updates.map((u) => [u.ticketId, u.position])).toEqual([['f', { afterTicketId: 'e' }]])
     expect(layout(applyOnServer(boardAfterReorder, updates))).toEqual(layout(originalColumns))
@@ -421,11 +428,11 @@ describe('restore requests for the undo entry of a real move', () => {
       targetIndex: 0,
       tabId,
     })
-    const { originalColumns, moves } = lastMoveEntry()
+    const { placesBefore, moves } = lastMoveEntry()
     const boardAfterReorder = useBoardStore.getState().getColumns(PROJECT_ID)
     expect(layout(boardAfterReorder)['col-todo']).toEqual(['b', 'e', 'a', 'c', 'd', 'f'])
 
-    const updates = buildColumnRestoreUpdates(originalColumns, boardAfterReorder, moves)
+    const updates = buildColumnRestoreUpdates(placesBefore, boardAfterReorder, moves)
 
     expect(layout(applyOnServer(boardAfterReorder, updates))).toEqual(layout(originalColumns))
   })

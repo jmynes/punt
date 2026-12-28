@@ -16,6 +16,7 @@ import {
   useSensors,
 } from '@dnd-kit/core'
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable'
+import { useQueryClient } from '@tanstack/react-query'
 import { List, Loader2, Plus, Settings2, TrendingUp } from 'lucide-react'
 import { useParams, useRouter } from 'next/navigation'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -25,19 +26,19 @@ import { TicketTableRow } from '@/components/table'
 import { TicketDetailDrawer } from '@/components/tickets'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { useProjectSprints, useUpdateTicketSprint } from '@/hooks/queries/use-sprints'
-import { useColumnsByProject, useTicketsByProject } from '@/hooks/queries/use-tickets'
+import { sprintKeys, useProjectSprints } from '@/hooks/queries/use-sprints'
+import { ticketKeys, useColumnsByProject, useTicketsByProject } from '@/hooks/queries/use-tickets'
 import { useHasPermission } from '@/hooks/use-permissions'
 import { getTabId, useRealtime } from '@/hooks/use-realtime'
 import { useSprintCompletion } from '@/hooks/use-sprint-completion'
 import { getProjectViewTabs, useTabCycleShortcut } from '@/hooks/use-tab-cycle-shortcut'
 import { useTicketUrlSync } from '@/hooks/use-ticket-url-sync'
-import { rankTickets } from '@/lib/actions'
+import { dropTicketsInSection, sectionsLabel, sectionTargetOf } from '@/lib/actions/section-move'
 import { filterTickets } from '@/lib/filter-tickets'
 import { PERMISSIONS } from '@/lib/permissions'
 import { evaluateQuery } from '@/lib/query-evaluator'
 import { parse, QueryParseError } from '@/lib/query-parser'
-import { planSectionDrop } from '@/lib/section-drop'
+import { BACKLOG_SECTION, dropIndexOver, sectionKey } from '@/lib/section-drop'
 import { compareTicketRank } from '@/lib/ticket-order'
 import { sortTickets } from '@/lib/ticket-sort'
 import { showToast } from '@/lib/toast'
@@ -49,7 +50,6 @@ import { useSelectionStore } from '@/stores/selection-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useSprintStore } from '@/stores/sprint-store'
 import { useUIStore } from '@/stores/ui-store'
-import { useUndoStore } from '@/stores/undo-store'
 import type { TicketWithRelations } from '@/types'
 
 /**
@@ -311,7 +311,7 @@ export default function BacklogPage() {
   const project = getProjectByKey(projectKey)
   const projectId = project?.id || projectKey // Use ID if found, fallback to key for API calls
 
-  const { getColumns, updateTickets, _hasHydrated } = useBoardStore()
+  const { getColumns, _hasHydrated } = useBoardStore()
   const { setCreateTicketOpen, setActiveProjectId, activeTicketId, setActiveTicketId } =
     useUIStore()
   const { clearSelection, selectedTicketIds } = useSelectionStore()
@@ -371,8 +371,7 @@ export default function BacklogPage() {
   // Tab cycling keyboard shortcut (Ctrl+Shift+Arrow)
   useTabCycleShortcut({ tabs: getProjectViewTabs(projectKey) })
 
-  // API mutations
-  const updateTicketSprintMutation = useUpdateTicketSprint(projectId)
+  const queryClient = useQueryClient()
 
   // Drag state for sprint sections and backlog table
   const [activeTicket, setActiveTicket] = useState<TicketWithRelations | null>(null)
@@ -616,6 +615,19 @@ export default function BacklogPage() {
     sort,
   ])
 
+  // The sections with the rows each one shows, in the order the page shows
+  // them: what a drop is planned in. The backlog's rows are the filtered ones.
+  const shownSections = useMemo(
+    () => [
+      ...[...activeSprints, ...planningSprints].map((sprint) => ({
+        id: sprint.id,
+        tickets: ticketsBySprint[sprint.id] ?? [],
+      })),
+      { id: BACKLOG_SECTION, tickets: filteredBacklogTickets },
+    ],
+    [activeSprints, planningSprints, ticketsBySprint, filteredBacklogTickets],
+  )
+
   // Backlog summary stats
   const backlogTickets = ticketsBySprint.backlog ?? []
   const filteredPoints = filteredBacklogTickets.reduce((sum, t) => sum + (t.storyPoints ?? 0), 0)
@@ -691,17 +703,8 @@ export default function BacklogPage() {
         return
       }
 
-      // Extract section and insert index from collision data
-      // The pointer collision detection already calculated this
-      const sectionId = (over.data.current?.sectionId as string) ?? 'backlog'
-      const insertIndex = over.data.current?.insertIndex as number | undefined
-
-      // Resolve target section: for tickets, use their sprintId (sectionId may be absent)
-      const overSprintId = over.data.current?.sprintId as string | null | undefined
-      const targetSection =
-        overType === 'ticket' || overType === 'backlog-ticket'
-          ? (overSprintId ?? 'backlog')
-          : sectionId
+      // The section the pointer is over: a row and a section both carry their sprint
+      const targetSection = sectionKey(over.data.current?.sprintId as string | null | undefined)
 
       // When sort is active for the target section, positional reorder is meaningless
       const targetSort = getSectionSort(targetSection)
@@ -719,33 +722,25 @@ export default function BacklogPage() {
         return
       }
 
-      if (insertIndex !== undefined) {
-        setDropPosition({ sectionId, insertIndex })
-        return
-      }
-
-      // Fallback: calculate insert index from ticket position
-      if (overType === 'ticket' || overType === 'backlog-ticket') {
-        for (const [section, sectionTickets] of Object.entries(ticketsBySprint)) {
-          const ticketIndex = sectionTickets.findIndex((t) => t.id === overId)
-          if (ticketIndex !== -1) {
-            setDropPosition({ sectionId: section, insertIndex: ticketIndex })
-            return
-          }
-        }
-      }
-
-      // Hovering over sprint section (empty area or end of list)
-      if (overType === 'sprint-section') {
-        const sprintId = (over.data.current?.sprintId as string | null) ?? 'backlog'
-        const sectionTickets = ticketsBySprint[sprintId] ?? []
-        setDropPosition({ sectionId: sprintId, insertIndex: sectionTickets.length })
+      // Over a row: above that row. Over the section (its empty area, the
+      // end of its list): the bottom. The index is the row's place among the
+      // rows the section SHOWS, the list the indicator is drawn in and the
+      // drop is planned in (src/lib/section-drop.ts): with a filter on, an
+      // index in the whole section would point at another row.
+      if (overType === 'ticket' || overType === 'backlog-ticket' || overType === 'sprint-section') {
+        setDropPosition({
+          sectionId: targetSection,
+          insertIndex: dropIndexOver(
+            shownSections.find((section) => section.id === targetSection),
+            overType === 'sprint-section' ? null : overId,
+          ),
+        })
         return
       }
 
       setDropPosition(null)
     },
-    [ticketsBySprint, getSectionSort],
+    [shownSections, getSectionSort],
   )
 
   const handleDragEnd = useCallback(
@@ -763,9 +758,6 @@ export default function BacklogPage() {
 
       const activeId = active.id as string
       const overId = over.id as string
-      // Normalize null/undefined sprint IDs to null for comparison
-      const activeSprintId =
-        activeDragDataRef.current.sprintId ?? active.data.current?.sprintId ?? null
       const overType = over.data.current?.type
 
       // Clear the captured drag data
@@ -785,174 +777,89 @@ export default function BacklogPage() {
 
       // Determine target section from over data
       let targetSprintId: string | null = null
-      if (overType === 'sprint-section') {
-        targetSprintId = over.data.current?.sprintId as string | null
-      } else if (overType === 'ticket') {
-        targetSprintId = over.data.current?.sprintId as string | null
-      } else if (overType === 'backlog-ticket') {
-        targetSprintId = null
-      } else {
+      if (overType === 'sprint-section' || overType === 'ticket') {
+        targetSprintId = (over.data.current?.sprintId as string | null | undefined) ?? null
+      } else if (overType !== 'backlog-ticket') {
         return
       }
+      const targetSectionKey = sectionKey(targetSprintId)
 
-      // Get insertion index from collision data (calculated by pointer collision detection)
-      const collisionInsertIndex = over.data.current?.insertIndex as number | undefined
-      const insertAt = collisionInsertIndex ?? dropPosition?.insertIndex
+      // The drop index among the rows the section shows: above the row the
+      // pointer is over, or at the bottom when it is over the section itself
+      const insertAt = dropIndexOver(
+        shownSections.find((section) => section.id === targetSectionKey),
+        overType === 'sprint-section' ? null : overId,
+      )
 
-      // Determine if this is same-section reorder or cross-section move
-      const isSameSection = activeSprintId === targetSprintId
-      const targetSectionKey = targetSprintId ?? 'backlog'
+      if (draggedIds.length === 0) return
 
-      const draggedIdSet = new Set(draggedIds)
+      // Everything that was dragged lands together at the drop position, next
+      // to the row the user dropped it by: a row the page SHOWS, so rows that
+      // a filter or the search hides keep their side of it. Rows of another
+      // section join this one. The store and the server work out the ranks
+      // from the neighbour (src/lib/actions/section-move.ts); a section
+      // sorted by a column header has no drop position.
+      const target = sectionTargetOf(targetSprintId, sprints)
+      const sorted = getSectionSort(targetSectionKey) !== null
+      const dragged = allTickets.filter((t) => draggedIds.includes(t.id))
+      const drop = dropTicketsInSection({
+        projectId,
+        sections: shownSections,
+        draggedIds,
+        target,
+        insertAt,
+        positioned: !sorted,
+        fromLabel: sectionsLabel(
+          dragged.filter((t) => (t.sprintId ?? null) !== targetSprintId),
+          sprints,
+        ),
+        tabId: getTabId(),
+      })
 
-      // Case A: Same-section reordering (within sprint or within backlog)
-      // Skip reorder when a column sort is active (sorted view takes precedence)
-      if (isSameSection) {
-        const sectionSort = getSectionSort(targetSectionKey)
-        if (sectionSort !== null) {
+      if (!drop) {
+        // A reorder in a sorted section: the sorted view takes precedence
+        if (sorted) {
           showToast.info('Clear column sort to reorder manually', {
             description: 'Click the sorted column header to remove sorting',
           })
-          return
         }
-
-        // The section by rank, for the backlog like for a sprint: the order
-        // the server stores, not one this browser keeps
-        const sectionTickets = ticketsBySprint[targetSectionKey] ?? []
-        const drop = planSectionDrop(
-          sectionTickets,
-          sectionTickets.filter((t) => draggedIdSet.has(t.id)),
-          draggedIdSet,
-          insertAt,
-        )
-
-        // Clear selection after multi-drag (unless user prefers to keep it)
-        if (draggedIds.length > 1 && !useSettingsStore.getState().keepSelectionAfterAction) {
-          clearSelection()
-        }
-
-        // Name the row the tickets now sit next to; the store and the
-        // server both work out the ranks from that (src/lib/ticket-order.ts),
-        // so no two tickets end up on the same position
-        rankTickets({
-          projectId,
-          ticketIds: drop.ticketIds,
-          ...drop.position,
-          tabId: getTabId(),
-        })
         return
       }
 
-      // Case B: Cross-section move (sprint to backlog, backlog to sprint, or sprint to sprint)
-      if (draggedIds.length === 0) return
-
-      const ticketsToMove = allTickets.filter((t) => draggedIds.includes(t.id))
-      if (ticketsToMove.length === 0) return
-
-      const ticketsChangingSprint = ticketsToMove.filter((t) => t.sprintId !== targetSprintId)
-      if (ticketsChangingSprint.length === 0) return
-
-      // Where the moved tickets rank: next to the row they were dropped by,
-      // in the target section as ranked
-      const { ticketIds: movedIds, position } = planSectionDrop(
-        ticketsBySprint[targetSectionKey] ?? [],
-        ticketsChangingSprint,
-        draggedIdSet,
-        insertAt,
-      )
-
-      // Capture original sprint IDs for undo
-      const originalSprintIds = ticketsChangingSprint.map((t) => ({
-        ticketId: t.id,
-        sprintId: t.sprintId,
-      }))
-
-      const fromSprints = new Set(ticketsChangingSprint.map((t) => t.sprintId ?? 'backlog'))
-      const targetSprintName =
-        targetSprintId === null
-          ? 'Backlog'
-          : (sprints?.find((s) => s.id === targetSprintId)?.name ?? 'Sprint')
-
-      const count = ticketsChangingSprint.length
-      const fromLabel =
-        fromSprints.size === 1
-          ? fromSprints.has('backlog')
-            ? 'Backlog'
-            : (sprints?.find((s) => s.id === Array.from(fromSprints)[0])?.name ?? 'Sprint')
-          : 'multiple sprints'
-
-      // Optimistic update - batch all ticket updates in a single state change
-      updateTickets(
-        projectId,
-        originalSprintIds.map((item) => ({
-          ticketId: item.ticketId,
-          updates: { sprintId: targetSprintId },
-        })),
-      )
-
-      // Show toast
-      showUndoRedoToast('success', {
-        title:
-          count === 1
-            ? `Ticket moved to ${targetSprintName}`
-            : `${count} tickets moved to ${targetSprintName}`,
-        description: `From ${fromLabel}`,
-      })
-
-      // Register in undo store for keyboard shortcuts (Ctrl+Z/Y)
-      useUndoStore.getState().pushSprintMove(
-        projectId,
-        originalSprintIds.map(({ ticketId, sprintId }) => ({
-          ticketId,
-          fromSprintId: sprintId,
-          toSprintId: targetSprintId,
-        })),
-        fromLabel,
-        targetSprintName,
-      )
-
-      // Clear selection after cross-section move (unless user prefers to keep it)
+      // Clear selection after multi-drag (unless user prefers to keep it)
       if (draggedIds.length > 1 && !useSettingsStore.getState().keepSelectionAfterAction) {
         clearSelection()
       }
 
-      // Persist to database: the sprint of each moved ticket, and one request
-      // for where they rank (optimistic in the store, rolled back if refused)
-      Promise.all([
-        ...originalSprintIds.map(({ ticketId }) =>
-          updateTicketSprintMutation.mutateAsync({
-            ticketId,
-            sprintId: targetSprintId,
-          }),
-        ),
-        rankTickets({ projectId, ticketIds: movedIds, ...position, tabId: getTabId() }),
-      ]).catch((error) => {
-        // Revert on error - batch all reverts in a single state change
-        useBoardStore.getState().updateTickets(
-          projectId,
-          originalSprintIds.map(({ ticketId, sprintId }) => ({
-            ticketId,
-            updates: { sprintId },
-          })),
-        )
-        showUndoRedoToast('error', {
-          title: 'Failed to move tickets',
-          description: error.message,
+      const count = drop.joining.length
+      if (count > 0) {
+        showUndoRedoToast('success', {
+          title:
+            count === 1
+              ? `Ticket moved to ${target.name}`
+              : `${count} tickets moved to ${target.name}`,
+          description: `From ${sectionsLabel(drop.joining, sprints)}`,
         })
+      }
+
+      void drop.saved.then((saved) => {
+        // Sprint totals changed; and after a refusal the table shows what is stored
+        if (count > 0) queryClient.invalidateQueries({ queryKey: sprintKeys.byProject(projectId) })
+        if (count > 0 || !saved) {
+          queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(projectId) })
+        }
       })
     },
     [
-      allTickets,
-      sprints,
       projectId,
-      updateTicketSprintMutation,
       backlogColumns,
       reorderColumns,
-      ticketsBySprint,
+      allTickets,
+      sprints,
+      shownSections,
       clearSelection,
-      dropPosition,
-      updateTickets,
       getSectionSort,
+      queryClient,
     ],
   )
 

@@ -165,13 +165,13 @@ describe('APIDataProvider special-logic methods', () => {
     expect(init.method).toBe('DELETE')
     expect(init.body).toBeUndefined()
   })
+})
 
-  it('moveTicket delegates to updateTicket (PATCH on the ticket)', async () => {
-    await new APIDataProvider().moveTicket('p1', 't1', { columnId: 'c2', order: 3 })
-    const [url, init] = lastCall()
-    expect(url).toContain('/api/projects/p1/tickets/t1')
-    expect(init.method).toBe('PATCH')
-    expect(JSON.parse(init.body as string)).toEqual({ columnId: 'c2', order: 3 })
+describe('moves', () => {
+  it('are not offered by the provider: the ticket actions place tickets (PUNT-466)', () => {
+    const provider = new APIDataProvider()
+    expect('moveTicket' in provider).toBe(false)
+    expect('moveTickets' in provider).toBe(false)
   })
 })
 
