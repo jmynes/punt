@@ -6,7 +6,7 @@
  * increases, so deleting a sprint leaves a gap rather than freeing its number.
  */
 
-import type { Prisma } from '@/generated/prisma'
+import type { Prisma } from '@/generated/prisma/client'
 
 type Tx = Prisma.TransactionClient
 

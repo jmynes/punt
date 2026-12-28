@@ -3,7 +3,7 @@
  * Executes tool calls against PUNT's internal API
  */
 
-import type { Prisma } from '@/generated/prisma'
+import type { Prisma } from '@/generated/prisma/client'
 import { db } from '@/lib/db'
 import type { ChatToolName } from './tools'
 

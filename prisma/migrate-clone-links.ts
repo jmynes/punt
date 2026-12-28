@@ -7,9 +7,10 @@
  *
  * Run with: npx tsx prisma/migrate-clone-links.ts
  */
-import { PrismaClient } from '../src/generated/prisma'
+import 'dotenv/config'
+import { createPrismaClient } from '../src/lib/prisma-client'
 
-const prisma = new PrismaClient()
+const prisma = createPrismaClient()
 
 async function main() {
   // Convert clones -> duplicates

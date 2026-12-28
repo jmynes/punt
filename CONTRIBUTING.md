@@ -36,7 +36,7 @@ You only need to sign the CLA once. After signing, all your future contributions
 
 ## Development Setup
 
-PUNT requires **Node.js 20.9+**, **pnpm 9+**, and **PostgreSQL 16+**.
+PUNT requires **Node.js 22.22.1+**, **pnpm 9+**, and **PostgreSQL 16+**.
 
 ```bash
 # Install dependencies

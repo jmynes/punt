@@ -247,6 +247,8 @@ export default defineConfig({
 
 **Important:** New database test files must be added to the `db` project's `include` pattern and the `unit` project's `exclude` pattern.
 
+The global setup (`src/__tests__/global-setup.ts`) syncs the schema to the test database before each run with a plain `prisma db push`, which never drops data. See [DEVELOPMENT.md](DEVELOPMENT.md#testing-with-a-separate-database) for how to reset the test database when a schema change is blocked.
+
 ## Continuous Integration
 
 Tests run automatically in CI/CD pipelines. The `test:ci` script:

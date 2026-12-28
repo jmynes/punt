@@ -81,7 +81,7 @@ All data operations go through the `DataProvider` interface, which abstracts whe
 - Credentials provider with Zod validation (username/email + password)
 - bcryptjs hashing (12 salt rounds) via `src/lib/password.ts`
 - JWT session strategy with tokens in HTTP-only cookies
-- Session/Account models in database via `@auth/prisma-adapter`
+- Session/Account models exist in the schema, but no Auth.js database adapter is used (credentials + JWT only)
 - `isActive` flag checked before login (soft delete mechanism)
 - `passwordChangedAt` field invalidates sessions after password change
 
@@ -169,6 +169,17 @@ Schema in `prisma/schema.prisma`. Key models: User, Project, Ticket, Sprint, Lab
 
 Types generated to `@/generated/prisma/client`, re-exported with relations from `@/types/index.ts`.
 
+**Prisma 7 notes:**
+- The client needs a driver adapter. `createPrismaClient()` in `src/lib/prisma-client.ts` is the only place that builds one (node-postgres via `@prisma/adapter-pg`); `src/lib/db.ts`, `mcp/src/db.ts` and every script in `prisma/` and `scripts/` use it. Do not call `new PrismaClient()` directly.
+- Import from `@/generated/prisma/client` (there is no index file). Client components must only use `import type` from it, or import enums from `@/generated/prisma/enums`.
+- Prisma no longer reads `.env`. Next.js and Vitest load it for the app and tests; `prisma.config.ts` loads it for the CLI; standalone scripts start with `import 'dotenv/config'`.
+- The connection URL is in `prisma.config.ts`, not `schema.prisma`.
+- `prisma db push` and `prisma migrate dev` no longer regenerate the client; the `db:push` and `db:migrate` scripts run `prisma generate` after them.
+- Connection URL parameters are read by node-postgres at runtime but by Prisma's own engine in the CLI, and they disagree: the app uses TLS only when `sslmode` is set (and verifies the certificate), ignores `?schema=` (always `public`), and ignores `connection_limit`/`pool_timeout`/`connect_timeout`. The pool is 10 connections per process. Details are in `.env.example`.
+- Unique-constraint errors still have `code === 'P2002'`, but `meta.target` is gone (details are under `meta.driverAdapterError`). Check the code only.
+- Stay on the 7.x line: `prisma@latest` is Prisma 8, a rewrite with a different query API.
+- Tests sync the schema with a plain `prisma db push` (`src/__tests__/global-setup.ts`). Prisma 7 refuses to run `db push --accept-data-loss` or `migrate reset` for an AI agent without the user's explicit consent; do not work around that. If the test database blocks a schema change, ask the user to reset it.
+
 See `src/lib/prisma-selects.ts` for shared select clauses and `transformTicket()` helper.
 
 ### Component Patterns
@@ -236,7 +247,7 @@ src/
 
 Vitest + React Testing Library + MSW. Tests in `__tests__/` subdirectories. See `docs/TESTING.md` for detailed guide.
 
-Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vitest.config.ts` (currently lines 41 / statements 40 / functions 36 / branches 32). The floor sits just below actual coverage and should only ever be raised, never lowered — bumping it up as coverage improves prevents backsliding. The aspirational target remains 80% global / 90% for stores/API/utils; the gap is tracked for follow-up work. Database tests run in a separate vitest project to prevent race conditions. Tests require a PostgreSQL test database (see `.env.test`).
+Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vitest.config.ts` (currently lines 67 / statements 66 / functions 65 / branches 52). The floor sits just below actual coverage and should only ever be raised, never lowered — bumping it up as coverage improves prevents backsliding. The aspirational target remains 80% global / 90% for stores/API/utils; the gap is tracked for follow-up work. Database tests run in a separate vitest project to prevent race conditions. Tests require a PostgreSQL test database (see `.env.test`).
 
 ### Security
 

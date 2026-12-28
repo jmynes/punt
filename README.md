@@ -23,7 +23,7 @@ A self-hosted issue tracker with backlog and Kanban views. Keep your data on you
 
 ## Quick Start
 
-**Requirements:** Node.js 20.9+, pnpm 9+, PostgreSQL 16+ (not required for demo mode)
+**Requirements:** Node.js 22.22.1+, pnpm 9+, PostgreSQL 16+ (not required for demo mode)
 
 ```bash
 git clone https://github.com/jmynes/punt.git

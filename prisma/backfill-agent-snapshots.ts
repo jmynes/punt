@@ -8,9 +8,10 @@
  * Usage: pnpm tsx prisma/backfill-agent-snapshots.ts
  */
 
-import { PrismaClient } from '@/generated/prisma'
+import 'dotenv/config'
+import { createPrismaClient } from '../src/lib/prisma-client'
 
-const prisma = new PrismaClient()
+const prisma = createPrismaClient()
 
 async function main() {
   console.log('Starting agent snapshot backfill...\n')

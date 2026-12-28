@@ -19,7 +19,7 @@ import type {
   SprintStatus,
   TicketPriority,
   TicketType,
-} from '@/generated/prisma'
+} from '@/generated/prisma/client'
 import { exportDatabase } from '@/lib/database-export'
 import { importDatabase } from '@/lib/database-import'
 import { db } from '@/lib/db'

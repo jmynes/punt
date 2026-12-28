@@ -8,10 +8,11 @@
  * Run with: pnpm db:backfill-sprint-numbers (or automatically via pnpm db:push)
  */
 
-import { PrismaClient } from '../src/generated/prisma'
+import 'dotenv/config'
+import { createPrismaClient } from '../src/lib/prisma-client'
 import { backfillSprintNumbers } from '../src/lib/sprint-number'
 
-const prisma = new PrismaClient()
+const prisma = createPrismaClient()
 
 async function main() {
   const projects = await prisma.project.findMany({ select: { id: true, key: true } })

@@ -20,7 +20,7 @@ slug: /
 
 ### Prerequisites
 
-- Node.js 20+ (required by Next.js 16)
+- Node.js 22.22.1+ (see `.node-version`)
 - pnpm (recommended) or npm
 
 ### Installation

@@ -7,9 +7,10 @@
  * Run with: pnpm db:indexes (or automatically via pnpm db:push)
  */
 
-import { PrismaClient } from '../src/generated/prisma'
+import 'dotenv/config'
+import { createPrismaClient } from '../src/lib/prisma-client'
 
-const prisma = new PrismaClient()
+const prisma = createPrismaClient()
 
 async function main() {
   // Case-insensitive username lookups use `mode: 'insensitive'` which

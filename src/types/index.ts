@@ -1,5 +1,5 @@
 // Import Prisma types for use within this file
-import type { Role as PrismaRole } from '@/generated/prisma'
+import type { Role as PrismaRole } from '@/generated/prisma/client'
 
 // Import permission types for use within this file
 import type { Permission as PermissionType } from '@/lib/permissions'
@@ -25,7 +25,7 @@ export type {
   TicketSprintHistory,
   TicketWatcher,
   User,
-} from '@/generated/prisma'
+} from '@/generated/prisma/client'
 
 // Re-export permission types
 export type {

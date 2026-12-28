@@ -1023,7 +1023,7 @@ async function setupDemoMode(prompt: ReturnType<typeof createPrompter>) {
     '# Demo mode - all data stored in browser localStorage',
     'NEXT_PUBLIC_DEMO_MODE=true',
     '',
-    '# Placeholder DATABASE_URL (not used in demo mode, but required by Prisma client generation)',
+    '# Placeholder DATABASE_URL (not used in demo mode; kept so tools that expect it do not complain)',
     'DATABASE_URL="postgresql://unused:unused@localhost:5432/unused"',
     '',
     `AUTH_SECRET="${authSecret}"`,
@@ -1165,8 +1165,13 @@ async function createAdminUser(prompt: ReturnType<typeof createPrompter>) {
 
   try {
     const bcrypt = await import('bcryptjs')
-    const { PrismaClient } = await import('../src/generated/prisma')
-    const prisma = new PrismaClient()
+    // Prisma 7 does not read .env itself; load the file this setup just wrote.
+    // No override: a DATABASE_URL already in the shell wins, exactly as it does
+    // for the `pnpm db:push` step above, so both steps hit the same database.
+    const { config: loadEnv } = await import('dotenv')
+    loadEnv({ path: `${ROOT}.env`, quiet: true })
+    const { createPrismaClient } = await import('../src/lib/prisma-client')
+    const prisma = createPrismaClient()
 
     try {
       // Check if username already exists

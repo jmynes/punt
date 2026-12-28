@@ -7,10 +7,11 @@
  * Run with: npx tsx scripts/migrate-permissions.ts
  */
 
-import { PrismaClient } from '../src/generated/prisma'
+import 'dotenv/config'
 import { getDefaultRoleConfigs, mapLegacyRoleToDefaultName } from '../src/lib/permissions/presets'
+import { createPrismaClient } from '../src/lib/prisma-client'
 
-const prisma = new PrismaClient()
+const prisma = createPrismaClient()
 
 async function main() {
   console.log('Starting permission system migration...\n')
