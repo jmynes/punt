@@ -6,6 +6,41 @@ const AVATAR_QUALITY = 85 // WebP quality (0-100)
 const LOGO_MAX_SIZE = 128 // Max dimension in pixels
 const LOGO_QUALITY = 90 // WebP quality (0-100)
 
+export type RasterImageType = 'jpeg' | 'png' | 'gif' | 'webp'
+
+/**
+ * Identify a raster image by its magic bytes, ignoring the type the client declared.
+ *
+ * sharp decodes whatever the bytes are, including SVG (rasterised by librsvg)
+ * and formats such as TIFF or HEIF. Callers that only accept JPEG/PNG/GIF/WebP
+ * must check the content with this before handing it to sharp. A buffer that
+ * starts with one of these signatures is decoded by that format's own loader.
+ *
+ * @returns The detected type, or null when the content is none of the four
+ */
+export function sniffRasterImageType(buffer: Buffer): RasterImageType | null {
+  const startsWith = (signature: number[], offset = 0) =>
+    buffer.length >= offset + signature.length &&
+    signature.every((byte, index) => buffer[offset + index] === byte)
+
+  // JPEG: FF D8 FF
+  if (startsWith([0xff, 0xd8, 0xff])) return 'jpeg'
+  // PNG: 89 "PNG" CR LF 1A LF
+  if (startsWith([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'png'
+  // GIF: "GIF87a" or "GIF89a"
+  if (
+    startsWith([0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) ||
+    startsWith([0x47, 0x49, 0x46, 0x38, 0x39, 0x61])
+  ) {
+    return 'gif'
+  }
+  // WebP: "RIFF" <4-byte size> "WEBP"
+  if (startsWith([0x52, 0x49, 0x46, 0x46]) && startsWith([0x57, 0x45, 0x42, 0x50], 8)) {
+    return 'webp'
+  }
+  return null
+}
+
 /**
  * Process an avatar image using sharp:
  * - Strips all metadata (EXIF, IPTC, XMP, ICC profiles, etc.)

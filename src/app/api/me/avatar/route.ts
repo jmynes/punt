@@ -6,7 +6,7 @@ import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
 import { projectEvents } from '@/lib/events'
 import { FilesystemStorage } from '@/lib/file-storage'
-import { processAvatarImage } from '@/lib/image-processing'
+import { processAvatarImage, sniffRasterImageType } from '@/lib/image-processing'
 import { logger } from '@/lib/logger'
 
 const fileStorage = new FilesystemStorage()
@@ -57,6 +57,23 @@ export async function POST(request: Request) {
       )
     }
 
+    const bytes = await file.arrayBuffer()
+    const rawBuffer = Buffer.from(bytes)
+
+    // Magic byte validation: the declared type comes from the client, and sharp
+    // decodes whatever the bytes are. Without this check an SVG labelled
+    // image/png is rasterised by librsvg (CPU-heavy filters make that a cheap
+    // denial of service), and other formats sharp knows (TIFF, HEIF, ...) get in.
+    if (!sniffRasterImageType(rawBuffer)) {
+      logger.warn('Avatar content is not an allowed image type', { declared: file.type })
+      return NextResponse.json(
+        {
+          error: `File content is not a supported image. Allowed: ${ALLOWED_AVATAR_TYPES.join(', ')}`,
+        },
+        { status: 400 },
+      )
+    }
+
     // Get old avatar path for cleanup
     const existingUser = await db.user.findUnique({
       where: { id: currentUser.id },
@@ -69,9 +86,6 @@ export async function POST(request: Request) {
 
     const filename = generateAvatarFilename(currentUser.id)
     const filepath = fileStorage.join(avatarDir, filename)
-
-    const bytes = await file.arrayBuffer()
-    const rawBuffer = Buffer.from(bytes)
 
     // Process image: resize, strip metadata, convert to WebP
     let processedBuffer: Buffer
