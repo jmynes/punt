@@ -127,7 +127,7 @@ pnpm db:push
 
 ## File Storage
 
-Uploaded files are stored in `public/uploads/` inside the PUNT install directory and served at `/uploads/...`:
+Uploaded files are stored in `public/uploads/` inside the PUNT install directory and served at `/uploads/...` by PUNT, which checks who is asking (see [Security Model](#security-model)):
 
 ```
 public/uploads/
@@ -212,6 +212,70 @@ HTTP/1.1.
 Opening PUNT directly at `http://host:3000` is HTTP/1.1 and is fine for trying
 it out in a single tab.
 
+## Security Model
+
+Who can reach what on a PUNT installation. The checklist below assumes these rules.
+
+### Uploaded Files
+
+Files under `/uploads/` are served by PUNT itself, and every request is checked:
+
+| File | Who can open it |
+|------|-----------------|
+| Avatars (`/uploads/avatars/`) and the logo (`/uploads/branding/`) | Anyone, signed in or not (the login page shows them) |
+| A file uploaded to a project: ticket attachments, images in descriptions | Signed-in members of that project, and system admins |
+| A file uploaded without naming a project | The person who uploaded it, and system admins |
+| A file PUNT has no record of | System admins |
+
+- A session cookie or an MCP API key (`X-MCP-API-Key`) both work. Without
+  either the answer is `401`; a signed-in user who may not see the file gets
+  the same `404` as for a file that does not exist.
+- A file belongs to **one** project, decided when it is uploaded. Pasting its
+  URL into a ticket of another project, or attaching it there, does not give
+  that project's members access. Moving a ticket to another project takes its
+  attachments and embedded images along.
+- Someone who leaves a project loses access to its files, including the ones
+  they uploaded.
+- Files that are not public are sent with `Cache-Control: private, no-cache`
+  and an `ETag`: browsers keep a copy but ask PUNT before each use, so access
+  that was withdrawn stops working at once. Images, video and PDF are shown in
+  the browser; Office documents, text and CSV are downloaded.
+
+:::warning
+Do not serve `public/uploads/` from your reverse proxy or a CDN (an nginx
+`alias`, Caddy `file_server`, a bucket in front of the directory). That hands
+out every file to anyone with its URL. Proxy `/uploads/` to PUNT like every
+other path, and do not let a shared cache store those responses.
+:::
+
+### GitHub Webhooks
+
+`POST /api/webhooks/github` is reachable without signing in, so a push is only
+processed when PUNT can tell who sent it:
+
+- A project with a **webhook secret** processes a push only if it is signed
+  with that secret (`X-Hub-Signature-256`).
+- A project **without a secret rejects every push**, unless "Accept unsigned
+  webhooks" is switched on in Project Settings > Hooks. With that on, anyone
+  who knows the project's repository URL can send commit messages that move or
+  close its tickets. It is off by default; prefer a secret.
+- Every rejected request gets the same `401`, whatever the reason.
+
+The Hooks tab shows a notice when a project has a repository but neither a
+secret nor the opt-in, because its webhooks are then being rejected.
+
+### The User Directory
+
+- **Email addresses** of other people are sent to system admins only. Project
+  members see each other's names, usernames and avatars.
+- **System admins** can list and search every account, and add anyone to a
+  project.
+- **Project owners** (anyone who may manage a project's members) cannot browse
+  accounts: PUNT lets anyone register, so the list would include strangers.
+  They add a person by that person's **exact username or exact email
+  address**. A wrong guess always gets the same answer, and guesses are rate
+  limited (10 per 15 minutes per person).
+
 ## Security Checklist
 
 Before deploying to production:
@@ -224,6 +288,8 @@ Before deploying to production:
 - [ ] Set up database backups
 - [ ] Review file upload limits
 - [ ] Test rate limiting
+- [ ] Proxy `/uploads/` to PUNT; do not serve `public/uploads/` from the proxy or a CDN
+- [ ] Give every project that uses GitHub webhooks a webhook secret
 
 ## Monitoring
 
@@ -317,6 +383,55 @@ Backup the uploads directory:
 ```bash
 tar -czhf uploads-backup.tar.gz /path/to/punt/public/uploads/
 ```
+
+## Upgrade Notes
+
+Things an existing installation has to do, or will notice, after updating.
+Run `pnpm db:push` after every update; it only adds what is missing.
+
+### Private uploads, signed webhooks, no user directory for project owners
+
+**Run `pnpm db:push`.** It adds a table and two columns (nothing is changed or
+removed, and it does not ask for confirmation), then records which project
+each existing upload belongs to, from ticket attachments and from `/uploads/`
+links in ticket descriptions and comments. It prints how many files it found
+and how many it could not place. That pass runs once.
+
+What changes for users:
+
+- **Attachment and image URLs are no longer public.** `/uploads/...` links now
+  work only for signed-in members of the file's project (and system admins).
+  A link pasted into an email, a chat or another site stops working for people
+  who are not signed in to PUNT. Avatars and the logo are unaffected.
+- A file that was referenced from tickets of two projects stays with the
+  project that referenced it first (the oldest attachment, otherwise the
+  oldest mention). Files on disk that no ticket refers to can be opened by
+  system admins only.
+- **Unsigned GitHub webhooks are rejected.** A project that has a repository
+  URL but no webhook secret used to process any request sent to
+  `/api/webhooks/github`. It now answers `401` until you either generate a
+  webhook secret in Project Settings > Hooks and enter it in the repository's
+  webhook settings (recommended), or switch on "Accept unsigned webhooks"
+  there. Existing projects are **not** opted in automatically. Projects that
+  already use a secret are unaffected.
+- **Email addresses are no longer shown to non-admins**: not in member lists,
+  not on tickets, comments or activity, and not in the Add Members dialog.
+- **Project owners add members by exact username or email address** instead of
+  picking from a list of all users. System admins keep the list.
+- If your reverse proxy serves `public/uploads/` directly from disk, remove
+  that rule: see [Security Model](#security-model).
+
+API clients:
+
+- `GET /api/projects/:key/available-users` now answers
+  `{ "mode": "browse" | "exact", "users": [...] }` instead of an array.
+- `POST /api/projects/:key/members` accepts `{ "identifier", "roleId" }`
+  (exact username or email address) as well as `{ "userId", "roleId" }`.
+- User objects in ticket, comment, activity and member responses have no
+  `email` field (member responses keep it for system admins).
+- `POST /api/upload` takes a `projectId` form field (project key or id). The
+  bundled MCP server sends it; update the MCP server together with PUNT.
+- `/_next/image` no longer serves `/uploads/` URLs.
 
 ## Next Steps
 

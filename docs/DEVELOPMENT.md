@@ -138,6 +138,32 @@ shared storage for `public/uploads/`. The full list of per-process state is in
 the deployment guide (`docs-site/docs/deployment/overview.md`, "Run a Single
 Process").
 
+### Security model
+
+The rules, and what an existing installation has to do when they change, are
+in the deployment guide (`docs-site/docs/deployment/overview.md`, "Security
+Model" and "Upgrade Notes"). Where they live in the code:
+
+- **Uploaded files** are served by `src/app/api/uploads/[...path]/route.ts`
+  (`next.config.ts` rewrites `/uploads/*` to it, ahead of the static files in
+  `public/`). Avatars and branding are public; any other file needs a session
+  or MCP API key of someone who can see the file's project. That is one lookup
+  in the `Upload` table (`src/lib/upload-access.ts`), whose rows are written
+  by `POST /api/upload` from the `projectId` form field. A file belongs to one
+  project; `moveTicketUploads()` takes a ticket's files along when the ticket
+  changes project. `prisma/backfill-upload-records.ts` (run once by
+  `pnpm db:push`) creates the rows for files that predate the table.
+- **GitHub webhooks** (`src/app/api/webhooks/github/route.ts`) are processed
+  only when signed with the project's webhook secret, or when the project has
+  no secret and `Project.acceptUnsignedWebhooks` is on (default off). Every
+  rejected push gets the same 401.
+- **The user directory** (`src/lib/user-directory.ts`): email addresses of
+  other people go to system admins only (`USER_SELECT_SUMMARY` has none), and
+  someone who manages a project's members without being a system admin cannot
+  browse accounts while anyone can register (`src/lib/registration.ts`): they
+  add a person by exact username or email address, with one fixed answer for
+  a miss and a rate limit on misses.
+
 ### Railway Deployment
 
 A `railway.toml` is included for easy deployment to [Railway](https://railway.app):
