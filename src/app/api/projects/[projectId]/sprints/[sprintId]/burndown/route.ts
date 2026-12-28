@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { handleApiError, notFoundError } from '@/lib/api-utils'
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
-import { getBurndownSeriesEnd } from '@/lib/sprint-utils'
+import { formatLocalDate, getBurndownIdeal, getBurndownSeriesEnd } from '@/lib/sprint-utils'
 
 type RouteParams = { params: Promise<{ projectId: string; sprintId: string }> }
 
@@ -159,7 +159,8 @@ export async function GET(request: Request, { params }: RouteParams) {
     const plannedEnd = sprint.endDate ? new Date(sprint.endDate) : endDate
     plannedEnd.setHours(23, 59, 59, 999)
 
-    const totalDays = Math.max(
+    // Calendar days from the start to the planned end, both included
+    const plannedDays = Math.max(
       1,
       Math.round((plannedEnd.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24)),
     )
@@ -195,12 +196,13 @@ export async function GET(request: Request, { params }: RouteParams) {
         }
       }
 
-      rawPoints.push({ date: current.toISOString().split('T')[0], day: dayNum, scope, completed })
+      // `current` is local midnight: the label is its local calendar date
+      rawPoints.push({ date: formatLocalDate(current), day: dayNum, scope, completed })
       current.setDate(current.getDate() + 1)
       dayNum++
     }
 
-    // Guideline: straight line from commitment to 0 at sprint end.
+    // Guideline: straight line from commitment on day 1 to 0 on the planned last day.
     // Jira anchors this to the original sprint commitment (day 1 scope) — it stays
     // fixed even when scope changes mid-sprint, so being above/below the line is
     // meaningful. When the sprint starts with 0 scope (tickets added progressively),
@@ -210,13 +212,10 @@ export async function GET(request: Request, { params }: RouteParams) {
     const commitment = day1Scope > 0 ? day1Scope : maxScope
 
     const dataPoints = rawPoints.map((point) => {
-      const dayIndex = point.day - 1
-      const ideal = Math.max(0, commitment - (commitment * dayIndex) / totalDays)
-
       return {
         date: point.date,
         day: point.day,
-        ideal: Math.round(ideal * 10) / 10,
+        ideal: getBurndownIdeal(commitment, point.day - 1, plannedDays),
         remaining: point.scope - point.completed,
         scope: point.scope,
         completed: point.completed,

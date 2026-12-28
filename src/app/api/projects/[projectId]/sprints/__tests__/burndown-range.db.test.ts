@@ -37,11 +37,11 @@ function daysAgo(days: number): Date {
   return date
 }
 
-/** The date string the route reports for a day (it formats local midnight as UTC). */
+/** The date string the route reports for a day: its calendar date in local time. */
 function dateLabel(date: Date): string {
-  const midnight = new Date(date)
-  midnight.setHours(0, 0, 0, 0)
-  return midnight.toISOString().split('T')[0]
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${date.getFullYear()}-${month}-${day}`
 }
 
 interface DataPoint {
@@ -152,9 +152,10 @@ describe('burndown date range', () => {
       completed: 3,
       remaining: 5,
     })
-    // The guideline still aims at the end of the planned last day (15 days
-    // after the start), so it is well above zero when the series stops
-    expect(points.at(-1)?.ideal).toBeCloseTo(8 - (8 * 7) / 15, 1)
+    // The guideline still aims at the planned last day (day 15: 14 steps from
+    // day 1), so it is well above zero when the series stops on day 8
+    expect(points[0].ideal).toBe(8)
+    expect(points.at(-1)?.ideal).toBeCloseTo(8 - (8 * 7) / 14, 1)
   })
 
   it('runs to the completion date of a sprint completed after its planned end', async () => {
@@ -175,9 +176,9 @@ describe('burndown date range', () => {
       scope: 8,
       remaining: 5,
     })
-    // The guideline reaches zero at the end of the planned last day (day 5)
-    // and stays there for the days the sprint ran over
-    expect(points[4].ideal).toBeGreaterThan(0)
+    // The guideline reaches zero on the planned last day (day 5), not the day
+    // after, and stays there for the days the sprint ran over
+    expect(points.slice(0, 5).map((point) => point.ideal)).toEqual([8, 6, 4, 2, 0])
     expect(points.slice(5).map((point) => point.ideal)).toEqual([0, 0, 0, 0])
   })
 
@@ -218,5 +219,43 @@ describe('burndown date range', () => {
 
     expect(points).toHaveLength(8)
     expect(points.at(-1)?.date).toBe(dateLabel(daysAgo(3)))
+  })
+
+  // The route builds its days at local midnight. Formatting those with
+  // toISOString() gives the UTC day, which east of UTC is the day before.
+  describe.each(['Pacific/Auckland', 'America/Los_Angeles', 'UTC'])('in %s', (timeZone) => {
+    const originalTimeZone = process.env.TZ
+
+    beforeEach(() => {
+      process.env.TZ = timeZone
+    })
+    afterEach(() => {
+      if (originalTimeZone === undefined) delete process.env.TZ
+      else process.env.TZ = originalTimeZone
+    })
+
+    it('labels each day with its local calendar date', async () => {
+      await seedSprint({ status: 'active', startDate: daysAgo(3), endDate: daysAgo(-10) })
+
+      const points = await burndown()
+
+      expect(points.map((point) => point.date)).toEqual(
+        [3, 2, 1, 0].map((days) => dateLabel(daysAgo(days))),
+      )
+    })
+
+    it('brings the guideline to zero on the planned last day', async () => {
+      // A 4-day sprint that ended yesterday and was completed today (day 5)
+      await seedSprint({
+        status: 'completed',
+        startDate: daysAgo(4),
+        endDate: daysAgo(1),
+        completedAt: daysAgo(0),
+      })
+
+      const points = await burndown()
+
+      expect(points.map((point) => point.ideal)).toEqual([8, 5.3, 2.7, 0, 0])
+    })
   })
 })

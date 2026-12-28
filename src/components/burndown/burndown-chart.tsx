@@ -10,6 +10,7 @@ import {
   YAxis,
 } from 'recharts'
 import type { BurndownDataPoint } from '@/lib/data-provider/types'
+import { formatBurndownAxisDate } from '@/lib/sprint-utils'
 
 interface BurndownChartProps {
   dataPoints: BurndownDataPoint[]
@@ -61,10 +62,7 @@ export function BurndownChart({ dataPoints }: BurndownChartProps) {
             fontSize={12}
             tickLine={false}
             axisLine={{ stroke: '#3f3f46' }}
-            tickFormatter={(value: string) => {
-              const d = new Date(`${value}T00:00:00`)
-              return `${d.getMonth() + 1}/${d.getDate()}`
-            }}
+            tickFormatter={formatBurndownAxisDate}
           />
           <YAxis
             stroke="#a1a1aa"

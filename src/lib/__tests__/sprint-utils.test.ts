@@ -9,7 +9,10 @@ import {
   alignSprintWindow,
   calculateSprintProgress,
   defaultSprintName,
+  formatBurndownAxisDate,
   formatDaysRemaining,
+  formatLocalDate,
+  getBurndownIdeal,
   getBurndownSeriesEnd,
   getCompletedTickets,
   getDaysRemaining,
@@ -748,6 +751,55 @@ describe('Sprint Utils', () => {
 
     it('should return the status itself for unknown status', () => {
       expect(getSprintStatusLabel('custom')).toBe('custom')
+    })
+  })
+
+  describe('burndown dates in time zones east and west of UTC', () => {
+    const originalTimeZone = process.env.TZ
+    afterEach(() => {
+      if (originalTimeZone === undefined) delete process.env.TZ
+      else process.env.TZ = originalTimeZone
+    })
+
+    it.each(['Pacific/Auckland', 'America/Los_Angeles', 'UTC'])(
+      'formatLocalDate gives the local calendar day in %s',
+      (timeZone) => {
+        process.env.TZ = timeZone
+        // Local midnight: in Auckland this instant is still the 9th in UTC
+        expect(formatLocalDate(new Date(2026, 0, 10))).toBe('2026-01-10')
+        expect(formatLocalDate(new Date(2026, 0, 10, 23, 59, 59, 999))).toBe('2026-01-10')
+        expect(formatLocalDate(new Date(2026, 11, 31, 12))).toBe('2026-12-31')
+      },
+    )
+
+    it.each(['Pacific/Auckland', 'America/Los_Angeles', 'UTC'])(
+      'formatBurndownAxisDate shows the same day in %s',
+      (timeZone) => {
+        process.env.TZ = timeZone
+        expect(formatBurndownAxisDate('2026-01-10')).toBe('1/10')
+        expect(formatBurndownAxisDate('2026-12-01')).toBe('12/1')
+      },
+    )
+  })
+
+  describe('getBurndownIdeal', () => {
+    it('runs from the commitment on day 1 to zero on the planned last day', () => {
+      const ideal = [0, 1, 2, 3, 4].map((dayIndex) => getBurndownIdeal(8, dayIndex, 5))
+      expect(ideal).toEqual([8, 6, 4, 2, 0])
+    })
+
+    it('stays at zero on the days a sprint runs over', () => {
+      expect(getBurndownIdeal(8, 5, 5)).toBe(0)
+      expect(getBurndownIdeal(8, 9, 5)).toBe(0)
+    })
+
+    it('rounds to one decimal', () => {
+      expect(getBurndownIdeal(8, 1, 4)).toBe(5.3)
+    })
+
+    it('shows the commitment for a one-day sprint', () => {
+      expect(getBurndownIdeal(8, 0, 1)).toBe(8)
+      expect(getBurndownIdeal(8, 1, 1)).toBe(0)
     })
   })
 

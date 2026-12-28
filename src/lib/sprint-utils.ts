@@ -213,6 +213,47 @@ export function getBurndownSeriesEnd(
 }
 
 /**
+ * The calendar date of `date` in local time, as `YYYY-MM-DD`.
+ *
+ * Not `toISOString().split('T')[0]`: that is the UTC date, which for local
+ * midnight is the day before anywhere east of UTC.
+ */
+export function formatLocalDate(date: Date): string {
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${date.getFullYear()}-${month}-${day}`
+}
+
+/**
+ * Axis label (`M/D`) for a burndown data point's `YYYY-MM-DD` date. Reads the
+ * string itself, so the label is the same day in every time zone.
+ */
+export function formatBurndownAxisDate(value: string): string {
+  const [, month, day] = value.split('-')
+  return `${Number(month)}/${Number(day)}`
+}
+
+/**
+ * The burndown guideline on one day: a straight line from the commitment on
+ * the sprint's first day to zero on its planned last day, and zero after it.
+ *
+ * @param commitment - What the sprint started with (points or tickets)
+ * @param dayIndex - 0 for the first day of the sprint
+ * @param plannedDays - Calendar days from the start to the planned end, inclusive
+ * @returns The ideal remaining amount, rounded to one decimal
+ */
+export function getBurndownIdeal(
+  commitment: number,
+  dayIndex: number,
+  plannedDays: number,
+): number {
+  // A one-day sprint has no later day to slope down to
+  const steps = Math.max(1, plannedDays - 1)
+  const ideal = Math.max(0, commitment - (commitment * dayIndex) / steps)
+  return Math.round(ideal * 10) / 10
+}
+
+/**
  * Calculate days remaining until sprint end.
  * Compares calendar dates (ignoring time) so that "ends today" = 0.
  * Returns negative number if sprint is past end date.
