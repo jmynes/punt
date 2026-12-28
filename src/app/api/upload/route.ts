@@ -1,4 +1,3 @@
-import { fileTypeFromBuffer } from 'file-type'
 import { NextResponse } from 'next/server'
 import { requireAuth } from '@/lib/auth-helpers'
 import { logger } from '@/lib/logger'
@@ -8,6 +7,7 @@ import {
   getSystemSettings,
   getUploadConfig,
 } from '@/lib/system-settings'
+import { checkUploadContent } from '@/lib/upload-content'
 import { getFileStorage } from '@/lib/upload-storage'
 
 // Allowed extensions mapped from MIME types - prevents dual extension attacks
@@ -108,26 +108,20 @@ export async function POST(request: Request) {
       const bytes = await file.arrayBuffer()
       const buffer = Buffer.from(bytes)
 
-      // Magic byte validation - verify file content matches declared type
-      const detectedType = await fileTypeFromBuffer(buffer)
-
-      // For files that file-type can detect, verify MIME matches
-      if (detectedType) {
-        // Allow if detected type matches declared type OR is in allowed list
-        if (detectedType.mime !== file.type && !allowedTypes.includes(detectedType.mime)) {
-          logger.warn('File content does not match declared type', {
-            name: file.name,
-            declared: file.type,
-            detected: detectedType.mime,
-          })
-          return NextResponse.json(
-            { error: 'File content does not match declared type' },
-            { status: 400 },
-          )
-        }
+      // Magic byte validation - the content must match the declared type,
+      // which decides the stored extension and the Content-Type it is served with
+      const contentCheck = await checkUploadContent(buffer, file.type, allowedTypes)
+      if (!contentCheck.ok) {
+        logger.warn('File content does not match declared type', {
+          name: file.name,
+          declared: file.type,
+          detected: contentCheck.detected,
+        })
+        return NextResponse.json(
+          { error: 'File content does not match declared type' },
+          { status: 400 },
+        )
       }
-      // For text files (plain text, CSV) that file-type can't detect, trust extension + MIME
-      // These are already validated by the allowedTypes check above
 
       // Write file to disk
       await getFileStorage().writeFile(filepath, buffer)
