@@ -45,7 +45,7 @@ AI:  Started sprint "Sprint 3" with 12 tickets
 ### Prerequisites
 
 - PUNT installed and running (`pnpm dev` on port 3000)
-- Node.js 20.9+
+- Node.js 22.22.1+
 - pnpm 9+
 - An MCP-compatible client (Claude Desktop, Claude Code, etc.)
 

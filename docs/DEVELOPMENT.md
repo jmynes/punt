@@ -69,8 +69,16 @@ In most cases, `.env` is all you need.
 | Command | Use When |
 |---------|----------|
 | `pnpm db:generate` | After cloning or after any change to `prisma/schema.prisma`. Generates the TypeScript client in `src/generated/prisma/`. |
-| `pnpm db:push` | Syncing schema to the database during development. Also creates performance indexes. |
+| `pnpm db:push` | Syncing schema to the database during development. Also regenerates the client, creates performance indexes and numbers sprints. |
 | `pnpm db:migrate` | You need a versioned migration history (e.g., for production deployments). |
+
+### Prisma 7 notes
+
+- **Driver adapter.** Prisma 7 has no built-in database driver. `createPrismaClient()` in `src/lib/prisma-client.ts` builds the client with the node-postgres adapter (`@prisma/adapter-pg`); the app, the MCP server and all scripts use it. Do not call `new PrismaClient()` directly.
+- **Imports.** Import from `@/generated/prisma/client`. There is no index file.
+- **`.env` is not loaded by Prisma.** Next.js and Vitest load it for the app and tests, and `prisma.config.ts` loads it for the CLI. A standalone script must start with `import 'dotenv/config'`.
+- **Bare `prisma db push` does not regenerate the client.** `pnpm db:push` and `pnpm db:migrate` run `prisma generate` for you; if you call the Prisma CLI directly, run `pnpm db:generate` afterwards.
+- **Stay on 7.x.** `prisma@latest` is Prisma 8, a rewrite with a different query API. Dependabot is configured to ignore Prisma major versions.
 
 ## Testing with a Separate Database
 
@@ -91,6 +99,14 @@ Then push the schema:
 ```bash
 DATABASE_URL="postgresql://punt:punt@localhost:5432/punt_test" pnpm db:push
 ```
+
+Each test run then syncs the schema itself with a plain `prisma db push`, which never drops data. If a schema change cannot be applied because of rows left in the test database, the run stops; reset the database and run the tests again:
+
+```bash
+dropdb punt_test && createdb -O punt punt_test
+```
+
+Prisma 7 refuses to run destructive commands (`db push --accept-data-loss`, `migrate reset`) when it detects an AI coding agent, unless the user explicitly consents. Agents should ask rather than work around this.
 
 See [TESTING.md](TESTING.md) for the full testing guide.
 

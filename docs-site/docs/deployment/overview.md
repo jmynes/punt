@@ -18,7 +18,7 @@ PUNT can be deployed in several ways depending on your needs.
 
 ### Node.js
 
-PUNT requires **Node.js 20 or later** (Next.js 16 requirement).
+PUNT requires **Node.js 22.22.1 or later** (enforced in `package.json` and `.node-version`).
 
 Check your version:
 ```bash
@@ -115,7 +115,7 @@ PUNT requires PostgreSQL 16 or later. Set the `DATABASE_URL` environment variabl
 DATABASE_URL=postgresql://user:password@localhost:5432/punt
 ```
 
-PUNT connects through node-postgres. TLS is off unless the URL asks for it: add `?sslmode=require` for a server that needs TLS (the server certificate is then verified, so a self-signed certificate needs its CA in `NODE_EXTRA_CA_CERTS`). The `schema`, `connection_limit`, `pool_timeout` and `pgbouncer` URL parameters are ignored.
+PUNT connects through node-postgres. The app uses TLS only when the URL asks for it and never falls back to plaintext: for a server that requires TLS add `?sslmode=verify-full`. The certificate chain and host name are verified, so a private or self-signed CA must be supplied through `NODE_EXTRA_CA_CERTS` or `&sslrootcert=/path/ca.pem`; `?sslmode=no-verify` encrypts without verifying. `sslmode=require` and `prefer` currently behave like `verify-full` but print a node-postgres warning. The Prisma CLI used by `pnpm db:push` is more lenient (it uses TLS when offered and does not verify the certificate), so a successful schema push does not prove the app can connect. Do not put `schema` in the URL: the CLI would create the tables there while the app always reads `public`. `connection_limit`, `pool_timeout`, `connect_timeout` and `pgbouncer` are accepted and ignored; each process uses up to 10 connections and waits up to 10 seconds for one.
 
 Once configured, initialize the schema:
 

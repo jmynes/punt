@@ -63,7 +63,7 @@ restartPolicyMaxRetries = 3
 
 ### .node-version
 
-Specifies Node.js 20 (required by Next.js 16).
+Specifies Node.js 22.22.1, the minimum PUNT supports.
 
 ## Environment Variables Reference
 
@@ -111,16 +111,16 @@ Railway provides free HTTPS certificates via Let's Encrypt.
 
 ### Database Errors
 
-If you see Prisma errors on startup:
+If you see database errors on startup:
 
-1. Ensure the volume is mounted at `/app/data`
-2. Check `DATABASE_URL` points to the mounted volume
-3. The database file is created automatically on first run
+1. Check that `DATABASE_URL` is set on the service and points at your PostgreSQL instance
+2. Make sure the schema has been pushed (`pnpm db:push` with that `DATABASE_URL`)
+3. An error naming the host `database-url-is-not-set.invalid` means `DATABASE_URL` was empty when the app started
 
 ### Build Failures
 
 Check that:
-- Node.js 20+ is being used (`.node-version` file)
+- Node.js 22.22.1+ is being used (`.node-version` file)
 - pnpm is available (Railway uses Nixpacks which supports pnpm)
 
 ### Memory Issues

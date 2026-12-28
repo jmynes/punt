@@ -1165,9 +1165,11 @@ async function createAdminUser(prompt: ReturnType<typeof createPrompter>) {
 
   try {
     const bcrypt = await import('bcryptjs')
-    // Prisma 7 does not read .env itself; load the file this setup just wrote
+    // Prisma 7 does not read .env itself; load the file this setup just wrote.
+    // No override: a DATABASE_URL already in the shell wins, exactly as it does
+    // for the `pnpm db:push` step above, so both steps hit the same database.
     const { config: loadEnv } = await import('dotenv')
-    loadEnv({ path: `${ROOT}.env`, override: true, quiet: true })
+    loadEnv({ path: `${ROOT}.env`, quiet: true })
     const { createPrismaClient } = await import('../src/lib/prisma-client')
     const prisma = createPrismaClient()
 

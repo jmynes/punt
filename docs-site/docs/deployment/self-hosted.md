@@ -8,7 +8,7 @@ Deploy PUNT on your own infrastructure for full control.
 
 ## Prerequisites
 
-- Node.js 20 or later
+- Node.js 22.22.1 or later
 - pnpm (or npm/yarn)
 - A server (VPS, dedicated, or local)
 - Optional: nginx or Caddy for reverse proxy
@@ -473,14 +473,17 @@ If an update fails:
 # Stop PUNT
 sudo systemctl stop punt
 
-# Restore database
-cp /var/data/punt/punt_before_update.db /var/data/punt/punt.db
+# Restore database (the backup taken before the update)
+psql $DATABASE_URL -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"
+psql $DATABASE_URL < /var/data/punt/punt_before_update.sql
 
 # Checkout previous version
 git checkout <previous-tag>
 
-# Rebuild
+# Rebuild. Regenerate the Prisma client so it matches the checked-out
+# version (required when the rollback crosses a Prisma major version).
 pnpm install
+pnpm db:generate
 pnpm build
 
 # Start PUNT
@@ -532,7 +535,7 @@ Add to cron for periodic checks:
 If you prefer containerization, create a `Dockerfile`:
 
 ```dockerfile
-FROM node:20-alpine
+FROM node:22-alpine
 
 WORKDIR /app
 
