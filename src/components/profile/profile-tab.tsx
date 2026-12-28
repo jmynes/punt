@@ -1,9 +1,9 @@
 'use client'
 
-import { Camera, Palette, Shield, User } from 'lucide-react'
+import { Camera, Shield, User } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { AvatarColorCard } from '@/components/profile/avatar-color-card'
 import { ImageCropDialog, resizeImageForCropper } from '@/components/profile/image-crop-dialog'
-import { ColorPickerBody } from '@/components/tickets/label-select'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -58,10 +58,6 @@ export function ProfileTab({
   const [cropDialogOpen, setCropDialogOpen] = useState(false)
   const [selectedImageSrc, setSelectedImageSrc] = useState<string | null>(null)
   const selectedFileRef = useRef<File | null>(null)
-
-  // Avatar color state
-  const [avatarColorLoading, setAvatarColorLoading] = useState(false)
-  const [customAvatarColor, setCustomAvatarColor] = useState('')
 
   // Cleanup blob URLs on unmount
   useEffect(() => {
@@ -247,37 +243,6 @@ export function ProfileTab({
     }
   }
 
-  const handleAvatarColorChange = async (color: string | null) => {
-    const previousColor = user.avatarColor
-    setAvatarColorLoading(true)
-    onUserUpdate({ avatarColor: color })
-
-    try {
-      const res = await apiFetch('/api/me', {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-tab-id': getTabId(),
-        },
-        body: JSON.stringify({ avatarColor: color }),
-      })
-
-      const data = await res.json()
-
-      if (!res.ok) {
-        onUserUpdate({ avatarColor: previousColor })
-        throw new Error(data.error || 'Failed to update avatar color')
-      }
-
-      await onSessionUpdate()
-      showToast.success(color ? 'Avatar color updated' : 'Avatar color reset to default')
-    } catch (error) {
-      showToast.error(error instanceof Error ? error.message : 'Failed to update avatar color')
-    } finally {
-      setAvatarColorLoading(false)
-    }
-  }
-
   return (
     <div className="space-y-6">
       {/* Display Name */}
@@ -394,71 +359,12 @@ export function ProfileTab({
       </Card>
 
       {/* Avatar Color */}
-      <Card className="border-zinc-800 bg-zinc-900/50">
-        <CardHeader className="pb-4">
-          <div className="flex items-center gap-2">
-            <Palette className="h-5 w-5 text-amber-500" />
-            <CardTitle className="text-zinc-100">Avatar Color</CardTitle>
-          </div>
-          <CardDescription className="text-zinc-500">
-            Choose a background color for your fallback avatar (shown when no photo is uploaded)
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="space-y-4">
-            {/* Color preview */}
-            <div className="flex items-center gap-4">
-              <Avatar className="h-16 w-16 ring-2 ring-zinc-700">
-                <AvatarFallback
-                  className="text-xl font-semibold text-white"
-                  style={{
-                    backgroundColor: user.avatarColor || getAvatarColor(user.id),
-                  }}
-                >
-                  {getInitials(displayName)}
-                </AvatarFallback>
-              </Avatar>
-              <div className="text-sm text-zinc-400">
-                {user.avatarColor ? (
-                  <span>
-                    Custom color: <code className="text-amber-400">{user.avatarColor}</code>
-                  </span>
-                ) : (
-                  <span>Using default color based on your ID</span>
-                )}
-              </div>
-            </div>
-
-            {/* Color picker */}
-            <ColorPickerBody
-              activeColor={customAvatarColor || user.avatarColor || getAvatarColor(user.id)}
-              onColorChange={setCustomAvatarColor}
-              onApply={(color) => {
-                if (/^#[0-9A-Fa-f]{6}$/i.test(color)) {
-                  handleAvatarColorChange(color)
-                }
-              }}
-              isDisabled={avatarColorLoading}
-            />
-
-            {/* Reset button */}
-            {user.avatarColor && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setCustomAvatarColor('')
-                  handleAvatarColorChange(null)
-                }}
-                disabled={avatarColorLoading}
-                className="text-zinc-400 hover:text-zinc-200"
-              >
-                Reset to default
-              </Button>
-            )}
-          </div>
-        </CardContent>
-      </Card>
+      <AvatarColorCard
+        user={user}
+        displayName={displayName}
+        onUserUpdate={onUserUpdate}
+        onSessionUpdate={onSessionUpdate}
+      />
 
       {/* Image Crop Dialog */}
       {selectedImageSrc && (

@@ -77,7 +77,12 @@ import { demoStorage, isDemoMode } from '@/lib/demo'
 import { isEditableTarget } from '@/lib/keyboard-utils'
 import { showToast } from '@/lib/toast'
 import { getAvatarColor, getInitials } from '@/lib/utils'
-import { useAdminUndoStore } from '@/stores/admin-undo-store'
+import {
+  type AdminMembershipChanges,
+  getUndoMembershipRevert,
+  useAdminUndoStore,
+  withRedoneMembershipChanges,
+} from '@/stores/admin-undo-store'
 import { CreateUserDialog } from './create-user-dialog'
 
 interface User {
@@ -167,6 +172,7 @@ export function UserList() {
     pushUserRemoveAdmin,
     undo,
     redo,
+    replaceUndoAction,
     canUndo,
     canRedo,
     clear: clearUndoHistory,
@@ -319,7 +325,8 @@ export function UserList() {
 
         if ('isSystemAdmin' in updates) {
           if (updates.isSystemAdmin) {
-            pushUserMakeAdmin([userSnapshot])
+            // Keep the memberships the promotion created/changed so undo can restore them
+            pushUserMakeAdmin([{ ...userSnapshot, membershipChanges: user.membershipChanges }])
             showToast.success(`${user.name} is now an admin (Ctrl+Z to undo)`)
           } else {
             pushUserRemoveAdmin([userSnapshot])
@@ -413,7 +420,7 @@ export function UserList() {
       }
 
       if (usersToUpdate.length === 0) {
-        return { succeeded: 0, failed: 0, skipped, updates, actualUsers: [] }
+        return { succeeded: 0, failed: 0, skipped, updates, updatedUsers: [] }
       }
 
       const results = await Promise.allSettled(
@@ -430,20 +437,29 @@ export function UserList() {
       )
       const succeeded = results.filter((r) => r.status === 'fulfilled').length
       const failed = results.filter((r) => r.status === 'rejected').length
-      return { succeeded, failed, skipped, updates, actualUsers: usersToUpdate }
+      // Pair each user that was updated with the membership changes the server reported
+      const updatedUsers = usersToUpdate.flatMap((user, index) => {
+        const result = results[index]
+        if (result.status !== 'fulfilled') return []
+        const membershipChanges: AdminMembershipChanges | undefined =
+          result.value?.membershipChanges
+        return [{ user, membershipChanges }]
+      })
+      return { succeeded, failed, skipped, updates, updatedUsers }
     },
-    onSuccess: ({ succeeded, failed, skipped, updates, actualUsers }) => {
+    onSuccess: ({ succeeded, failed, skipped, updates, updatedUsers }) => {
       queryClient.invalidateQueries({ queryKey: ['admin', 'users'] })
 
       // Track admin changes for undo
       if ('isSystemAdmin' in updates && succeeded > 0) {
-        const userSnapshots = actualUsers.slice(0, succeeded).map((u) => ({
+        const userSnapshots = updatedUsers.map(({ user: u, membershipChanges }) => ({
           id: u.id,
           username: u.username,
           name: u.name,
           email: u.email,
           isSystemAdmin: u.isSystemAdmin,
           isActive: u.isActive,
+          ...(updates.isSystemAdmin && { membershipChanges }),
         }))
 
         if (updates.isSystemAdmin) {
@@ -836,7 +852,13 @@ export function UserList() {
           apiFetch(`/api/admin/users/${user.username}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
-            body: JSON.stringify({ ...updates, skipReauth: true }),
+            body: JSON.stringify({
+              ...updates,
+              skipReauth: true,
+              // Undoing "Make admin" also restores the project memberships the
+              // promotion created or changed
+              ...getUndoMembershipRevert(action, user),
+            }),
           }),
         ),
       )
@@ -888,7 +910,7 @@ export function UserList() {
           break
       }
 
-      await Promise.all(
+      const responses = await Promise.all(
         action.users.map((user) =>
           apiFetch(`/api/admin/users/${user.username}`, {
             method: 'PATCH',
@@ -897,6 +919,18 @@ export function UserList() {
           }),
         ),
       )
+
+      // Redoing "Make admin" creates new memberships: record them on the
+      // action so the next undo removes these, not the ones from the first run
+      if (action.type === 'userMakeAdmin') {
+        const membershipChanges = await Promise.all(
+          responses.map(async (response): Promise<AdminMembershipChanges | undefined> => {
+            const data = response.ok ? await response.json().catch(() => null) : null
+            return data?.membershipChanges
+          }),
+        )
+        replaceUndoAction(action, withRedoneMembershipChanges(action, membershipChanges))
+      }
       queryClient.invalidateQueries({ queryKey: ['admin', 'users'] })
 
       showToast.success(
@@ -905,7 +939,7 @@ export function UserList() {
     } catch {
       showToast.error('Failed to redo')
     }
-  }, [redo, queryClient, tabId])
+  }, [redo, replaceUndoAction, queryClient, tabId])
 
   // Keyboard shortcuts for undo/redo
   useEffect(() => {
