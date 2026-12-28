@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { showToast } from '@/lib/toast'
 
@@ -94,9 +95,11 @@ export function TwoFactorSection({ isDemo }: TwoFactorSectionProps) {
     setSetupLoading(true)
 
     try {
+      // Enabling signs out the user's other sessions and tells their tabs to
+      // check; the tab id marks the notice as this tab's own
       const res = await apiFetch('/api/me/2fa/verify', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-tab-id': getTabId() },
         body: JSON.stringify({ code: verifyCode }),
       })
 
@@ -109,6 +112,9 @@ export function TwoFactorSection({ isDemo }: TwoFactorSectionProps) {
       setRecoveryCodes(data.recoveryCodes)
       setSetupStep('codes')
       setEnabled(true)
+      if (!isDemo) {
+        showToast.success('Two-factor authentication enabled. Your other sessions were signed out.')
+      }
     } catch (error) {
       showToast.error(error instanceof Error ? error.message : 'Verification failed')
     } finally {
@@ -164,7 +170,7 @@ ${codes.join('\n')}
   const handleDisable = async (password: string, totpCode?: string, _isRecoveryCode?: boolean) => {
     const res = await apiFetch('/api/me/2fa/disable', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-tab-id': getTabId() },
       body: JSON.stringify({ password, totpCode: totpCode || '' }),
     })
 
@@ -176,7 +182,11 @@ ${codes.join('\n')}
 
     setEnabled(false)
     setRecoveryCodesRemaining(0)
-    showToast.success('Two-factor authentication has been disabled')
+    showToast.success(
+      isDemo
+        ? 'Two-factor authentication has been disabled'
+        : 'Two-factor authentication disabled. Your other sessions were signed out.',
+    )
   }
 
   // Regenerate recovery codes

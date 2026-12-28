@@ -60,6 +60,29 @@ vi.mock('@/lib/totp', async (importOriginal) => {
   }
 })
 
+// Lets a test hold every request at the point where it presents its code,
+// until all the concurrent requests have got that far. By then each of them
+// has made the route's own checks against the account as it was, so they all
+// compete for the code, and none is answered by what the winner did afterwards
+// (a request that arrives once two-factor is switched off is rightly told so,
+// with a 400, and would say nothing about the code).
+const secondFactorCheck = vi.hoisted(() => ({
+  beforeConsume: null as (() => Promise<void>) | null,
+}))
+
+vi.mock('@/lib/second-factor', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/second-factor')>()
+  return {
+    ...actual,
+    verifyAndConsumeSecondFactor: async (
+      ...args: Parameters<typeof actual.verifyAndConsumeSecondFactor>
+    ) => {
+      await secondFactorCheck.beforeConsume?.()
+      return actual.verifyAndConsumeSecondFactor(...args)
+    },
+  }
+})
+
 import { POST as EXPORT_DATABASE } from '@/app/api/admin/database/export/route'
 import { POST as IMPORT_DATABASE } from '@/app/api/admin/database/import/route'
 import { POST as WIPE_DATABASE } from '@/app/api/admin/database/wipe/route'
@@ -271,6 +294,20 @@ function holdRecoveryChecksUntil(count: number) {
   }
 }
 
+/** Releases the requests held at their second-factor check only once `count` have all reached it. */
+function holdSecondFactorChecksUntil(count: number) {
+  let arrived = 0
+  let release: () => void = () => {}
+  const allArrived = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  secondFactorCheck.beforeConsume = () => {
+    arrived += 1
+    if (arrived >= count) release()
+    return allArrived
+  }
+}
+
 async function cleanup() {
   // This file owns the test database while it runs (database tests run one file at a time).
   await db.rateLimit.deleteMany()
@@ -308,6 +345,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   recoveryCheck.afterVerify = null
+  secondFactorCheck.beforeConsume = null
   vi.useRealTimers()
   vi.unstubAllEnvs()
 })
@@ -340,6 +378,10 @@ describe.each(ROUTES)('$name', (route) => {
   })
 
   it('lets only one of several concurrent requests use the same authenticator code', async () => {
+    // Without this the requests overlap only by luck: where the winner changes
+    // the account (switching two-factor off), a request that got to the route's
+    // own checks after that was answered 400 and never presented the code
+    holdSecondFactorChecksUntil(attempts)
     const code = currentCode()
 
     const responses = await Promise.all(

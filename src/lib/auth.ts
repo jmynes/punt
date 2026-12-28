@@ -6,6 +6,12 @@ import { db } from '@/lib/db'
 import { verifyPassword } from '@/lib/password'
 import { clearRateLimit, consumeRateLimit, getClientIp } from '@/lib/rate-limit'
 import { verifyAndConsumeSecondFactor } from '@/lib/second-factor'
+import {
+  isSessionCurrent,
+  type SessionRenewal,
+  takeSessionRenewal,
+  withSessionRenewal,
+} from '@/lib/session-renewal'
 
 const loginSchema = z.object({
   username: z.string().min(1),
@@ -23,7 +29,7 @@ class SignInRateLimited extends CredentialsSignin {
   code = 'rate_limited'
 }
 
-export const { handlers, auth, signIn, signOut } = NextAuth({
+const nextAuth = NextAuth({
   ...authConfig,
   // Note: PrismaAdapter removed - not needed for credentials + JWT strategy
   // The adapter is only required for OAuth providers or database sessions
@@ -161,14 +167,14 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   ],
   callbacks: {
     ...authConfig.callbacks,
-    async jwt({ token, user }) {
+    async jwt({ token, user, trigger }) {
       if (user) {
         token.id = user.id
-        // Set once, at sign-in, and never moved. Session invalidation compares
-        // against this instead of `iat`: Auth.js re-encodes the session cookie
-        // with a fresh `iat` on every response (the proxy does so without
-        // looking at the database), so `iat` says nothing about when the
-        // credentials were last checked.
+        // Set at sign-in, and moved only when the server renews this session
+        // (below). Session invalidation compares against this instead of `iat`:
+        // Auth.js re-encodes the session cookie with a fresh `iat` on every
+        // response (the proxy does so without looking at the database), so
+        // `iat` says nothing about when the credentials were last checked.
         token.signedInAt = Date.now()
         // The passwordChangedAt of the row authorize() verified the password
         // against (0 for "never changed"). `signedInAt` alone cannot tell when a
@@ -210,29 +216,23 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           return { ...token, id: undefined, invalidated: true }
         }
 
-        // Invalidate sessions that signed in before passwordChangedAt, which is
-        // set by a password change, a password reset and an admin 2FA reset.
-        // Tokens issued before the `signedInAt` claim existed cannot show when
-        // they signed in, so for a user with a passwordChangedAt they are
-        // invalidated as well.
-        if (dbUser.passwordChangedAt) {
-          const signedInAt = typeof token.signedInAt === 'number' ? token.signedInAt : null
-          if (signedInAt === null || dbUser.passwordChangedAt.getTime() > signedInAt) {
+        // Invalidate sessions that no longer match the user's passwordChangedAt
+        // (see isSessionCurrent for the rules).
+        const passwordChangedAt = dbUser.passwordChangedAt?.getTime() ?? 0
+        if (!isSessionCurrent(token, passwordChangedAt)) {
+          // One exception: the request that switched two-factor authentication
+          // on or off signed out every session, and has its own re-issued. That
+          // is decided on the server (renewCurrentSession below puts a renewal
+          // in scope for one call of this callback). `trigger` is 'update' for
+          // a client's POST /api/auth/session too, but no request can create
+          // the scope, and what the client sends as `session` is never read.
+          const renewal = trigger === 'update' ? takeSessionRenewal(token, passwordChangedAt) : null
+          if (!renewal) {
             // Return empty token to force re-authentication
             return { ...token, id: undefined, invalidated: true }
           }
-        }
-
-        // A token that records which passwordChangedAt its sign-in was verified
-        // against is valid only while that is still the user's value. This
-        // catches a change that landed while the sign-in was in progress, which
-        // the comparison above cannot see. Tokens from before this claim existed
-        // do not carry it and are judged by the comparison above alone.
-        if (
-          typeof token.passwordChangedAt === 'number' &&
-          token.passwordChangedAt !== (dbUser.passwordChangedAt?.getTime() ?? 0)
-        ) {
-          return { ...token, id: undefined, invalidated: true }
+          token.signedInAt = Math.max(Date.now(), renewal.to)
+          token.passwordChangedAt = renewal.to
         }
 
         token.name = dbUser.name
@@ -265,6 +265,30 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     },
   },
 })
+
+export const { handlers, auth, signIn, signOut } = nextAuth
+
+/**
+ * Re-issue the session cookie of the request being handled, after that request
+ * signed out all of the user's sessions with `updateUserAndEndOtherSessions()`.
+ * Call it from the route handler, with the renewal that function returned.
+ *
+ * Auth.js runs the jwt callback on the cookie this request carries and sets
+ * the result on the response. Only that one cookie is renewed, only if it was
+ * valid immediately before the change, and only within this call: see
+ * session-renewal.ts for why a client cannot do the same.
+ *
+ * Never throws. The change is committed by now, so if the cookie cannot be
+ * re-issued (a request authenticated by an API key has none) the caller's
+ * session is simply signed out with the others.
+ */
+export async function renewCurrentSession(renewal: SessionRenewal): Promise<void> {
+  try {
+    await withSessionRenewal(renewal, () => nextAuth.unstable_update({}))
+  } catch (error) {
+    console.warn('Could not renew the session after signing out the others:', error)
+  }
+}
 
 // Type augmentation for Auth.js
 declare module 'next-auth' {

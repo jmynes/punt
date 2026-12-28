@@ -10,7 +10,9 @@
  *   - `handleUnauthorizedResponse()` is registered as the `apiFetch` 401
  *     listener (see `SessionExpiryGuard` in providers.tsx).
  *   - `signOutToLogin()` is called directly when the server announces the
- *     rejection over SSE (see `useRealtimeUsers`).
+ *     rejection over SSE (see `useRealtimeUsers`), and
+ *     `signOutIfSessionRejected()` when the announcement may not be about this
+ *     browser's session (two-factor switched on or off in another one).
  *
  * `logOut()` is the user-initiated counterpart ("Log out" in the header). Both
  * drop the project data cached in this browser (see `project-cache.ts`).
@@ -130,6 +132,26 @@ async function isSessionRejected(): Promise<boolean> {
 }
 
 /**
+ * Ask the server whether this browser's session is still accepted, and leave
+ * for the login page only if it is not. Concurrent calls share one check.
+ *
+ * For a notice that some of the user's sessions were signed out but not
+ * necessarily this one: switching two-factor authentication on or off keeps
+ * the session that did it, and every tab of that browser shares its cookie.
+ */
+export function signOutIfSessionRejected(): Promise<void> {
+  if (!canRedirect()) return Promise.resolve()
+  sessionCheckInFlight ??= (async () => {
+    if (await isSessionRejected()) {
+      await signOutToLogin()
+    }
+  })().finally(() => {
+    sessionCheckInFlight = null
+  })
+  return sessionCheckInFlight
+}
+
+/**
  * React to a 401 from an API call (`requestPath` is app-relative).
  *
  * A 401 alone is not proof of a dead session: the password-confirmation
@@ -143,13 +165,5 @@ async function isSessionRejected(): Promise<boolean> {
  */
 export function handleUnauthorizedResponse(requestPath: string): Promise<void> {
   if (requestPath.startsWith(AUTH_API_PREFIX)) return Promise.resolve()
-  if (!canRedirect()) return Promise.resolve()
-  sessionCheckInFlight ??= (async () => {
-    if (await isSessionRejected()) {
-      await signOutToLogin()
-    }
-  })().finally(() => {
-    sessionCheckInFlight = null
-  })
-  return sessionCheckInFlight
+  return signOutIfSessionRejected()
 }

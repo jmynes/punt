@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { isRecordNotFoundError, recordNotFoundResponse } from '@/lib/api-utils'
+import { accountDeletionRefused, deleteUserAccount } from '@/lib/account-deletion'
+import { handleApiError } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
@@ -98,33 +99,12 @@ export async function DELETE(request: Request) {
     const authError = await verifyReauth(currentUser.id, password, totpCode, isRecoveryCode)
     if (authError) return authError
 
-    // Check if user is the sole system admin
-    const userInfo = await db.user.findUnique({
-      where: { id: currentUser.id },
-      select: { isSystemAdmin: true },
-    })
-
-    if (userInfo?.isSystemAdmin) {
-      const adminCount = await db.user.count({
-        where: { isSystemAdmin: true, isActive: true },
-      })
-      if (adminCount <= 1) {
-        return NextResponse.json(
-          { error: 'Cannot delete the only system administrator account' },
-          { status: 400 },
-        )
-      }
+    // One transaction: the account and everything that goes with it are
+    // deleted, or the deletion is refused with the reason and nothing changes
+    const deletion = await deleteUserAccount(currentUser.id)
+    if (!deletion.deleted) {
+      return accountDeletionRefused(deletion.reason)
     }
-
-    // Delete all sessions for this user first
-    await db.session.deleteMany({
-      where: { userId: currentUser.id },
-    })
-
-    // Hard delete: permanently remove the user
-    await db.user.delete({
-      where: { id: currentUser.id },
-    })
 
     // The tab that asked signs itself out. Tell the user's other tabs to do the
     // same; emitting this also ends the event streams the deleted user holds open.
@@ -138,16 +118,6 @@ export async function DELETE(request: Request) {
 
     return NextResponse.json({ success: true, message: 'Account deleted successfully' })
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message === 'Account disabled') {
-        return NextResponse.json({ error: 'Account disabled' }, { status: 403 })
-      }
-    }
-    // The row was deleted by another request after it was looked up
-    if (isRecordNotFoundError(error)) return recordNotFoundResponse()
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'delete account')
   }
 }
