@@ -221,11 +221,21 @@ interface BacklogState {
   // Tracks which project the current search/PQL was set on (for cross-project clearing)
   searchProjectId: string | null
   setSearchProjectId: (id: string | null) => void
+}
 
-  // Manual backlog ordering (per project)
-  backlogOrder: Record<string, string[]>
-  setBacklogOrder: (projectId: string, orderedIds: string[]) => void
-  clearBacklogOrder: (projectId: string) => void
+/**
+ * Version of the persisted settings.
+ *   1: dropped `backlogOrder`, a per-browser order of the backlog's tickets.
+ *      The backlog is listed by the tickets' rank, which the server stores
+ *      (src/lib/ticket-order.ts); only view settings are kept here.
+ */
+const PERSIST_VERSION = 1
+
+/** Bring settings written by an earlier version up to date. */
+function migratePersisted(persisted: unknown): Partial<BacklogState> {
+  if (typeof persisted !== 'object' || persisted === null) return {}
+  const { backlogOrder: _dropped, ...settings } = persisted as Record<string, unknown>
+  return settings as Partial<BacklogState>
 }
 
 export const useBacklogStore = create<BacklogState>()(
@@ -398,30 +408,16 @@ export const useBacklogStore = create<BacklogState>()(
 
       searchProjectId: null,
       setSearchProjectId: (id) => set({ searchProjectId: id }),
-
-      backlogOrder: {},
-      setBacklogOrder: (projectId, orderedIds) =>
-        set((state) => ({
-          backlogOrder: {
-            ...state.backlogOrder,
-            [projectId]: orderedIds,
-          },
-        })),
-      clearBacklogOrder: (projectId) =>
-        set((state) => {
-          if (!state.backlogOrder[projectId]) return state
-          const { [projectId]: _removed, ...rest } = state.backlogOrder
-          return { backlogOrder: rest }
-        }),
     }),
     {
       name: 'punt-backlog-config',
+      version: PERSIST_VERSION,
+      migrate: migratePersisted,
       partialize: (state) => ({
         columns: state.columns,
         sort: state.sort,
         showSubtasks: state.showSubtasks,
         groupByEpic: state.groupByEpic,
-        backlogOrder: state.backlogOrder,
         filterButtons: state.filterButtons,
       }),
       onRehydrateStorage: () => (state) => {

@@ -27,9 +27,9 @@ import {
   reorderTickets as reorderTicketsAction,
 } from '@/lib/actions'
 import { apiFetch } from '@/lib/base-path'
+import { planCardDrop } from '@/lib/board-drop'
 import { demoStorage, isDemoMode } from '@/lib/demo'
 import { PERMISSIONS } from '@/lib/permissions'
-import { columnIndexOfDrop } from '@/lib/ticket-order'
 import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
 import { useSelectionStore } from '@/stores/selection-store'
@@ -356,10 +356,11 @@ export function KanbanBoard({
         return
       }
 
-      // Find source column from snapshot
-      const sourceColumn = snapshot.find((col) => col.tickets.some((t) => t.id === draggedIds[0]))
+      // A reorder (every dragged card is in the target column) or a move
+      // (all of the selection lands at the drop position): src/lib/board-drop.ts
+      const drop = planCardDrop(snapshot, draggedIds, dropPosition.columnId, dropPosition.rawIndex)
 
-      if (!sourceColumn) {
+      if (!drop) {
         // Cleanup
         setActiveTicket(null)
         setDraggingTicketIds([])
@@ -370,13 +371,10 @@ export function KanbanBoard({
         return
       }
 
-      const targetColumnId = dropPosition.columnId
-      const insertIndex = dropPosition.rawIndex
-      const isSameColumn = sourceColumn.id === targetColumnId
       const tabId = getTabId()
 
       // Block reorder when column has an active sort
-      if (isSameColumn && getColumnSort(targetColumnId) !== 'manual') {
+      if (drop.kind === 'reorder' && getColumnSort(drop.columnId) !== 'manual') {
         showToast.info('Clear column sort to reorder manually', {
           description: 'Click the sort option in the column menu to remove sorting',
         })
@@ -391,45 +389,20 @@ export function KanbanBoard({
 
       // Delegate to unified action layer (handles optimistic update, resolution coupling,
       // undo registration, toast, API persistence, and error rollback)
-      if (isSameColumn) {
-        const allFromSameColumn = draggedIds.every((id) =>
-          sourceColumn.tickets.some((t) => t.id === id),
-        )
-        if (allFromSameColumn) {
-          // `insertIndex` counts the cards that are not being dragged. One
-          // card takes that index; several land above the card that is there,
-          // which the action wants as its index in the whole column.
-          const targetIndex =
-            draggedIds.length === 1
-              ? insertIndex
-              : columnIndexOfDrop(
-                  sourceColumn.tickets.map((t) => t.id),
-                  draggedIds,
-                  insertIndex,
-                )
-          reorderTicketsAction({
-            projectId,
-            columnId: targetColumnId,
-            ticketIds: draggedIds,
-            targetIndex,
-            tabId,
-          })
-        } else {
-          // Mixed sources but dropping in same column — treat as move
-          moveTicketsAction({
-            projectId,
-            ticketIds: draggedIds,
-            toColumnId: targetColumnId,
-            toIndex: insertIndex,
-            tabId,
-          })
-        }
+      if (drop.kind === 'reorder') {
+        reorderTicketsAction({
+          projectId,
+          columnId: drop.columnId,
+          ticketIds: drop.ticketIds,
+          targetIndex: drop.targetIndex,
+          tabId,
+        })
       } else {
         moveTicketsAction({
           projectId,
-          ticketIds: draggedIds,
-          toColumnId: targetColumnId,
-          toIndex: insertIndex,
+          ticketIds: drop.ticketIds,
+          toColumnId: drop.toColumnId,
+          toIndex: drop.toIndex,
           tabId,
         })
       }

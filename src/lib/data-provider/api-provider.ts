@@ -220,18 +220,6 @@ export class APIDataProvider implements DataProvider {
     return this.updateTicket(projectId, ticketId, data)
   }
 
-  async moveTickets(
-    projectId: string,
-    ticketIds: string[],
-    toColumnId: string,
-    startOrder: number,
-  ): Promise<TicketWithRelations[]> {
-    return this.fetchJson(`/api/projects/${projectId}/tickets`, {
-      method: 'PATCH',
-      body: JSON.stringify({ ticketIds, toColumnId, newOrder: startOrder }),
-    })
-  }
-
   // ============================================================================
   // Labels
   // ============================================================================

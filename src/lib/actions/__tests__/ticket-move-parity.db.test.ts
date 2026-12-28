@@ -42,7 +42,7 @@ import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
 import { useUndoStore } from '@/stores/undo-store'
 import type { ColumnWithTickets, TicketWithRelations } from '@/types'
-import { persistColumnRestore } from '../column-restore'
+import { restoreTicketPlaces } from '../column-restore'
 import {
   moveTickets,
   rankTicketGroups,
@@ -196,13 +196,6 @@ async function expectInSync(): Promise<Record<ColumnName, string[]>> {
   return { todo: names(server.todo), doing: names(server.doing), done: names(server.done) }
 }
 
-function snapshot(): ColumnWithTickets[] {
-  return useBoardStore
-    .getState()
-    .getColumns(PROJECT_ID)
-    .map((column) => ({ ...column, tickets: column.tickets.map((t) => ({ ...t })) }))
-}
-
 function lastMoveEntry() {
   const entry = useUndoStore.getState().undoStack.at(-1)
   if (entry?.action.type !== 'move') throw new Error('expected a move entry')
@@ -211,29 +204,16 @@ function lastMoveEntry() {
   return { originalColumns, afterColumns, moves }
 }
 
-/** What Ctrl+Z does for a move: swap the snapshot in, then tell the server. */
+/** What Ctrl+Z does for a move: put the moved tickets back, then tell the server. */
 async function undoLastMove() {
   const { originalColumns, moves } = lastMoveEntry()
-  const current = snapshot()
-  useBoardStore.getState().setColumns(
-    PROJECT_ID,
-    originalColumns.map((column) => ({
-      ...column,
-      tickets: column.tickets.map((t) => ({ ...t })),
-    })),
-  )
-  await persistColumnRestore(PROJECT_ID, originalColumns, current, moves)
+  await restoreTicketPlaces(PROJECT_ID, originalColumns, moves).persist()
 }
 
 /** What Ctrl+Y does for a move that was undone. */
 async function redoLastMove() {
   const { afterColumns, moves } = lastMoveEntry()
-  const current = snapshot()
-  useBoardStore.getState().setColumns(
-    PROJECT_ID,
-    afterColumns.map((column) => ({ ...column, tickets: column.tickets.map((t) => ({ ...t })) })),
-  )
-  await persistColumnRestore(PROJECT_ID, afterColumns, current, moves)
+  await restoreTicketPlaces(PROJECT_ID, afterColumns, moves).persist()
 }
 
 async function cleanup() {

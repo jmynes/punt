@@ -38,7 +38,6 @@ function resetStore() {
     showSubtasks: true,
     groupByEpic: false,
     columnConfigOpen: false,
-    backlogOrder: {},
   })
 }
 
@@ -484,104 +483,6 @@ describe('Backlog Store Fuzz Tests', () => {
             useBacklogStore.getState().setColumnConfigOpen(open)
 
             expect(useBacklogStore.getState().columnConfigOpen).toBe(open)
-          }),
-          FUZZ_CONFIG.standard,
-        )
-      })
-    })
-  })
-
-  describe('backlogOrder', () => {
-    it('should set backlog order for project', () => {
-      fc.assert(
-        fc.property(
-          fc.uuid(),
-          fc.uniqueArray(fc.uuid(), { minLength: 0, maxLength: 20 }),
-          (projectId, ticketIds) => {
-            resetStore()
-            useBacklogStore.getState().setBacklogOrder(projectId, ticketIds)
-
-            expect(useBacklogStore.getState().backlogOrder[projectId]).toEqual(ticketIds)
-          },
-        ),
-        FUZZ_CONFIG.standard,
-      )
-    })
-
-    it('should not affect other projects', () => {
-      fc.assert(
-        fc.property(
-          fc.uuid(),
-          fc.uuid(),
-          fc.uniqueArray(fc.uuid(), { minLength: 1, maxLength: 10 }),
-          fc.uniqueArray(fc.uuid(), { minLength: 1, maxLength: 10 }),
-          (proj1, proj2, order1, order2) => {
-            fc.pre(proj1 !== proj2)
-            resetStore()
-
-            useBacklogStore.getState().setBacklogOrder(proj1, order1)
-            useBacklogStore.getState().setBacklogOrder(proj2, order2)
-
-            expect(useBacklogStore.getState().backlogOrder[proj1]).toEqual(order1)
-            expect(useBacklogStore.getState().backlogOrder[proj2]).toEqual(order2)
-          },
-        ),
-        FUZZ_CONFIG.standard,
-      )
-    })
-
-    describe('clearBacklogOrder', () => {
-      it('should clear backlog order for project', () => {
-        fc.assert(
-          fc.property(
-            fc.uuid(),
-            fc.uniqueArray(fc.uuid(), { minLength: 1, maxLength: 10 }),
-            (projectId, ticketIds) => {
-              resetStore()
-              useBacklogStore.getState().setBacklogOrder(projectId, ticketIds)
-
-              useBacklogStore.getState().clearBacklogOrder(projectId)
-
-              expect(useBacklogStore.getState().backlogOrder[projectId]).toBeUndefined()
-            },
-          ),
-          FUZZ_CONFIG.standard,
-        )
-      })
-
-      it('should not affect other projects', () => {
-        fc.assert(
-          fc.property(
-            fc.uuid(),
-            fc.uuid(),
-            fc.uniqueArray(fc.uuid(), { minLength: 1, maxLength: 10 }),
-            fc.uniqueArray(fc.uuid(), { minLength: 1, maxLength: 10 }),
-            (proj1, proj2, order1, order2) => {
-              fc.pre(proj1 !== proj2)
-              resetStore()
-
-              useBacklogStore.getState().setBacklogOrder(proj1, order1)
-              useBacklogStore.getState().setBacklogOrder(proj2, order2)
-
-              useBacklogStore.getState().clearBacklogOrder(proj1)
-
-              expect(useBacklogStore.getState().backlogOrder[proj1]).toBeUndefined()
-              expect(useBacklogStore.getState().backlogOrder[proj2]).toEqual(order2)
-            },
-          ),
-          FUZZ_CONFIG.standard,
-        )
-      })
-
-      it('should handle non-existent project gracefully', () => {
-        fc.assert(
-          fc.property(fc.uuid(), (projectId) => {
-            resetStore()
-
-            // Should not throw
-            useBacklogStore.getState().clearBacklogOrder(projectId)
-
-            expect(useBacklogStore.getState().backlogOrder[projectId]).toBeUndefined()
           }),
           FUZZ_CONFIG.standard,
         )

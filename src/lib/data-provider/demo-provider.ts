@@ -326,31 +326,6 @@ export class DemoDataProvider implements DataProvider {
     return this.updateTicket(projectId, ticketId, data)
   }
 
-  async moveTickets(
-    projectId: string,
-    ticketIds: string[],
-    toColumnId: string,
-    startOrder: number,
-  ): Promise<TicketWithRelations[]> {
-    // The same position rule as the server: the tickets land together at
-    // that index of the column, and every ticket they pass is renumbered
-    const tickets = demoStorage.getTickets(projectId)
-    const moved = new Set(ticketIds.filter((id) => tickets.some((t) => t.id === id)))
-    const placed = applyPlacements(tickets, [
-      { ticketIds: [...moved], columnId: toColumnId, index: startOrder },
-    ])
-    const results: TicketWithRelations[] = []
-    const byId = new Map(tickets.map((t) => [t.id, t]))
-    for (const { id, columnId, order } of placed) {
-      const was = byId.get(id)
-      if (was?.columnId === columnId && was.order === order && !moved.has(id)) continue
-      const updated = demoStorage.updateTicket(projectId, id, { columnId, order })
-      if (updated && moved.has(id)) results.push(updated)
-    }
-    // In the order they were asked for
-    return ticketIds.flatMap((id) => results.find((t) => t.id === id) ?? [])
-  }
-
   // ============================================================================
   // Labels
   // ============================================================================

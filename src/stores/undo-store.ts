@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { BoardPlaces } from '@/lib/actions/types'
 import type { ColumnWithTickets, LinkType, TicketWithRelations } from '@/types'
 
 interface DeletedTicket {
@@ -92,7 +93,13 @@ type UndoAction =
       afterColumns?: ColumnWithTickets[] // Store state after move for precise redo
     }
   | { type: 'paste'; tickets: PastedTicket[] }
-  | { type: 'update'; tickets: UpdatedTicket[] }
+  | {
+      type: 'update'
+      tickets: UpdatedTicket[]
+      // Where the tickets sat before the edit, kept when it moved one to
+      // another column so that undo can put it back in its place
+      placesBefore?: BoardPlaces
+    }
   | {
       type: 'ticketCreate'
       ticket: TicketWithRelations
@@ -134,11 +141,6 @@ type UndoAction =
   | {
       type: 'attachmentDelete'
       attachments: AttachmentAction[]
-    }
-  | {
-      type: 'backlogReorder'
-      beforeOrder: string[]
-      afterOrder: string[]
     }
   | {
       type: 'linkCreate'
@@ -209,7 +211,12 @@ interface UndoState {
   ) => void
 
   // Add an update action to the undo stack
-  pushUpdate: (projectId: string, tickets: UpdatedTicket[], isRedo?: boolean) => void
+  pushUpdate: (
+    projectId: string,
+    tickets: UpdatedTicket[],
+    isRedo?: boolean,
+    placesBefore?: BoardPlaces,
+  ) => void
 
   // Add a sprint move action to the undo stack
   pushSprintMove: (
@@ -265,14 +272,6 @@ interface UndoState {
   pushAttachmentDelete: (
     projectId: string,
     attachments: AttachmentAction[],
-    isRedo?: boolean,
-  ) => void
-
-  // Add a backlog reorder action to the undo stack
-  pushBacklogReorder: (
-    projectId: string,
-    beforeOrder: string[],
-    afterOrder: string[],
     isRedo?: boolean,
   ) => void
 
@@ -471,7 +470,7 @@ export const useUndoStore = create<UndoState>((set, get) => ({
     }))
   },
 
-  pushUpdate: (projectId, tickets, isRedo = false) => {
+  pushUpdate: (projectId, tickets, isRedo = false, placesBefore) => {
     console.debug(`[SessionLog] Action: Update ${isRedo ? '(Redo)' : ''}`, {
       count: tickets.length,
       ticketIds: tickets.map((t) => t.ticketId),
@@ -488,6 +487,7 @@ export const useUndoStore = create<UndoState>((set, get) => ({
               before: { ...t.before },
               after: { ...t.after },
             })),
+            ...(placesBefore && { placesBefore }),
           },
           timestamp: Date.now(),
           projectId,
@@ -668,24 +668,6 @@ export const useUndoStore = create<UndoState>((set, get) => ({
           action: {
             type: 'attachmentDelete',
             attachments: attachments.map((a) => ({ ...a, attachment: { ...a.attachment } })),
-          },
-          timestamp: Date.now(),
-          projectId,
-        },
-      ],
-      redoStack: isRedo ? state.redoStack : [],
-    }))
-  },
-
-  pushBacklogReorder: (projectId, beforeOrder, afterOrder, isRedo = false) => {
-    set((state) => ({
-      undoStack: [
-        ...state.undoStack,
-        {
-          action: {
-            type: 'backlogReorder',
-            beforeOrder: [...beforeOrder],
-            afterOrder: [...afterOrder],
           },
           timestamp: Date.now(),
           projectId,

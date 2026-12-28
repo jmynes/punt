@@ -37,7 +37,8 @@ import { filterTickets } from '@/lib/filter-tickets'
 import { PERMISSIONS } from '@/lib/permissions'
 import { evaluateQuery } from '@/lib/query-evaluator'
 import { parse, QueryParseError } from '@/lib/query-parser'
-import { compareTicketRank, neighbourInList } from '@/lib/ticket-order'
+import { planSectionDrop } from '@/lib/section-drop'
+import { compareTicketRank } from '@/lib/ticket-order'
 import { sortTickets } from '@/lib/ticket-sort'
 import { showToast } from '@/lib/toast'
 import { showUndoRedoToast } from '@/lib/undo-toast'
@@ -316,9 +317,7 @@ export default function BacklogPage() {
   const { clearSelection, selectedTicketIds } = useSelectionStore()
   const {
     columns: backlogColumns,
-    setBacklogOrder,
     reorderColumns,
-    backlogOrder,
     setSearchQuery,
     setQueryText,
     setQueryMode,
@@ -556,22 +555,12 @@ export default function BacklogPage() {
     }
   }, [allTickets, columns, sprints])
 
-  // Apply backlog order
-  const applyBacklogOrder = useCallback((ticketList: TicketWithRelations[], order: string[]) => {
-    if (order.length === 0) return ticketList
-    const orderSet = new Set(order)
-    const ordered = order
-      .map((id) => ticketList.find((t) => t.id === id))
-      .filter(Boolean) as TicketWithRelations[]
-    const remaining = ticketList.filter((t) => !orderSet.has(t.id))
-    return [...ordered, ...remaining]
-  }, [])
-
-  // Filter and sort backlog tickets
+  // Filter and sort backlog tickets. The backlog is listed by rank, the order
+  // the server stores for everybody; `sort` (a column header) is a view
+  // setting applied on top of it.
   const filteredBacklogTickets = useMemo(() => {
-    const rawBacklog = ticketsBySprint.backlog ?? []
-    const projectOrder = backlogOrder[projectId] || []
-    const orderedBacklog = applyBacklogOrder(rawBacklog, projectOrder)
+    const rankedBacklog = ticketsBySprint.backlog ?? []
+    const orderedBacklog = rankedBacklog
 
     let result: TicketWithRelations[]
     if (queryMode && debouncedQueryText.trim()) {
@@ -608,9 +597,6 @@ export default function BacklogPage() {
     return result
   }, [
     ticketsBySprint,
-    backlogOrder,
-    projectId,
-    applyBacklogOrder,
     queryMode,
     debouncedQueryText,
     columns,
@@ -817,24 +803,6 @@ export default function BacklogPage() {
       const isSameSection = activeSprintId === targetSprintId
       const targetSectionKey = targetSprintId ?? 'backlog'
 
-      // Helper to adjust insert index for removed items
-      // The collision detection gives insertIndex in the ORIGINAL list (with dragged items)
-      // We need to convert it to an index in the FILTERED list (without dragged items)
-      const adjustInsertIndexForRemovedItems = (
-        originalInsertAt: number,
-        originalList: { id: string }[],
-        draggedIdSet: Set<string>,
-      ): number => {
-        // Count how many dragged items are at positions BEFORE the insert index
-        let adjustment = 0
-        for (let i = 0; i < originalInsertAt && i < originalList.length; i++) {
-          if (draggedIdSet.has(originalList[i].id)) {
-            adjustment++
-          }
-        }
-        return originalInsertAt - adjustment
-      }
-
       const draggedIdSet = new Set(draggedIds)
 
       // Case A: Same-section reordering (within sprint or within backlog)
@@ -847,92 +815,29 @@ export default function BacklogPage() {
           })
           return
         }
-        // Handle backlog reordering (uses local backlogOrder state)
-        if (targetSectionKey === 'backlog') {
-          const rawBacklogTickets = ticketsBySprint.backlog ?? []
 
-          // Apply existing backlog order to maintain current view order
-          const existingOrder = backlogOrder[projectId] || []
-          const orderSet = new Set(existingOrder)
-          const orderedTickets = existingOrder
-            .map((id) => rawBacklogTickets.find((t) => t.id === id))
-            .filter(Boolean) as typeof rawBacklogTickets
-          const remainingTickets = rawBacklogTickets.filter((t) => !orderSet.has(t.id))
-          const backlogTickets = [...orderedTickets, ...remainingTickets]
-
-          // Remove dragged tickets and reinsert at target position
-          const ticketsWithoutDragged = backlogTickets.filter((t) => !draggedIdSet.has(t.id))
-          const draggedInOrder = backlogTickets.filter((t) => draggedIdSet.has(t.id))
-
-          // Calculate insert position in the filtered list, adjusting for removed items
-          const rawInsertAt = insertAt ?? backlogTickets.length
-          const effectiveInsertAt = adjustInsertIndexForRemovedItems(
-            rawInsertAt,
-            backlogTickets,
-            draggedIdSet,
-          )
-
-          const newOrderedTickets = [
-            ...ticketsWithoutDragged.slice(0, effectiveInsertAt),
-            ...draggedInOrder,
-            ...ticketsWithoutDragged.slice(effectiveInsertAt),
-          ]
-
-          setBacklogOrder(
-            projectId,
-            newOrderedTickets.map((t) => t.id),
-          )
-
-          // Clear selection after multi-drag (unless user prefers to keep it)
-          if (draggedIds.length > 1 && !useSettingsStore.getState().keepSelectionAfterAction) {
-            clearSelection()
-          }
-
-          // Name the row the tickets now sit next to; the store and the
-          // server both work out the ranks from that (src/lib/ticket-order.ts),
-          // so no two tickets end up on the same position
-          rankTickets({
-            projectId,
-            ticketIds: draggedInOrder.map((t) => t.id),
-            ...neighbourInList(
-              newOrderedTickets.map((t) => t.id),
-              draggedIdSet,
-            ),
-            tabId: getTabId(),
-          })
-          return
-        }
-
-        // Handle sprint reordering
+        // The section by rank, for the backlog like for a sprint: the order
+        // the server stores, not one this browser keeps
         const sectionTickets = ticketsBySprint[targetSectionKey] ?? []
-
-        // Remove dragged tickets and reinsert at target position
-        const ticketsWithoutDragged = sectionTickets.filter((t) => !draggedIdSet.has(t.id))
-        const draggedInOrder = sectionTickets.filter((t) => draggedIdSet.has(t.id))
-
-        // Calculate insert position in the filtered list, adjusting for removed items
-        const rawInsertAt = insertAt ?? sectionTickets.length
-        const effectiveInsertAt = adjustInsertIndexForRemovedItems(
-          rawInsertAt,
+        const drop = planSectionDrop(
           sectionTickets,
+          sectionTickets.filter((t) => draggedIdSet.has(t.id)),
           draggedIdSet,
+          insertAt,
         )
 
-        const reordered = [
-          ...ticketsWithoutDragged.slice(0, effectiveInsertAt),
-          ...draggedInOrder,
-          ...ticketsWithoutDragged.slice(effectiveInsertAt),
-        ]
+        // Clear selection after multi-drag (unless user prefers to keep it)
+        if (draggedIds.length > 1 && !useSettingsStore.getState().keepSelectionAfterAction) {
+          clearSelection()
+        }
 
-        // Name the row the tickets now sit next to; ranks are computed by
-        // the shared rule in the store and on the server
+        // Name the row the tickets now sit next to; the store and the
+        // server both work out the ranks from that (src/lib/ticket-order.ts),
+        // so no two tickets end up on the same position
         rankTickets({
           projectId,
-          ticketIds: draggedInOrder.map((t) => t.id),
-          ...neighbourInList(
-            reordered.map((t) => t.id),
-            draggedIdSet,
-          ),
+          ticketIds: drop.ticketIds,
+          ...drop.position,
           tabId: getTabId(),
         })
         return
@@ -947,44 +852,13 @@ export default function BacklogPage() {
       const ticketsChangingSprint = ticketsToMove.filter((t) => t.sprintId !== targetSprintId)
       if (ticketsChangingSprint.length === 0) return
 
-      // Get target section tickets and calculate insertion
-      // For cross-section moves, the dragged items aren't in the target section,
-      // but we still need to adjust in case any are (shouldn't happen in normal flow)
-      // IMPORTANT: For backlog, use visual order (backlogOrder) not data order (ticketsBySprint)
-      // because the collision detection returns insertIndex based on visual position
-      let targetSectionTickets: typeof allTickets
-      if (targetSectionKey === 'backlog') {
-        const rawBacklogTickets = ticketsBySprint.backlog ?? []
-        const existingOrder = backlogOrder[projectId] || []
-        const orderSet = new Set(existingOrder)
-        const orderedTickets = existingOrder
-          .map((id) => rawBacklogTickets.find((t) => t.id === id))
-          .filter(Boolean) as typeof rawBacklogTickets
-        const remainingTickets = rawBacklogTickets.filter((t) => !orderSet.has(t.id))
-        targetSectionTickets = [...orderedTickets, ...remainingTickets]
-      } else {
-        targetSectionTickets = [...(ticketsBySprint[targetSectionKey] ?? [])]
-      }
-      const ticketsNotMoving = targetSectionTickets.filter((t) => !draggedIdSet.has(t.id))
-      const rawInsertAt = insertAt ?? targetSectionTickets.length
-      const effectiveInsertAt = adjustInsertIndexForRemovedItems(
-        rawInsertAt,
-        targetSectionTickets,
+      // Where the moved tickets rank: next to the row they were dropped by,
+      // in the target section as ranked
+      const { ticketIds: movedIds, position } = planSectionDrop(
+        ticketsBySprint[targetSectionKey] ?? [],
+        ticketsChangingSprint,
         draggedIdSet,
-      )
-
-      // Insert the moved tickets at the correct position
-      const reorderedTarget = [
-        ...ticketsNotMoving.slice(0, effectiveInsertAt),
-        ...ticketsChangingSprint,
-        ...ticketsNotMoving.slice(effectiveInsertAt),
-      ]
-
-      // Where the moved tickets rank: next to the row they were dropped by
-      const movedIds = ticketsChangingSprint.map((t) => t.id)
-      const position = neighbourInList(
-        reorderedTarget.map((t) => t.id),
-        new Set(movedIds),
+        insertAt,
       )
 
       // Capture original sprint IDs for undo
@@ -1015,12 +889,6 @@ export default function BacklogPage() {
           updates: { sprintId: targetSprintId },
         })),
       )
-
-      // When moving TO backlog, also update backlogOrder to preserve visual position
-      if (targetSectionKey === 'backlog') {
-        const newBacklogOrder = reorderedTarget.map((t) => t.id)
-        setBacklogOrder(projectId, newBacklogOrder)
-      }
 
       // Show toast
       showUndoRedoToast('success', {
@@ -1081,8 +949,6 @@ export default function BacklogPage() {
       backlogColumns,
       reorderColumns,
       ticketsBySprint,
-      backlogOrder,
-      setBacklogOrder,
       clearSelection,
       dropPosition,
       updateTickets,

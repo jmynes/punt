@@ -11,7 +11,6 @@
  * used in server-side code (API routes, server actions).
  */
 
-import { uniqueConflictToNull } from '@/lib/api-utils'
 import { db } from '@/lib/db'
 import { isCompletedColumn } from '@/lib/sprint-utils'
 
@@ -310,17 +309,21 @@ export async function resolveResolutionColumnCoupling(params: {
  * entry when the ticket returns to a sprint it was in before).
  *
  * This was previously inline in the update ticket API route.
+ *
+ * Pass the transaction client of the ticket update as `client`, so that the
+ * history and the ticket's sprint change together or not at all.
  */
 export async function trackSprintChange(
   ticketId: string,
   oldSprintId: string | null,
   newSprintId: string | null | undefined,
+  client: Pick<typeof db, 'ticketSprintHistory'> = db,
 ): Promise<void> {
   if (newSprintId === undefined || newSprintId === oldSprintId) return
 
   // Close existing history entry for old sprint
   if (oldSprintId) {
-    await db.ticketSprintHistory.updateMany({
+    await client.ticketSprintHistory.updateMany({
       where: {
         ticketId,
         sprintId: oldSprintId,
@@ -335,26 +338,23 @@ export async function trackSprintChange(
 
   // Create history entry for new sprint
   if (newSprintId) {
-    const existing = await db.ticketSprintHistory.findUnique({
+    const existing = await client.ticketSprintHistory.findUnique({
       where: { ticketId_sprintId: { ticketId, sprintId: newSprintId } },
     })
     if (!existing) {
-      // null: a concurrent request (starting the sprint, another update of
-      // this ticket) added the row since the read above, which is the outcome
-      // wanted here
-      await uniqueConflictToNull(
-        db.ticketSprintHistory.create({
-          data: {
-            ticketId,
-            sprintId: newSprintId,
-            entryType: 'added',
-          },
-        }),
-      )
+      // skipDuplicates (ON CONFLICT DO NOTHING): a concurrent request
+      // (starting the sprint, another update of this ticket) may have added
+      // the row since the read above, which is the outcome wanted here. A
+      // unique-key error must not be raised and caught instead: inside the
+      // ticket update's transaction it would leave the transaction aborted.
+      await client.ticketSprintHistory.createMany({
+        data: [{ ticketId, sprintId: newSprintId, entryType: 'added' }],
+        skipDuplicates: true,
+      })
     } else if (existing.exitStatus !== null || existing.removedAt !== null) {
       // The ticket was in this sprint before and is back: there is one row per
       // ticket and sprint, so reopen it instead of leaving it closed
-      await db.ticketSprintHistory.update({
+      await client.ticketSprintHistory.update({
         where: { id: existing.id },
         data: { exitStatus: null, removedAt: null },
       })

@@ -5,8 +5,8 @@ vi.mock('@/lib/auth', () => ({
   auth: vi.fn(),
 }))
 
-vi.mock('@/lib/db', () => ({
-  db: {
+vi.mock('@/lib/db', () => {
+  const db = {
     ticket: {
       findFirst: vi.fn(),
       findUnique: vi.fn(),
@@ -15,8 +15,12 @@ vi.mock('@/lib/db', () => ({
     column: { findFirst: vi.fn(), findMany: vi.fn(), findUnique: vi.fn() },
     projectMember: { findUnique: vi.fn(), findMany: vi.fn() },
     ticketWatcher: { deleteMany: vi.fn(), createMany: vi.fn() },
-  },
-}))
+    // The update runs in a transaction that locks the project first
+    $queryRaw: vi.fn(),
+    $transaction: vi.fn(async (run: (tx: unknown) => unknown) => run(db)),
+  }
+  return { db }
+})
 
 vi.mock('@/lib/events', () => ({
   projectEvents: {

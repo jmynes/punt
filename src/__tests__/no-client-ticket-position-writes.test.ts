@@ -77,7 +77,10 @@ describe('UI code does not write ticket positions', () => {
   it.each([
     ['src/components/sprints/sprint-backlog-view.tsx', 'rankTickets('],
     ['src/app/(app)/projects/[projectId]/backlog/page.tsx', 'rankTickets('],
-    ['src/components/board/ticket-context-menu.tsx', 'rankTicketGroups('],
+    // The context menu's Move > Top / Bottom, through send-to-edge.ts
+    ['src/components/board/ticket-context-menu.tsx', 'sendTicketsToColumnEdge('],
+    ['src/components/board/ticket-context-menu.tsx', 'sendTicketsToSectionEdge('],
+    ['src/lib/actions/send-to-edge.ts', 'rankTicketGroups('],
   ])('%s reorders through the rank action', (path, action) => {
     expect(readFileSync(path, 'utf8')).toContain(action)
   })

@@ -29,7 +29,11 @@ import {
   validateSprintInProject,
   validateSprintNotCompletedUnresolved,
 } from '@/lib/ticket-mutations-server'
-import { retireTicketNumber, TICKET_ALLOCATION_TRANSACTION_OPTIONS } from '@/lib/ticket-number'
+import {
+  lockProject,
+  retireTicketNumber,
+  TICKET_ALLOCATION_TRANSACTION_OPTIONS,
+} from '@/lib/ticket-number'
 import type { TicketPlacement } from '@/lib/ticket-order'
 import { placeTickets } from '@/lib/ticket-positions'
 import { captureTicketSnapshot } from '@/lib/ticket-snapshot'
@@ -321,23 +325,6 @@ export async function PATCH(
       }
     }
 
-    // Handle watchers relation
-    if (watcherIds !== undefined) {
-      // Delete existing watchers and create new ones
-      await db.ticketWatcher.deleteMany({
-        where: { ticketId },
-      })
-
-      if (watcherIds.length > 0) {
-        await db.ticketWatcher.createMany({
-          data: watcherIds.map((userId) => ({ ticketId, userId })),
-          // A concurrent request setting watchers (or an id listed twice)
-          // would otherwise fail the whole update on the unique key
-          skipDuplicates: true,
-        })
-      }
-    }
-
     // Validate: prevent assigning unresolved tickets to completed sprints
     const newSprintId = updateData.sprintId
     if (
@@ -378,9 +365,6 @@ export async function PATCH(
       }
     }
 
-    // Track sprint history when sprintId changes
-    await trackSprintChange(ticketId, existingTicket.sprintId, newSprintId)
-
     // Where the ticket goes, if it moves. Positions are never written here:
     // placeTickets() computes them for the whole project under its lock.
     const targetColumnId = dbUpdateData.columnId as string | undefined
@@ -401,27 +385,48 @@ export async function PATCH(
       placement = { ticketIds: [ticketId], ...column }
     }
 
-    const updateTicket = (client: Pick<typeof db, 'ticket'>) =>
-      client.ticket.update({
-        where: { id: ticketId },
-        data: dbUpdateData,
-        select: TICKET_SELECT_FULL,
-      })
-
+    // Everything the request writes, in one transaction: a request that fails
+    // part-way leaves nothing behind. Nothing is written before this point.
     const ticketPlacement = placement
-    const ticket = await (ticketPlacement
-      ? db.$transaction(async (tx) => {
+    const ticket = await db
+      .$transaction(async (tx) => {
+        // The project's lock first, as every writer of its tickets takes it
+        // (placeTickets), so that two requests cannot wait for each other
+        await lockProject(tx, projectId)
+
+        if (ticketPlacement) {
           await placeTickets(tx, projectId, [ticketPlacement])
-          return updateTicket(tx)
-        }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
-      : updateTicket(db)
-    ).catch((dbError) => {
-      if (!isApiError(dbError)) {
-        console.error('Prisma update error:', dbError)
-        console.error('Update data was:', JSON.stringify(dbUpdateData, null, 2))
-      }
-      throw dbError
-    })
+        }
+
+        // Watchers: replace the list
+        if (watcherIds !== undefined) {
+          await tx.ticketWatcher.deleteMany({ where: { ticketId } })
+          if (watcherIds.length > 0) {
+            await tx.ticketWatcher.createMany({
+              data: watcherIds.map((userId) => ({ ticketId, userId })),
+              // An id listed twice would otherwise fail the whole update on
+              // the unique key
+              skipDuplicates: true,
+            })
+          }
+        }
+
+        // Track sprint history when sprintId changes
+        await trackSprintChange(ticketId, existingTicket.sprintId, newSprintId, tx)
+
+        return tx.ticket.update({
+          where: { id: ticketId },
+          data: dbUpdateData,
+          select: TICKET_SELECT_FULL,
+        })
+      }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
+      .catch((dbError) => {
+        if (!isApiError(dbError)) {
+          console.error('Prisma update error:', dbError)
+          console.error('Update data was:', JSON.stringify(dbUpdateData, null, 2))
+        }
+        throw dbError
+      })
 
     // Log changes to audit trail (fire-and-forget)
     const oldSnapshot: Record<string, unknown> = {

@@ -55,13 +55,19 @@ import { useStoryPointScale } from '@/hooks/use-story-points'
 import {
   moveTickets as moveTicketsAction,
   pasteTickets,
-  rankTicketGroups,
   updateTickets as updateTicketsAction,
 } from '@/lib/actions'
 import { deleteTickets } from '@/lib/actions/delete-tickets'
+import {
+  columnsOfTickets,
+  type EdgePosition,
+  type EdgeSection,
+  edgeSections,
+  sendTicketsToColumnEdge,
+  sendTicketsToSectionEdge,
+} from '@/lib/actions/send-to-edge'
 import { getColumnIcon, getStatusIcon } from '@/lib/status-icons'
 import { formatTicketIds } from '@/lib/ticket-format'
-import { compareTicketRank, edgePlacement } from '@/lib/ticket-order'
 import { getEffectiveDuration, rawToast, showToast } from '@/lib/toast'
 import { showUndoRedoToast } from '@/lib/undo-toast'
 import { cn, getAvatarColor, getInitials } from '@/lib/utils'
@@ -196,17 +202,14 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
     })
   }, [sprints, selectedIds, columns])
 
-  // Compute whether selected tickets are in a sprint or backlog (for cross-list menu options)
-  const activeSprint = useMemo(() => sprints.find((s) => s.status === 'active') ?? null, [sprints])
-  const selectedTicketSprintInfo = useMemo(() => {
+  // The selected tickets, and the lists the Move menu can send them to the top of
+  const edgeSelection = useMemo(() => {
     const allTickets = columns.flatMap((c: ColumnWithTickets) => c.tickets)
-    const selected = selectedIds
+    return selectedIds
       .map((id: string) => allTickets.find((t: TicketWithRelations) => t.id === id))
       .filter(Boolean) as TicketWithRelations[]
-    const anyInSprint = selected.some((t) => t.sprintId != null)
-    const anyInBacklog = selected.some((t) => t.sprintId == null)
-    return { anyInSprint, anyInBacklog }
   }, [selectedIds, columns])
+  const moveSections = useMemo(() => edgeSections(sprints, edgeSelection), [sprints, edgeSelection])
 
   // Set mounted state after hydration to enable client-only features
   useEffect(() => {
@@ -724,91 +727,25 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
 
   /** Save scroll positions of all scrollable ancestors and restore after next paint. */
   /**
-   * Get all tickets that share the same sprintId, sorted by order.
-   * Used for send-to-top/bottom positioning operations.
+   * Board: send each selected card to the top or bottom of its own column
+   * (the list the menu's heading names). See src/lib/actions/send-to-edge.ts.
    */
-  const getTicketsInList = (sprintId: string | null): TicketWithRelations[] => {
-    const allTickets = columns.flatMap((c: ColumnWithTickets) => c.tickets)
-    return allTickets
-      .filter((t: TicketWithRelations) => (t.sprintId ?? null) === sprintId)
-      .sort(compareTicketRank)
-  }
-
-  /**
-   * Send selected tickets to the top or bottom of their current list (same sprintId).
-   * For backlog: updates backlogOrder (display-only, like drag does).
-   * For sprint/board: updates ticket.order for moved tickets only.
-   */
-  const doSendToPosition = (position: 'top' | 'bottom') => {
-    const { setSprintSort } = useSprintStore.getState()
-
-    const allTickets = columns.flatMap((c: ColumnWithTickets) => c.tickets)
-    const selectedTickets = selectedIds
-      .map((id: string) => allTickets.find((t: TicketWithRelations) => t.id === id))
-      .filter(Boolean) as TicketWithRelations[]
-
-    if (selectedTickets.length === 0) return
-
-    // Check if ALL selected tickets are in the backlog
-    const allInBacklog = selectedTickets.every((t) => t.sprintId == null)
-
-    if (allInBacklog) {
-      // Backlog: just reorder the ID array (same as drag-and-drop)
-      const { setBacklogOrder, setSort: setBacklogSort } = useBacklogStore.getState()
-      const beforeOrder = useBacklogStore.getState().backlogOrder[projectId] || []
-      setBacklogSort(null)
-      setSprintSort('backlog', null)
-
-      const listTickets = getTicketsInList(null)
-      const selectedSet = new Set(selectedIds)
-      const selected = listTickets.filter((t) => selectedSet.has(t.id))
-      const nonSelected = listTickets.filter((t) => !selectedSet.has(t.id))
-      const reordered =
-        position === 'top' ? [...selected, ...nonSelected] : [...nonSelected, ...selected]
-
-      const afterOrder = reordered.map((t) => t.id)
-      setBacklogOrder(projectId, afterOrder)
-
-      // Register undo
-      const undoState = useUndoStore.getState ? useUndoStore.getState() : undoStore
-      undoState.pushBacklogReorder(projectId, beforeOrder, afterOrder)
-    } else {
-      // Sprint/board: the tickets go directly above the first (or below the
-      // last) other ticket of their list. Only that neighbour is named: the
-      // store and the server work out the ranks (src/lib/ticket-order.ts), so
-      // no two tickets can end up on the same position.
-      const bySprintId = new Map<string | null, Set<string>>()
-      for (const t of selectedTickets) {
-        const key = t.sprintId ?? null
-        bySprintId.set(key, (bySprintId.get(key) ?? new Set()).add(t.id))
-      }
-
-      const placements: Parameters<typeof rankTicketGroups>[0]['placements'] = []
-      for (const [sprintId, movingIds] of bySprintId.entries()) {
-        const placement = edgePlacement(getTicketsInList(sprintId), movingIds, position)
-        if (placement) placements.push(placement)
-        setSprintSort(sprintId ?? 'backlog', null)
-      }
-
-      // One action: optimistic update, undo entry, one request, rollback
-      void rankTicketGroups({
-        projectId,
-        placements,
-        tabId: getTabId(),
-        options: { undo: true },
-      })
+  const doSendToColumnEdge = (position: EdgePosition) => {
+    // A sorted column would not show where the card went
+    for (const column of columnsOfTickets(columns, selectedIds)) {
+      board.setColumnSort?.(column.id, 'manual')
     }
 
-    // Toast
+    void sendTicketsToColumnEdge({ projectId, ticketIds: selectedIds, position, tabId: getTabId() })
+
     const ticketKeys = formatTicketIds(columns, selectedIds)
-    const count = selectedTickets.length
-    const posLabel = position === 'top' ? 'top' : 'bottom'
+    const count = ticketKeys.length
     showUndoRedoToast('success', {
       title:
         count === 1
-          ? `${ticketKeys[0]} sent to ${posLabel}`
-          : `${count} tickets sent to ${posLabel}`,
-      description: count === 1 ? `Moved to ${posLabel} of list` : ticketKeys.join(', '),
+          ? `${ticketKeys[0]} sent to ${position}`
+          : `${count} tickets sent to ${position}`,
+      description: count === 1 ? `Moved to ${position} of column` : ticketKeys.join(', '),
       duration: getEffectiveDuration(3000),
     })
 
@@ -817,140 +754,58 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
   }
 
   /**
-   * Send selected tickets to top or bottom of a different list (backlog or sprint).
-   * Handles sprint assignment change + order positioning.
+   * Table: send every selected row to the top or bottom of the section the
+   * heading names. Rows of another section join it.
    */
-  const doSendToListPosition = (
-    targetSprintId: string | null,
-    targetSprintName: string,
-    position: 'top' | 'bottom',
-  ) => {
-    const updateTickets = board.updateTickets || (() => {})
-    const { setSprintSort } = useSprintStore.getState()
+  const doSendToSectionEdge = (section: EdgeSection, position: EdgePosition) => {
+    // Show the manual order: clear a column-header sort on the section
+    useSprintStore.getState().setSprintSort(section.sprintId ?? 'backlog', null)
+    if (section.sprintId === null) useBacklogStore.getState().setSort(null)
 
-    // Clear any active column-header sort on the target section
-    setSprintSort(targetSprintId ?? 'backlog', null)
+    const targetSprint = sprints.find((s) => s.id === section.sprintId)
+    const joins = edgeSelection.filter((t) => (t.sprintId ?? null) !== section.sprintId).length
 
-    // Get selected tickets
-    const allTickets = columns.flatMap((c: ColumnWithTickets) => c.tickets)
-    const selectedTickets = selectedIds
-      .map((id: string) => allTickets.find((t: TicketWithRelations) => t.id === id))
-      .filter(Boolean) as TicketWithRelations[]
-
-    if (selectedTickets.length === 0) return
-
-    // Filter tickets that actually need to move (not already in target list)
-    const ticketsToMove = selectedTickets.filter((t) => (t.sprintId ?? null) !== targetSprintId)
-    if (ticketsToMove.length === 0) {
-      doSendToPosition(position)
-      return
-    }
-
-    // Capture original state for undo
-    const originalSprintIds = ticketsToMove.map((t) => ({
-      ticketId: t.id,
-      fromSprintId: t.sprintId,
-      fromSprintName: t.sprint?.name ?? null,
-    }))
-    const uniqueFromNames = [...new Set(originalSprintIds.map((t) => t.fromSprintName))]
-    const fromLabel =
-      uniqueFromNames.length === 1
-        ? (uniqueFromNames[0] ?? 'Backlog')
-        : uniqueFromNames.every((n) => n === null)
-          ? 'Backlog'
-          : 'multiple locations'
-
-    const targetSprint = targetSprintId ? sprints.find((s) => s.id === targetSprintId) : null
-    const sortedMoving = [...ticketsToMove].sort(compareTicketRank)
-    const targetListTickets = getTicketsInList(targetSprintId)
-
-    // Only the sprint changes here; where the tickets rank is a placement next
-    // to the first (or last) ticket of the target list, further down
-    const batchUpdates: { ticketId: string; updates: Partial<TicketWithRelations> }[] = []
-    sortedMoving.forEach((t) => {
-      batchUpdates.push({
-        ticketId: t.id,
-        updates: {
-          sprintId: targetSprintId,
-          sprint: targetSprint
-            ? {
-                id: targetSprint.id,
-                name: targetSprint.name,
-                status: targetSprint.status,
-                startDate: targetSprint.startDate,
-                endDate: targetSprint.endDate,
-              }
-            : null,
-        },
-      })
-    })
-    updateTickets(projectId, batchUpdates)
-
-    // Above the first ticket of the target list, or below its last one
-    const rankPlacement = edgePlacement(
-      [...targetListTickets, ...sortedMoving],
-      new Set(sortedMoving.map((t) => t.id)),
+    void sendTicketsToSectionEdge({
+      projectId,
+      ticketIds: selectedIds,
+      targetSprintId: section.sprintId,
+      targetSprintName: section.name,
+      targetSprint: targetSprint
+        ? {
+            id: targetSprint.id,
+            name: targetSprint.name,
+            status: targetSprint.status,
+            startDate: targetSprint.startDate,
+            endDate: targetSprint.endDate,
+          }
+        : null,
       position,
-    )
-    const ranked = rankPlacement
-      ? rankTicketGroups({ projectId, placements: [rankPlacement], tabId: getTabId() })
-      : Promise.resolve(true)
+      tabId: getTabId(),
+    })
+      .then(() => {
+        if (joins === 0) return
+        queryClient.invalidateQueries({ queryKey: sprintKeys.byProject(projectId) })
+        queryClient.invalidateQueries({ queryKey: ticketQueryKeys.byProject(projectId) })
+      })
+      .catch((err) => {
+        console.error('Failed to persist send-to-section:', err)
+        // The table may be ahead of the server now: show what is stored
+        queryClient.invalidateQueries({ queryKey: ticketQueryKeys.byProject(projectId) })
+      })
 
-    // Update backlogOrder when moving to backlog
-    if (targetSprintId === null) {
-      const { setBacklogOrder, setSort: setBacklogSort } = useBacklogStore.getState()
-      setBacklogSort(null)
-      const movingIds = new Set(ticketsToMove.map((t) => t.id))
-      const existing = targetListTickets.filter((t) => !movingIds.has(t.id))
-      const reordered =
-        position === 'top' ? [...sortedMoving, ...existing] : [...existing, ...sortedMoving]
-      setBacklogOrder(
-        projectId,
-        reordered.map((t) => t.id),
-      )
-    }
-
-    // Toast
-    const ticketKeys = formatTicketIds(
-      columns,
-      ticketsToMove.map((t) => t.id),
-    )
-    const count = ticketsToMove.length
-    const posLabel = position === 'top' ? 'top' : 'bottom'
+    const ticketKeys = formatTicketIds(columns, selectedIds)
+    const count = ticketKeys.length
     showUndoRedoToast('success', {
       title:
         count === 1
-          ? `${ticketKeys[0]} sent to ${posLabel} of ${targetSprintName}`
-          : `${count} tickets sent to ${posLabel} of ${targetSprintName}`,
+          ? `${ticketKeys[0]} sent to ${position} of ${section.name}`
+          : `${count} tickets sent to ${position} of ${section.name}`,
       description: count > 1 ? ticketKeys.join(', ') : undefined,
-      duration: getEffectiveDuration(5000),
+      duration: getEffectiveDuration(joins > 0 ? 5000 : 3000),
     })
 
-    // Register sprint move in undo store
-    const moves = originalSprintIds.map(({ ticketId, fromSprintId }) => ({
-      ticketId,
-      fromSprintId,
-      toSprintId: targetSprintId,
-    }))
-    const undoState = useUndoStore.getState ? useUndoStore.getState() : undoStore
-    undoState.pushSprintMove(projectId, moves, fromLabel, targetSprintName)
-
-    // Persist to API (only the moved tickets)
-    ;(async () => {
-      try {
-        for (const upd of batchUpdates) {
-          await updateTicketAPI(projectId, upd.ticketId, { sprintId: targetSprintId })
-        }
-        await ranked
-        queryClient.invalidateQueries({ queryKey: sprintKeys.byProject(projectId) })
-        queryClient.invalidateQueries({ queryKey: ticketQueryKeys.byProject(projectId) })
-      } catch (err) {
-        console.error('Failed to persist send-to-list-position:', err)
-      }
-    })()
-
     // Clear selection after cross-table move (unless user prefers to keep it)
-    if (ticketsToMove.length > 1 && !useSettingsStore.getState().keepSelectionAfterAction) {
+    if (joins > 1 && !useSettingsStore.getState().keepSelectionAfterAction) {
       selection.clearSelection()
     }
 
@@ -1513,7 +1368,16 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
                   {submenu.id === 'move' &&
                     view === 'board' &&
                     (() => {
-                      const col = columns.find((c: ColumnWithTickets) => c.id === ticket.columnId)
+                      // The heading names the list Top and Bottom act on: the
+                      // column, or each card's own column for a selection
+                      // that spans columns
+                      const selectedColumns = columnsOfTickets(columns, selectedIds)
+                      const col =
+                        selectedColumns.length === 1
+                          ? selectedColumns[0]
+                          : selectedColumns.length === 0
+                            ? columns.find((c: ColumnWithTickets) => c.id === ticket.columnId)
+                            : null
                       const { icon: ColIcon, color: colColor } = getColumnIcon(
                         col?.icon,
                         col?.name,
@@ -1523,16 +1387,20 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
                       return (
                         <>
                           <div className="flex items-center gap-1.5 px-3 py-1 text-xs uppercase text-zinc-500">
-                            <ColIcon
-                              className={`h-3 w-3 ${isHex ? '' : colColor}`}
-                              style={isHex ? { color: colColor } : undefined}
-                            />
-                            {col?.name ?? 'Column'}
+                            {col ? (
+                              <ColIcon
+                                className={`h-3 w-3 ${isHex ? '' : colColor}`}
+                                style={isHex ? { color: colColor } : undefined}
+                              />
+                            ) : (
+                              <Layers className="h-3 w-3" />
+                            )}
+                            {col ? col.name : 'Own column'}
                           </div>
                           <button
                             type="button"
                             className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-zinc-800"
-                            onClick={() => doSendToPosition('top')}
+                            onClick={() => doSendToColumnEdge('top')}
                           >
                             <ArrowUpToLine className="h-4 w-4" />
                             <span>Top</span>
@@ -1540,7 +1408,7 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
                           <button
                             type="button"
                             className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-zinc-800"
-                            onClick={() => doSendToPosition('bottom')}
+                            onClick={() => doSendToColumnEdge('bottom')}
                           >
                             <ArrowDownToLine className="h-4 w-4" />
                             <span>Bottom</span>
@@ -1549,110 +1417,41 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
                       )
                     })()}
 
-                  {submenu.id === 'move' && view === 'list' && (
-                    <>
-                      {/* Sprint section (always first when available) */}
-                      {activeSprint && (
-                        <>
-                          <div className="flex items-center gap-1.5 px-3 py-1 text-xs uppercase text-zinc-500">
-                            <Target
-                              className={`h-3 w-3 ${activeSprint.status === 'active' ? 'text-green-500' : 'text-blue-500'}`}
-                            />
-                            {activeSprint.name}
-                          </div>
-                          {selectedTicketSprintInfo.anyInSprint ? (
-                            <>
-                              <button
-                                type="button"
-                                className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-zinc-800"
-                                onClick={() => doSendToPosition('top')}
-                              >
-                                <ArrowUpToLine className="h-4 w-4" />
-                                <span>Top</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-zinc-800"
-                                onClick={() => doSendToPosition('bottom')}
-                              >
-                                <ArrowDownToLine className="h-4 w-4" />
-                                <span>Bottom</span>
-                              </button>
-                            </>
+                  {submenu.id === 'move' &&
+                    view === 'list' &&
+                    moveSections.map((section, index) => (
+                      // Each heading names a section; Top and Bottom send
+                      // every selected row to that section
+                      <div key={section.sprintId ?? 'backlog'}>
+                        {index > 0 && <div className="my-1 border-t border-zinc-800" />}
+                        <div className="flex items-center gap-1.5 px-3 py-1 text-xs uppercase text-zinc-500">
+                          {section.sprintId === null ? (
+                            <List className="h-3 w-3" />
                           ) : (
-                            <>
-                              <button
-                                type="button"
-                                className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-zinc-800"
-                                onClick={() =>
-                                  doSendToListPosition(activeSprint.id, activeSprint.name, 'top')
-                                }
-                              >
-                                <ArrowUpToLine className="h-4 w-4" />
-                                <span>Top</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-zinc-800"
-                                onClick={() =>
-                                  doSendToListPosition(activeSprint.id, activeSprint.name, 'bottom')
-                                }
-                              >
-                                <ArrowDownToLine className="h-4 w-4" />
-                                <span>Bottom</span>
-                              </button>
-                            </>
+                            <Target
+                              className={`h-3 w-3 ${section.status === 'active' ? 'text-green-500' : 'text-blue-500'}`}
+                            />
                           )}
-                          <div className="my-1 border-t border-zinc-800" />
-                        </>
-                      )}
-
-                      {/* Backlog section (always last) */}
-                      <div className="flex items-center gap-1.5 px-3 py-1 text-xs uppercase text-zinc-500">
-                        <List className="h-3 w-3" />
-                        Backlog
+                          {section.name}
+                        </div>
+                        <button
+                          type="button"
+                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-zinc-800"
+                          onClick={() => doSendToSectionEdge(section, 'top')}
+                        >
+                          <ArrowUpToLine className="h-4 w-4" />
+                          <span>Top</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-zinc-800"
+                          onClick={() => doSendToSectionEdge(section, 'bottom')}
+                        >
+                          <ArrowDownToLine className="h-4 w-4" />
+                          <span>Bottom</span>
+                        </button>
                       </div>
-                      {selectedTicketSprintInfo.anyInBacklog || !activeSprint ? (
-                        <>
-                          <button
-                            type="button"
-                            className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-zinc-800"
-                            onClick={() => doSendToPosition('top')}
-                          >
-                            <ArrowUpToLine className="h-4 w-4" />
-                            <span>Top</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-zinc-800"
-                            onClick={() => doSendToPosition('bottom')}
-                          >
-                            <ArrowDownToLine className="h-4 w-4" />
-                            <span>Bottom</span>
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-zinc-800"
-                            onClick={() => doSendToListPosition(null, 'Backlog', 'top')}
-                          >
-                            <ArrowUpToLine className="h-4 w-4" />
-                            <span>Top</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-zinc-800"
-                            onClick={() => doSendToListPosition(null, 'Backlog', 'bottom')}
-                          >
-                            <ArrowDownToLine className="h-4 w-4" />
-                            <span>Bottom</span>
-                          </button>
-                        </>
-                      )}
-                    </>
-                  )}
+                    ))}
                 </div>
               </div>
             )}

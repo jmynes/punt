@@ -79,6 +79,7 @@ import { useCtrlSave } from '@/hooks/use-ctrl-save'
 import { useCurrentUser, useProjectMembers } from '@/hooks/use-current-user'
 import { useHasPermission } from '@/hooks/use-permissions'
 import { deleteTickets } from '@/lib/actions/delete-tickets'
+import { effectiveTicketChanges, recordTicketEdit } from '@/lib/actions/ticket-edits'
 import { hasChecklistItems } from '@/lib/markdown-checklist'
 import { PERMISSIONS } from '@/lib/permissions'
 import { isCompletedColumn } from '@/lib/sprint-utils'
@@ -567,6 +568,34 @@ export function TicketDetailDrawer({ ticket, projectKey, onClose }: TicketDetail
     tempLabelIds,
   ])
 
+  // Save an edit: one request, and one undo entry that takes back exactly
+  // what the edit changed
+  const saveTicketEdit = useCallback(
+    (oldTicket: TicketWithRelations, updates: Partial<TicketWithRelations>) => {
+      // Resolution and status go together (a resolution moves the ticket to
+      // Done, as the server does): the request, the optimistic update and the
+      // undo entry all carry the coupled change
+      const changes = effectiveTicketChanges(
+        oldTicket,
+        updates,
+        useBoardStore.getState().getColumns(projectId),
+      )
+
+      // Registered before the mutation touches the board, so that an edit
+      // that changes the column remembers where the ticket sat
+      recordTicketEdit(projectId, oldTicket, changes)
+
+      // Use API mutation (optimistic update is handled by the mutation)
+      updateTicketMutation.mutate({
+        projectId,
+        ticketId: oldTicket.id,
+        updates: changes,
+        previousTicket: oldTicket,
+      })
+    },
+    [projectId, updateTicketMutation],
+  )
+
   // Save all pending changes
   const handleSave = useCallback(() => {
     if (!ticket || !hasUnsavedChanges) return
@@ -659,19 +688,7 @@ export function TicketDetailDrawer({ ticket, projectKey, onClose }: TicketDetail
     const fieldKeys = Object.keys(updates).filter((k) => k !== 'updatedAt')
     if (fieldKeys.length === 0) return
 
-    // Use API mutation (optimistic update is handled by the mutation)
-    updateTicketMutation.mutate({
-      projectId,
-      ticketId: ticket.id,
-      updates,
-      previousTicket: oldTicket,
-    })
-
-    // Push to undo store so Ctrl+Z can revert this edit
-    const afterTicket = { ...oldTicket, ...updates }
-    useUndoStore
-      .getState()
-      .pushUpdate(projectId, [{ ticketId: ticket.id, before: oldTicket, after: afterTicket }])
+    saveTicketEdit(oldTicket, updates)
 
     // Submit pending comment if any
     if (commentsSectionRef.current?.hasPendingComment()) {
@@ -700,8 +717,7 @@ export function TicketDetailDrawer({ ticket, projectKey, onClose }: TicketDetail
     tempLabelIds,
     members,
     membersWithCurrentUser,
-    projectId,
-    updateTicketMutation,
+    saveTicketEdit,
     availableLabels,
   ])
 
@@ -724,20 +740,9 @@ export function TicketDetailDrawer({ ticket, projectKey, onClose }: TicketDetail
         description: newDescription,
         updatedAt: new Date(),
       }
-      updateTicketMutation.mutate({
-        projectId,
-        ticketId: ticket.id,
-        updates,
-        previousTicket: oldTicket,
-      })
-
-      // Push to undo store so Ctrl+Z can revert this edit
-      const afterTicket = { ...oldTicket, ...updates }
-      useUndoStore
-        .getState()
-        .pushUpdate(projectId, [{ ticketId: ticket.id, before: oldTicket, after: afterTicket }])
+      saveTicketEdit(oldTicket, updates)
     },
-    [ticket, projectId, updateTicketMutation],
+    [ticket, saveTicketEdit],
   )
 
   // Wraps setTempDescription to capture the editor's initial normalized output
@@ -841,19 +846,7 @@ export function TicketDetailDrawer({ ticket, projectKey, onClose }: TicketDetail
       return
     }
 
-    // Use API mutation (optimistic update is handled by the mutation)
-    updateTicketMutation.mutate({
-      projectId,
-      ticketId: ticket.id,
-      updates,
-      previousTicket: oldTicket,
-    })
-
-    // Push to undo store so Ctrl+Z can revert this edit
-    const afterTicket = { ...oldTicket, ...updates }
-    useUndoStore
-      .getState()
-      .pushUpdate(projectId, [{ ticketId: ticket.id, before: oldTicket, after: afterTicket }])
+    saveTicketEdit(oldTicket, updates)
 
     setEditingField(null)
   }

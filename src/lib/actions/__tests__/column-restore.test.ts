@@ -11,7 +11,7 @@ import {
   buildColumnRestoreUpdates,
   type ColumnRestoreUpdate,
   changedPositions,
-  persistColumnRestore,
+  restoreTicketPlaces,
 } from '../column-restore'
 import { moveTickets, reorderTickets } from '../ticket-actions'
 
@@ -234,6 +234,71 @@ describe('buildColumnRestoreUpdates', () => {
   it('sends nothing when no ticket moved', () => {
     expect(buildColumnRestoreUpdates(before, before, [])).toEqual([])
   })
+
+  it('leaves out a moved ticket that was deleted since', () => {
+    const withoutC = after.map((col) => ({
+      ...col,
+      tickets: col.tickets.filter((t) => t.id !== 'c'),
+    }))
+
+    const updates = buildColumnRestoreUpdates(before, withoutC, moves)
+
+    expect(updates.map((u) => u.ticketId)).toEqual(['b'])
+  })
+
+  it('leaves out a moved ticket whose column was deleted since', () => {
+    const withoutTodo = after.filter((col) => col.id !== 'todo')
+
+    expect(buildColumnRestoreUpdates(before, withoutTodo, moves)).toEqual([])
+  })
+
+  it('leaves the resolution alone when the ticket stays in its column', () => {
+    // A reorder inside "doing": x went from the top to the bottom
+    const reordered = [
+      column('todo', [
+        ['a', 0],
+        ['b', 1],
+        ['c', 2],
+      ]),
+      column('doing', [
+        ['y', 3],
+        ['x', 4],
+      ]),
+      column('done', [['z', 5]]),
+    ]
+
+    const updates = buildColumnRestoreUpdates(before, reordered, [{ ticketId: 'x' }])
+
+    expect(updates).toEqual([
+      { ticketId: 'x', updates: { columnId: 'doing' }, position: { afterTicketId: 'c' } },
+    ])
+  })
+
+  it('names the nearest neighbour that still exists, past tickets created and deleted since', () => {
+    // After the move: a was deleted, n was created in "todo", x moved to "done"
+    const later = [
+      column('todo', [['n', 6]]),
+      column('doing', [
+        ['b', 1],
+        ['c', 2],
+        ['y', 4],
+      ]),
+      column('done', [
+        ['x', 3],
+        ['z', 5],
+      ]),
+    ]
+
+    const updates = buildColumnRestoreUpdates(before, later, moves)
+    const restored = applyOnServer(later, updates)
+
+    // b and c are back in "todo", in their order; nobody else changed column
+    expect(layout(restored)).toEqual({ todo: ['b', 'c', 'n'], doing: ['y'], done: ['x', 'z'] })
+    expect(updates.map((u) => [u.ticketId, u.position])).toEqual([
+      ['b', { beforeTicketId: 'x' }],
+      ['c', { afterTicketId: 'b' }],
+    ])
+  })
 })
 
 /**
@@ -366,7 +431,7 @@ describe('restore requests for the undo entry of a real move', () => {
   })
 })
 
-describe('persistColumnRestore', () => {
+describe('restoreTicketPlaces', () => {
   const before = [
     column('todo', [
       ['a', 0],
@@ -383,13 +448,29 @@ describe('persistColumnRestore', () => {
   ]
   const moves = [{ ticketId: 'b', fromColumnId: 'todo', toColumnId: 'doing' }]
 
+  function show(columns: ColumnWithTickets[]) {
+    useBoardStore.setState({ projects: { [PROJECT_ID]: columns }, _hasHydrated: true })
+  }
+
+  function board() {
+    return useBoardStore.getState().getColumns(PROJECT_ID)
+  }
+
   beforeEach(() => {
     vi.clearAllMocks()
     vi.mocked(isDemoMode).mockReturnValue(false)
+    show(after)
   })
 
-  it('sends one request per moved ticket, with its neighbour', async () => {
-    await persistColumnRestore(PROJECT_ID, before, after, moves)
+  it('puts the moved ticket back in the store and sends one request with its neighbour', async () => {
+    const restore = restoreTicketPlaces(PROJECT_ID, before, moves)
+
+    expect(layout(board())).toEqual(layout(before))
+    expect(changedPositions(board(), before)).toEqual([])
+    expect(layout(restore.boardBefore)).toEqual(layout(after))
+    expect(updateTicketAPI).not.toHaveBeenCalled()
+
+    await restore.persist()
 
     expect(vi.mocked(updateTicketAPI).mock.calls).toEqual([
       [
@@ -401,6 +482,57 @@ describe('persistColumnRestore', () => {
     ])
   })
 
+  it('keeps what happened since: a new ticket stays, a deleted one does not come back', () => {
+    // Since the move: n was created (not saved yet), a was deleted, x was renamed
+    const pending = 'ticket-1700000000000-new'
+    show([
+      {
+        ...after[0],
+        tickets: [
+          createMockTicket({ id: pending, columnId: 'todo', order: 3, projectId: PROJECT_ID }),
+        ],
+      },
+      {
+        ...after[1],
+        tickets: after[1].tickets.map((t) => (t.id === 'x' ? { ...t, title: 'renamed' } : t)),
+      },
+    ])
+
+    restoreTicketPlaces(PROJECT_ID, before, moves)
+
+    expect(layout(board())).toEqual({ todo: ['b', pending], doing: ['x'] })
+    expect(board()[1].tickets[0].title).toBe('renamed')
+    // No two tickets on one rank
+    const ranks = board().flatMap((col) => col.tickets.map((t) => t.order))
+    expect(new Set(ranks).size).toBe(ranks.length)
+  })
+
+  it('does nothing for a moved ticket that is gone', async () => {
+    show(after.map((col) => ({ ...col, tickets: col.tickets.filter((t) => t.id !== 'b') })))
+    const shown = board()
+
+    const restore = restoreTicketPlaces(PROJECT_ID, before, moves)
+    await restore.persist()
+
+    expect(board()).toBe(shown)
+    expect(updateTicketAPI).not.toHaveBeenCalled()
+  })
+
+  it('restores the resolution of a ticket that returns to another column', () => {
+    const resolvedAt = new Date('2026-03-01T10:00:00Z')
+    const resolvedBefore = before.map((col) => ({
+      ...col,
+      tickets: col.tickets.map((t) =>
+        t.id === 'b' ? { ...t, resolution: 'Duplicate', resolvedAt } : t,
+      ),
+    }))
+
+    restoreTicketPlaces(PROJECT_ID, resolvedBefore, moves)
+
+    const b = board()[0].tickets.find((t) => t.id === 'b')
+    expect(b).toMatchObject({ resolution: 'Duplicate', resolvedAt })
+  })
+
   it('sends the requests one after the other, in order', async () => {
     const multiBefore = [
       column('todo', [
@@ -410,13 +542,13 @@ describe('persistColumnRestore', () => {
       ]),
       column('doing', []),
     ]
-    const multiAfter = [
+    show([
       column('todo', [['a', 0]]),
       column('doing', [
         ['b', 1],
         ['c', 2],
       ]),
-    ]
+    ])
     const started: string[] = []
     let inFlight = 0
     vi.mocked(updateTicketAPI).mockImplementation(async (_projectId, ticketId) => {
@@ -428,18 +560,18 @@ describe('persistColumnRestore', () => {
       return {} as never
     })
 
-    await persistColumnRestore(PROJECT_ID, multiBefore, multiAfter, [
+    await restoreTicketPlaces(PROJECT_ID, multiBefore, [
       { ticketId: 'c', fromColumnId: 'todo', toColumnId: 'doing' },
       { ticketId: 'b', fromColumnId: 'todo', toColumnId: 'doing' },
-    ])
+    ]).persist()
 
     expect(started).toEqual(['b', 'c'])
   })
 
-  it('in demo mode stores the positions of the snapshot instead', async () => {
+  it('in demo mode stores the positions and the resolution instead', async () => {
     vi.mocked(isDemoMode).mockReturnValue(true)
 
-    await persistColumnRestore(PROJECT_ID, before, after, moves)
+    await restoreTicketPlaces(PROJECT_ID, before, moves).persist()
 
     expect(updateTicketAPI).not.toHaveBeenCalled()
     expect(vi.mocked(demoStorage.updateTicket).mock.calls).toEqual([

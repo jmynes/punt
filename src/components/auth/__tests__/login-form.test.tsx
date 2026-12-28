@@ -3,7 +3,6 @@ import userEvent from '@testing-library/user-event'
 import { signIn } from 'next-auth/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from '@/lib/base-path'
-import { useBacklogStore } from '@/stores/backlog-store'
 import { useBoardStore } from '@/stores/board-store'
 import { LoginForm } from '../login-form'
 
@@ -16,7 +15,6 @@ vi.mock('@/lib/base-path', async (importOriginal) => ({
 describe('LoginForm', () => {
   beforeEach(() => {
     useBoardStore.setState({ projects: { p1: [] }, _hasHydrated: true })
-    useBacklogStore.setState({ backlogOrder: { p1: ['t1'] } })
   })
 
   it('clears project data left in this browser by the previous session', () => {
@@ -26,7 +24,6 @@ describe('LoginForm', () => {
 
     expect(screen.getByLabelText(/username/i)).toBeInTheDocument()
     expect(useBoardStore.getState().projects).toEqual({})
-    expect(useBacklogStore.getState().backlogOrder).toEqual({})
   })
 })
 

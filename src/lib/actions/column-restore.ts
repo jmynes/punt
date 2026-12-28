@@ -1,41 +1,80 @@
 /**
- * Persistence for restoring a board snapshot (undo/redo of a move).
+ * Putting tickets back where they were (undo/redo of a move).
  *
- * The board store restores a move by swapping in a stored snapshot of the
- * columns. The server has to end up in the same state: every moved card back
- * in its column and at its place among the other cards.
+ * An undo entry remembers the board as it was (a snapshot). Between the move
+ * and its undo the board changes: tickets are created, deleted, edited and
+ * moved, by this user and by others. Swapping the snapshot back in would undo
+ * all of that in the store and none of it on the server. Instead only the
+ * moved tickets go back, each to the column it was in and next to the ticket
+ * it sat by, on the board as it is NOW; everything else stays as it is.
  *
- * Positions are never written as numbers. Each moved ticket is sent with the
+ * Positions are never written as numbers. Each moved ticket is named with the
  * ticket it sat next to in the snapshot (`afterTicketId` / `beforeTicketId`),
- * and the server computes the positions by the one rule every move obeys
- * (`src/lib/ticket-order.ts`, applied in `placeTickets()`): no two tickets can
- * end up on the same position, and the tickets the move had shifted fall back
- * into place without being written one by one.
+ * and both sides compute the positions by the one rule every move obeys
+ * (`src/lib/ticket-order.ts`): the board store through its `placeTickets()`,
+ * the server through `placeTickets()` in `src/lib/ticket-positions.ts`. The
+ * same placements on the same board give the same result, so the store does
+ * not jump when the server answers, and no two tickets can end up on one
+ * position.
  */
 
 import { updateTicketAPI } from '@/hooks/queries/use-tickets'
+import type { BoardPlaces } from '@/lib/actions/types'
 import { isDemoMode } from '@/lib/demo'
 import { demoStorage } from '@/lib/demo/demo-storage'
-import { compareTicketRank } from '@/lib/ticket-order'
+import { compareTicketRank, type TicketPlacement } from '@/lib/ticket-order'
+import { useBoardStore } from '@/stores/board-store'
 import type { ColumnWithTickets, TicketWithRelations } from '@/types'
+
+/** The ticket a restored ticket sat directly below in the snapshot, or directly above. */
+export type RestorePosition =
+  { afterTicketId: string } | { beforeTicketId: string } | Record<string, never>
 
 export interface ColumnRestoreUpdate {
   ticketId: string
-  /** The column the ticket returns to, and the resolution it had there */
+  /**
+   * The column the ticket returns to and, when that is another column than
+   * the one it is in now, the resolution it had there
+   */
   updates: Partial<TicketWithRelations>
   /** The ticket it sat directly below in the snapshot, or directly above */
-  position: { afterTicketId: string } | { beforeTicketId: string } | Record<string, never>
+  position: RestorePosition
 }
 
+/** A moved ticket of an undo entry; only its id matters here. */
 interface ColumnRestoreMove {
   ticketId: string
-  fromColumnId: string
-  toColumnId: string
+  fromColumnId?: string
+  toColumnId?: string
 }
 
 /** A ticket the server knows: not one that is still being created or pasted. */
 function isSavedTicketId(id: string): boolean {
   return !id.startsWith('ticket-') && !id.startsWith('temp-')
+}
+
+export function hasRestorePosition(position: RestorePosition): boolean {
+  return 'afterTicketId' in position || 'beforeTicketId' in position
+}
+
+/** A copy of a board that later changes to the store cannot reach. */
+export function copyColumns(columns: ColumnWithTickets[]): ColumnWithTickets[] {
+  return columns.map((column) => ({ ...column, tickets: column.tickets.map((t) => ({ ...t })) }))
+}
+
+/** A board reduced to who sat where: what an undo entry needs to put tickets back. */
+export function boardPlaces(columns: ColumnWithTickets[]): BoardPlaces {
+  return columns.map((column) => ({
+    id: column.id,
+    tickets: column.tickets.map(({ id, order, updatedAt, number, resolution, resolvedAt }) => ({
+      id,
+      order,
+      updatedAt,
+      number,
+      resolution,
+      resolvedAt,
+    })),
+  }))
 }
 
 /** Tickets whose column or rank differs between two snapshots of a board. */
@@ -62,35 +101,48 @@ export function changedPositions(
 }
 
 /**
- * Work out the requests that bring the server from `current` (the board as it
- * is now) to `target` (the snapshot being restored).
+ * Work out the steps that put the moved tickets back where `target` (the
+ * snapshot) had them, on `current` (the board as it is now).
  *
- * One request per moved ticket, in the snapshot's rank order, top first. Each
- * names the ticket's column, its resolution, and its neighbour in the
- * snapshot: the nearest ticket above it that is still on the board (which is
- * in place already, because the tickets above are restored first), or, for a
- * ticket that was at the very top, the nearest ticket below that did not move.
- * Tickets the move only shifted need no request.
+ * One step per moved ticket that is still on the board, in the snapshot's
+ * rank order, top first. Each names the ticket's column and its neighbour in
+ * the snapshot: the nearest ticket above it that is still on the board (which
+ * is in place already, because the tickets above are restored first), or, for
+ * a ticket that was at the very top, the nearest ticket below that did not
+ * move. A ticket that returns to another column also gets the resolution it
+ * had there. Tickets the move only shifted need no step, and neither does
+ * anything that was created, deleted, edited or moved since.
  */
 export function buildColumnRestoreUpdates(
-  target: ColumnWithTickets[],
-  current: ColumnWithTickets[],
+  target: BoardPlaces,
+  current: BoardPlaces,
   moves: ColumnRestoreMove[],
 ): ColumnRestoreUpdate[] {
   const movedIds = new Set(moves.map((move) => move.ticketId))
-  const onBoard = new Set(current.flatMap((column) => column.tickets.map((ticket) => ticket.id)))
-  const canAnchor = (id: string) => onBoard.has(id) && isSavedTicketId(id)
+  const columnNow = new Map<string, string>()
+  for (const column of current) {
+    for (const ticket of column.tickets) columnNow.set(ticket.id, column.id)
+  }
+  const columnIds = new Set(current.map((column) => column.id))
+  const canAnchor = (id: string) => columnNow.has(id) && isSavedTicketId(id)
 
   // The snapshot in rank order, each ticket with the column that held it
   const snapshot = target
     .flatMap((column) => column.tickets.map((ticket) => ({ ticket, columnId: column.id })))
-    .sort((a, b) => compareTicketRank(a.ticket, b.ticket))
+    .sort((a, b) =>
+      compareTicketRank(
+        { ...a.ticket, columnId: a.columnId },
+        { ...b.ticket, columnId: b.columnId },
+      ),
+    )
 
   const updates: ColumnRestoreUpdate[] = []
   snapshot.forEach(({ ticket, columnId }, index) => {
     if (!movedIds.has(ticket.id)) return
+    // Deleted since, or its column was: there is nothing to put back
+    if (!columnNow.has(ticket.id) || !columnIds.has(columnId)) return
 
-    let position: ColumnRestoreUpdate['position'] = {}
+    let position: RestorePosition = {}
     const above = snapshot
       .slice(0, index)
       .reverse()
@@ -104,13 +156,17 @@ export function buildColumnRestoreUpdates(
       if (below) position = { beforeTicketId: below.ticket.id }
     }
 
+    const changesColumn = columnNow.get(ticket.id) !== columnId
+    // In its column already, and no ticket to rank it against: nothing to do
+    if (!changesColumn && !hasRestorePosition(position)) return
+
     updates.push({
       ticketId: ticket.id,
       updates: {
         columnId,
-        // Keep resolution in sync with the column the ticket returns to
-        resolution: ticket.resolution,
-        resolvedAt: ticket.resolvedAt,
+        // The resolution goes with the column (Done sets it, leaving Done
+        // clears it). A ticket that stays in its column keeps the one it has.
+        ...(changesColumn && { resolution: ticket.resolution, resolvedAt: ticket.resolvedAt }),
       },
       position,
     })
@@ -119,36 +175,87 @@ export function buildColumnRestoreUpdates(
   return updates
 }
 
+/** The placement a restore step stands for: what the server applies for its request. */
+export function restorePlacement(
+  ticketId: string,
+  columnId: string | undefined,
+  position: RestorePosition,
+): TicketPlacement {
+  return {
+    ticketIds: [ticketId],
+    ...(columnId !== undefined && { columnId }),
+    ...position,
+  }
+}
+
 /**
- * Bring the server (or, in demo mode, the stored demo data) to the snapshot
- * `target` after the board store has swapped it in. `current` is the board as
- * it was just before the swap.
+ * Send restore steps to the server or, in demo mode, store what they changed
+ * (`before` is the board before the steps were applied to the store).
  */
 export async function persistColumnRestore(
   projectId: string,
-  target: ColumnWithTickets[],
-  current: ColumnWithTickets[],
-  moves: ColumnRestoreMove[],
+  updates: ColumnRestoreUpdate[],
+  before: ColumnWithTickets[],
 ): Promise<void> {
   if (isDemoMode()) {
-    const movedIds = new Set(moves.map((move) => move.ticketId))
-    for (const { ticketId, columnId, order } of changedPositions(current, target)) {
+    const after = useBoardStore.getState().getColumns(projectId)
+    for (const { ticketId, columnId, order } of changedPositions(before, after)) {
       demoStorage.updateTicket(projectId, ticketId, { columnId, order })
     }
-    for (const column of target) {
-      for (const ticket of column.tickets) {
-        if (!movedIds.has(ticket.id)) continue
-        demoStorage.updateTicket(projectId, ticket.id, {
-          resolution: ticket.resolution,
-          resolvedAt: ticket.resolvedAt,
-        })
-      }
+    for (const { ticketId, updates: fields } of updates) {
+      if (!('resolution' in fields)) continue
+      demoStorage.updateTicket(projectId, ticketId, {
+        resolution: fields.resolution,
+        resolvedAt: fields.resolvedAt,
+      })
     }
     return
   }
 
   // One after the other: each request is placed against the result of the last
-  for (const { ticketId, updates, position } of buildColumnRestoreUpdates(target, current, moves)) {
-    await updateTicketAPI(projectId, ticketId, updates, position)
+  for (const { ticketId, updates: fields, position } of updates) {
+    await updateTicketAPI(projectId, ticketId, fields, position)
+  }
+}
+
+export interface TicketPlaceRestore {
+  /** The board as it was just before the tickets were put back */
+  boardBefore: ColumnWithTickets[]
+  /** Bring the server (or the demo data) to the same state */
+  persist: () => Promise<void>
+}
+
+/**
+ * Undo or redo of a move: put the moved tickets back where `target` had them,
+ * on the board as it is now. The store is updated at once, with the same
+ * placements `persist()` then sends to the server.
+ */
+export function restoreTicketPlaces(
+  projectId: string,
+  target: BoardPlaces,
+  moves: ColumnRestoreMove[],
+): TicketPlaceRestore {
+  const board = useBoardStore.getState()
+  const boardBefore = copyColumns(board.getColumns(projectId))
+  const updates = buildColumnRestoreUpdates(target, boardBefore, moves)
+
+  if (updates.length > 0) {
+    board.placeTickets(
+      projectId,
+      updates.map(({ ticketId, updates: fields, position }) =>
+        restorePlacement(ticketId, fields.columnId, position),
+      ),
+    )
+    const resolutions = updates.flatMap(({ ticketId, updates: fields }) =>
+      'resolution' in fields
+        ? [{ ticketId, updates: { resolution: fields.resolution, resolvedAt: fields.resolvedAt } }]
+        : [],
+    )
+    if (resolutions.length > 0) board.updateTickets(projectId, resolutions)
+  }
+
+  return {
+    boardBefore,
+    persist: () => persistColumnRestore(projectId, updates, boardBefore),
   }
 }

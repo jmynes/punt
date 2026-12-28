@@ -16,10 +16,11 @@ import { ticketLinkKeys } from '@/hooks/queries/use-ticket-links'
 import { columnKeys, ticketKeys, updateTicketAPI } from '@/hooks/queries/use-tickets'
 import { getTabId } from '@/hooks/use-realtime'
 import {
+  copyColumns,
   moveTickets as moveTicketsAction,
   pasteTickets,
-  persistColumnRestore,
   reorderTickets as reorderTicketsAction,
+  restoreTicketPlaces,
 } from '@/lib/actions'
 import { deleteActivityEntries } from '@/lib/actions/activity-utils'
 import { deleteTickets } from '@/lib/actions/delete-tickets'
@@ -31,13 +32,13 @@ import {
   undoPasteTickets,
   undoTicketCreate,
 } from '@/lib/actions/restore-tickets'
+import { restoreTicketEdits } from '@/lib/actions/ticket-edits'
 import { apiFetch, withBasePath } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
 import { isEditableTarget } from '@/lib/keyboard-utils'
 import { formatTicketId, formatTicketIds } from '@/lib/ticket-format'
 import { getEffectiveDuration, rawToast, showToast } from '@/lib/toast'
 import { showUndoRedoToast } from '@/lib/undo-toast'
-import { useBacklogStore } from '@/stores/backlog-store'
 import { useBoardStore } from '@/stores/board-store'
 import { useSelectionStore } from '@/stores/selection-store'
 import { useSettingsStore } from '@/stores/settings-store'
@@ -434,9 +435,14 @@ export function KeyboardShortcuts() {
         } else if (entry.action.type === 'update') {
           const action = entry.action
           const boardStore = useBoardStore.getState()
-          for (const item of action.tickets) {
-            boardStore.updateTicket(entry.projectId, item.ticketId, item.before)
-          }
+          // Take back the fields the edit changed, and only those: the ticket
+          // keeps its place and whatever was changed since (ticket-edits.ts)
+          const restore = restoreTicketEdits(
+            entry.projectId,
+            action.tickets,
+            'undo',
+            action.placesBefore,
+          )
           undoStore.pushRedo(entry)
 
           // Persist undo to database
@@ -446,15 +452,15 @@ export function KeyboardShortcuts() {
               if (entry.activityMeta) {
                 await deleteActivityEntries(entry.projectId, entry.activityMeta)
               }
-              for (const item of action.tickets) {
-                await updateTicketAPI(entry.projectId, item.ticketId, item.before)
-              }
+              await restore.persist()
             } catch (err) {
               console.error('Failed to persist update undo:', err)
+              // The board may be ahead of the server now: show what is stored
+              queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(entry.projectId) })
             }
           })()
 
-          const ticketKeys = action.tickets
+          const editedKeys = action.tickets
             .map((item) => {
               const t = boardStore
                 .getColumns(entry.projectId)
@@ -469,22 +475,19 @@ export function KeyboardShortcuts() {
               action.tickets.length === 1
                 ? 'Change undone'
                 : `${action.tickets.length} changes undone`,
-            description: action.tickets.length === 1 ? ticketKeys[0] : ticketKeys.join(', '),
+            description: action.tickets.length === 1 ? editedKeys[0] : editedKeys.join(', '),
             duration: 3000,
           })
         } else if (entry.action.type === 'move') {
           const action = entry.action
-          // Restore the exact column state from before the move
+          // Put the moved tickets back where they were, on the board as it
+          // is now: what was created, deleted, edited or moved since stays
+          // (column-restore.ts)
           const moveBoardStore = useBoardStore.getState()
-          const columnsBeforeUndo = moveBoardStore.getColumns(entry.projectId)
-          if (action.originalColumns) {
-            // Use the stored original column state for precise undo
-            const restoredColumns = action.originalColumns.map((col) => ({
-              ...col,
-              tickets: col.tickets.map((t) => ({ ...t })), // Deep copy
-            }))
-            moveBoardStore.setColumns(entry.projectId, restoredColumns)
-          } else {
+          const restore = action.originalColumns
+            ? restoreTicketPlaces(entry.projectId, action.originalColumns, action.moves)
+            : null
+          if (!restore) {
             // Fallback: move tickets back one by one (legacy behavior)
             for (const move of action.moves) {
               moveBoardStore.moveTicket(
@@ -507,16 +510,11 @@ export function KeyboardShortcuts() {
               if (entry.activityMeta) {
                 await deleteActivityEntries(entry.projectId, entry.activityMeta)
               }
-              if (action.originalColumns) {
-                // Send each moved ticket back to its column and to the card
-                // it sat next to (plus resolution/resolvedAt); the server
-                // computes the positions, so they match the restored snapshot
-                await persistColumnRestore(
-                  entry.projectId,
-                  action.originalColumns,
-                  columnsBeforeUndo,
-                  action.moves,
-                )
+              if (restore) {
+                // The same placements the store just applied: each moved
+                // ticket to its column and the card it sat next to (plus the
+                // resolution that goes with the column)
+                await restore.persist()
               } else {
                 // Legacy entries without a snapshot: only the column is known
                 for (const move of action.moves) {
@@ -527,6 +525,8 @@ export function KeyboardShortcuts() {
               }
             } catch (err) {
               console.error('Failed to persist move undo:', err)
+              // The board may be ahead of the server now: show what is stored
+              queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(entry.projectId) })
             }
           })()
 
@@ -941,17 +941,6 @@ export function KeyboardShortcuts() {
               useUndoStore.getState().setProcessing(false)
             }
           })()
-        } else if (entry.action.type === 'backlogReorder') {
-          const action = entry.action
-          const { setBacklogOrder } = useBacklogStore.getState()
-          setBacklogOrder(entry.projectId, action.beforeOrder)
-          undoStore.pushRedo(entry)
-
-          showUndoRedoToast('success', {
-            title: 'Reorder undone',
-            description: 'Backlog order restored',
-            duration: 3000,
-          })
         } else if (entry.action.type === 'linkCreate') {
           // Undo link create: delete the created link
           const action = entry.action
@@ -1208,17 +1197,16 @@ export function KeyboardShortcuts() {
         } else if (entry.action.type === 'update') {
           const action = entry.action
           const boardStore = useBoardStore.getState()
-          for (const item of action.tickets) {
-            boardStore.updateTicket(entry.projectId, item.ticketId, item.after)
-          }
+          // Apply the edited fields again, and only those (ticket-edits.ts)
+          const restore = restoreTicketEdits(entry.projectId, action.tickets, 'redo')
           // Persist redo to database
           ;(async () => {
             try {
-              for (const item of action.tickets) {
-                await updateTicketAPI(entry.projectId, item.ticketId, item.after)
-              }
+              await restore.persist()
             } catch (err) {
               console.error('Failed to persist update redo:', err)
+              // The board may be ahead of the server now: show what is stored
+              queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(entry.projectId) })
             }
           })()
 
@@ -1227,7 +1215,7 @@ export function KeyboardShortcuts() {
             before: item.before,
             after: item.after,
           }))
-          const ticketKeys = swappedTickets
+          const editedKeys = swappedTickets
             .map((item) => {
               const t = boardStore
                 .getColumns(entry.projectId)
@@ -1242,26 +1230,23 @@ export function KeyboardShortcuts() {
               swappedTickets.length === 1
                 ? 'Change redone'
                 : `${swappedTickets.length} changes redone`,
-            description: swappedTickets.length === 1 ? ticketKeys[0] : ticketKeys.join(', '),
+            description: swappedTickets.length === 1 ? editedKeys[0] : editedKeys.join(', '),
             duration: 3000,
           })
 
-          redoStore.pushUpdate(entry.projectId, swappedTickets, true)
+          // Undoing it again returns a ticket the redo moved to where it is now
+          redoStore.pushUpdate(entry.projectId, swappedTickets, true, restore.placesBefore)
         } else if (entry.action.type === 'move') {
           const action = entry.action
           const boardStore = useBoardStore.getState()
-          const currentStateBeforeRedo = boardStore.getColumns(entry.projectId).map((col) => ({
-            ...col,
-            tickets: col.tickets.map((t) => ({ ...t })),
-          }))
+          // Apply the move again on the board as it is now (column-restore.ts)
+          const restore = action.afterColumns
+            ? restoreTicketPlaces(entry.projectId, action.afterColumns, action.moves)
+            : null
+          const currentStateBeforeRedo =
+            restore?.boardBefore ?? copyColumns(boardStore.getColumns(entry.projectId))
 
-          if (action.afterColumns) {
-            const restoredColumns = action.afterColumns.map((col) => ({
-              ...col,
-              tickets: col.tickets.map((t) => ({ ...t })),
-            }))
-            boardStore.setColumns(entry.projectId, restoredColumns)
-          } else {
+          if (!restore) {
             for (const move of action.moves) {
               boardStore.moveTicket(
                 entry.projectId,
@@ -1275,16 +1260,11 @@ export function KeyboardShortcuts() {
           // Persist move redo to database
           ;(async () => {
             try {
-              if (action.afterColumns) {
-                // Send each moved ticket to the column and the neighbour the
-                // move gave it (plus resolution/resolvedAt); the server
-                // computes the positions
-                await persistColumnRestore(
-                  entry.projectId,
-                  action.afterColumns,
-                  currentStateBeforeRedo,
-                  action.moves,
-                )
+              if (restore) {
+                // The same placements the store just applied: each moved
+                // ticket to the column and the neighbour the move gave it
+                // (plus the resolution that goes with the column)
+                await restore.persist()
               } else {
                 // Legacy entries without a snapshot: only the column is known
                 for (const move of action.moves) {
@@ -1295,11 +1275,13 @@ export function KeyboardShortcuts() {
               }
             } catch (err) {
               console.error('Failed to persist move redo:', err)
+              // The board may be ahead of the server now: show what is stored
+              queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(entry.projectId) })
             }
           })()
 
           const allTickets = boardStore.getColumns(entry.projectId).flatMap((col) => col.tickets)
-          const ticketKeys = action.moves
+          const movedKeys = action.moves
             .map((move) => {
               const ticket = allTickets.find((t) => t.id === move.ticketId)
               return ticket ? formatTicketId(ticket) : move.ticketId
@@ -1311,8 +1293,8 @@ export function KeyboardShortcuts() {
               action.moves.length === 1 ? 'Ticket moved' : `${action.moves.length} tickets moved`,
             description:
               action.moves.length === 1
-                ? `${ticketKeys[0]} moved to ${action.toColumnName}`
-                : `${ticketKeys.join(', ')} moved to ${action.toColumnName}`,
+                ? `${movedKeys[0]} moved to ${action.toColumnName}`
+                : `${movedKeys.join(', ')} moved to ${action.toColumnName}`,
             duration: getEffectiveDuration(5000),
           })
 
@@ -1706,17 +1688,6 @@ export function KeyboardShortcuts() {
           lastAttachmentToastRef.current = redoAttDelToastId
 
           redoStore.pushAttachmentDelete(entry.projectId, action.attachments, true)
-        } else if (entry.action.type === 'backlogReorder') {
-          const action = entry.action
-          const { setBacklogOrder } = useBacklogStore.getState()
-          setBacklogOrder(entry.projectId, action.afterOrder)
-          redoStore.pushBacklogReorder(entry.projectId, action.beforeOrder, action.afterOrder, true)
-
-          showUndoRedoToast('success', {
-            title: 'Reorder redone',
-            description: 'Backlog order restored',
-            duration: 3000,
-          })
         } else if (entry.action.type === 'linkCreate') {
           // Redo link create: re-create the link
           const action = entry.action

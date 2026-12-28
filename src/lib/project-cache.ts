@@ -2,8 +2,9 @@
  * Project data kept in the browser.
  *
  * Persisted: the board store keeps every visited project's columns and
- * tickets in localStorage (`punt-board-storage`), and the backlog store keeps
- * each project's manual ticket order (`punt-backlog-config`).
+ * tickets in localStorage (`punt-board-storage`). (The backlog store,
+ * `punt-backlog-config`, persists view settings only and holds nothing of a
+ * project.)
  *
  * In memory, until the page is reloaded: React Query results (tickets,
  * members, sprints, ...), the ticket undo/redo stacks and the admin (member)
@@ -25,7 +26,6 @@
 
 import type { QueryClient } from '@tanstack/react-query'
 import { useAdminUndoStore } from '@/stores/admin-undo-store'
-import { useBacklogStore } from '@/stores/backlog-store'
 import { useBoardStore } from '@/stores/board-store'
 import { useUndoStore } from '@/stores/undo-store'
 
@@ -47,7 +47,6 @@ function cachedProjectIds(): string[] {
     ...new Set([
       ...Object.keys(useBoardStore.getState().projects),
       ...Object.keys(useBoardStore.getState().searchQueries),
-      ...Object.keys(useBacklogStore.getState().backlogOrder),
     ]),
   ]
 }
@@ -55,9 +54,6 @@ function cachedProjectIds(): string[] {
 function removeProjectCaches(projectIds: string[]): void {
   if (projectIds.length === 0) return
   useBoardStore.getState().removeProjects(projectIds)
-  for (const projectId of projectIds) {
-    useBacklogStore.getState().clearBacklogOrder(projectId)
-  }
 }
 
 /**
@@ -70,8 +66,8 @@ function namesProject(value: unknown, ids: Set<string>, keys: Set<string>): bool
 }
 
 /**
- * Forget everything this tab holds about `projects`: the persisted board and
- * backlog data, their ticket and member undo/redo entries, and (when
+ * Forget everything this tab holds about `projects`: the persisted board
+ * data, their ticket and member undo/redo entries, and (when
  * `queryClient` is given) their React Query results.
  */
 export function forgetProjects(projects: readonly ProjectRef[], queryClient?: QueryClient): void {
