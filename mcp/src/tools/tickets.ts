@@ -1255,7 +1255,7 @@ export function registerTicketTools(server: McpServer) {
   // add_ticket_link - Create a link between two tickets
   server.tool(
     'add_ticket_link',
-    'Create a link between two tickets',
+    'Create a link between two tickets. Requires permission to edit the source ticket (fromKey): any ticket with tickets.manage_any, your own with tickets.manage_own. The target only has to be in the same project.',
     {
       fromKey: z.string().describe('Source ticket key (e.g., PUNT-2)'),
       toKey: z.string().describe('Target ticket key (e.g., PUNT-5)'),
@@ -1326,7 +1326,7 @@ export function registerTicketTools(server: McpServer) {
   // remove_ticket_link - Remove a link between tickets
   server.tool(
     'remove_ticket_link',
-    'Remove a link from a ticket',
+    'Remove a link from a ticket. Requires permission to edit that ticket, which may be either end of the link.',
     {
       key: z.string().describe('Ticket key (e.g., PUNT-2)'),
       linkId: z.string().describe('Link ID to remove (from list_ticket_links)'),

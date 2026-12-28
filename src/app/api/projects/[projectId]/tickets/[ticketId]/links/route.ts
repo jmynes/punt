@@ -8,7 +8,12 @@ import {
   validationError,
 } from '@/lib/api-utils'
 import { logTicketActivity } from '@/lib/audit'
-import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
+import {
+  requireAuth,
+  requireMembership,
+  requireProjectByKey,
+  requireTicketPermission,
+} from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { USER_SELECT_SUMMARY } from '@/lib/prisma-selects'
@@ -108,7 +113,11 @@ export async function GET(
 /**
  * POST /api/projects/[projectId]/tickets/[ticketId]/links
  * Create a new link between tickets
- * Requires project membership
+ *
+ * Linking is an edit of the ticket the link is made on (the one in the path):
+ * it requires `tickets.manage_any`, or `tickets.manage_own` for a ticket the
+ * user created, like PATCH on that ticket. The target ticket only has to be in
+ * the same project; no permission on it is needed.
  */
 export async function POST(
   request: Request,
@@ -124,12 +133,15 @@ export async function POST(
     // Verify source ticket exists and belongs to project
     const sourceTicket = await db.ticket.findFirst({
       where: { id: ticketId, projectId },
-      select: { id: true, number: true },
+      select: { id: true, number: true, creatorId: true },
     })
 
     if (!sourceTicket) {
       return notFoundError('Source ticket')
     }
+
+    // Check ticket edit permission (own ticket or any ticket)
+    await requireTicketPermission(user.id, projectId, sourceTicket.creatorId, 'edit')
 
     const body = await request.json()
     const parsed = createLinkSchema.safeParse(body)
