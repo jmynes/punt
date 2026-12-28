@@ -155,6 +155,23 @@ describe('buildSystemPrompt', () => {
     expect(prompt).not.toContain(SECRET)
   })
 
+  it("leaves a mentioned colleague's email address out of the prompt", async () => {
+    // What is in the prompt can be asked for in the chat
+    const prompt = await buildSystemPrompt({ mentionedUsers: ['Chatctx Owner'] }, COLLEAGUE)
+
+    expect(prompt).toContain('### @Chatctx Owner')
+    expect(prompt).not.toContain('owner@chatctx.test')
+    expect(prompt).not.toContain('Email:')
+  })
+
+  it("still tells a user their own email address, and a system admin anyone's", async () => {
+    const own = await buildSystemPrompt({ mentionedUsers: ['Chatctx Owner'] }, OWNER)
+    const admin = await buildSystemPrompt({ mentionedUsers: ['Chatctx Owner'] }, ADMIN)
+
+    expect(own).toContain('Email: owner@chatctx.test')
+    expect(admin).toContain('Email: owner@chatctx.test')
+  })
+
   it('gives a system admin every project, like the project list does', async () => {
     const prompt = await buildSystemPrompt(
       { projectId: PRIVATE.id, ticketKey: PRIVATE_TICKET, mentionedUsers: ['Chatctx Owner'] },

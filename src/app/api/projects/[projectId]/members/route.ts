@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { handleApiError, uniqueConflictToNull } from '@/lib/api-utils'
+import { handleApiError, rateLimitExceeded, uniqueConflictToNull } from '@/lib/api-utils'
 import {
   requireAuth,
   requireMembership,
@@ -10,16 +10,24 @@ import {
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
+import { consumeRateLimit } from '@/lib/rate-limit'
+import { findUserToAdd, memberUserSelect, NO_SUCH_USER } from '@/lib/user-directory'
 
-// Schema for adding a member
-const addMemberSchema = z.object({
-  userId: z.string().min(1, 'User ID is required'),
-  roleId: z.string().min(1, 'Role ID is required'),
-})
+// Schema for adding a member: the person is named by `identifier` (their exact
+// username or exact email address) or by `userId`, never both
+const addMemberSchema = z
+  .object({
+    userId: z.string().min(1).optional(),
+    identifier: z.string().trim().min(1).max(254).optional(),
+    roleId: z.string().min(1, 'Role ID is required'),
+  })
+  .refine((data) => (data.userId === undefined) !== (data.identifier === undefined), {
+    message: 'Name the user by identifier (username or email address) or by userId',
+  })
 
 /**
  * GET /api/projects/[projectId]/members - Get all members of a project
- * Requires project membership
+ * Requires project membership. Email addresses are sent to system admins only.
  */
 export async function GET(
   _request: Request,
@@ -36,15 +44,7 @@ export async function GET(
     const members = await db.projectMember.findMany({
       where: { projectId },
       include: {
-        user: {
-          select: {
-            id: true,
-            username: true,
-            name: true,
-            email: true,
-            avatar: true,
-          },
-        },
+        user: { select: memberUserSelect(user) },
         role: {
           select: {
             id: true,
@@ -81,6 +81,14 @@ export async function GET(
 /**
  * POST /api/projects/[projectId]/members - Add a member to a project
  * Requires members.manage permission
+ *
+ * Body: `{ roleId, identifier }` (exact username or exact email address,
+ * ignoring case) or `{ roleId, userId }`.
+ *
+ * For anyone but a system admin this request must not work as a way to find
+ * out which accounts exist (see `src/lib/user-directory.ts`): no account, a
+ * disabled account, and an email address of someone who is already a member
+ * all get the same 404, and those misses are rate limited per person.
  */
 export async function POST(
   request: Request,
@@ -104,35 +112,10 @@ export async function POST(
       )
     }
 
-    const { userId: targetUserId, roleId } = parsed.data
+    const { userId, identifier, roleId } = parsed.data
 
-    // Check if user exists
-    const targetUser = await db.user.findUnique({
-      where: { id: targetUserId },
-      select: { id: true, name: true, isActive: true },
-    })
-
-    if (!targetUser) {
-      return NextResponse.json({ error: 'User not found' }, { status: 404 })
-    }
-
-    if (!targetUser.isActive) {
-      return NextResponse.json({ error: 'Cannot add disabled user to project' }, { status: 400 })
-    }
-
-    // Check if already a member
-    const existing = await db.projectMember.findUnique({
-      where: { userId_projectId: { userId: targetUserId, projectId } },
-    })
-
-    if (existing) {
-      return NextResponse.json(
-        { error: 'User is already a member of this project' },
-        { status: 400 },
-      )
-    }
-
-    // Check if role exists in this project
+    // Check if role exists in this project. First: the answer must not depend
+    // on whether the named user exists
     const role = await db.role.findFirst({
       where: { id: roleId, projectId },
       select: { id: true, name: true, color: true, position: true },
@@ -141,6 +124,44 @@ export async function POST(
     if (!role) {
       return NextResponse.json({ error: 'Invalid role for this project' }, { status: 400 })
     }
+
+    // A system admin has the whole directory anyway: no limit, plain answers.
+    // Anyone else gets a number of misses, taken up front and handed back
+    // when the request turns out not to be one.
+    const guesses = user.isSystemAdmin
+      ? null
+      : await consumeRateLimit(user.id, 'projects/members/add', { countOnly: 'failures' })
+    if (guesses && !guesses.allowed) {
+      return rateLimitExceeded(guesses)
+    }
+
+    const target = await findUserToAdd(
+      identifier !== undefined ? { identifier } : { userId: userId as string },
+      projectId,
+    )
+
+    if (user.isSystemAdmin) {
+      if (!target) {
+        return NextResponse.json({ error: 'User not found' }, { status: 404 })
+      }
+      if (!target.isActive) {
+        return NextResponse.json({ error: 'Cannot add disabled user to project' }, { status: 400 })
+      }
+    } else if (!target?.isActive || (target.isMember && !target.namedByUsername)) {
+      // Counted as a miss: the slot taken above is kept
+      return NextResponse.json({ error: NO_SUCH_USER }, { status: 404 })
+    }
+
+    if (target.isMember) {
+      // Named by username or id: someone the caller sees in the member list
+      await guesses?.refund()
+      return NextResponse.json(
+        { error: 'User is already a member of this project' },
+        { status: 400 },
+      )
+    }
+
+    const targetUserId = target.id
 
     // Create the membership
     const member = await uniqueConflictToNull(
@@ -151,15 +172,7 @@ export async function POST(
           roleId,
         },
         include: {
-          user: {
-            select: {
-              id: true,
-              username: true,
-              name: true,
-              email: true,
-              avatar: true,
-            },
-          },
+          user: { select: memberUserSelect(user) },
           role: {
             select: {
               id: true,
@@ -173,6 +186,8 @@ export async function POST(
         },
       }),
     )
+
+    await guesses?.refund()
 
     if (!member) {
       // A concurrent request added this user between the check above and this insert

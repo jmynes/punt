@@ -128,6 +128,8 @@ export const ProjectSchema = z.object({
   monorepoPath: z.string().nullable().optional(),
   environmentBranches: jsonOrString.nullable().optional(),
   webhookSecret: z.string().nullable().optional(),
+  // Absent in exports from before the setting existed: imported as off
+  acceptUnsignedWebhooks: z.boolean().optional(),
   commitPatterns: jsonOrString.nullable().optional(),
 })
 

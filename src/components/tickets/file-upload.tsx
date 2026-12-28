@@ -22,6 +22,12 @@ interface FileUploadProps {
   onChange: (files: UploadedFile[]) => void
   maxFiles?: number
   disabled?: boolean
+  /**
+   * Key (or id) of the project the files are uploaded for. The server records
+   * it with each file, and only that project's members can open the file.
+   * Without it only the uploader can.
+   */
+  projectKey?: string
 }
 
 // Fallback extensions when config hasn't loaded yet
@@ -88,7 +94,13 @@ function getFileIcon(category: 'image' | 'video' | 'document') {
   }
 }
 
-export function FileUpload({ value, onChange, maxFiles: maxFilesProp, disabled }: FileUploadProps) {
+export function FileUpload({
+  value,
+  onChange,
+  maxFiles: maxFilesProp,
+  disabled,
+  projectKey,
+}: FileUploadProps) {
   const [isDragging, setIsDragging] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -145,6 +157,8 @@ export function FileUpload({ value, onChange, maxFiles: maxFilesProp, disabled }
         for (const file of fileArray) {
           formData.append('files', file)
         }
+        // The project the files belong to: its members are who can open them
+        if (projectKey) formData.append('projectId', projectKey)
 
         const response = await apiFetch('/api/upload', {
           method: 'POST',
@@ -164,7 +178,7 @@ export function FileUpload({ value, onChange, maxFiles: maxFilesProp, disabled }
         setIsUploading(false)
       }
     },
-    [disabled, isUploading, maxFiles, onChange, value],
+    [disabled, isUploading, maxFiles, onChange, projectKey, value],
   )
 
   const handleDrop = useCallback(

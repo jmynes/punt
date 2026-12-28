@@ -94,4 +94,25 @@ describe('proxy', () => {
 
     expect(passedThrough(response)).toBe(true)
   })
+  describe('uploaded files', () => {
+    it('are not matched by the proxy: the route handler answers 401/404 itself', async () => {
+      const { config } = await import('@/proxy')
+      const matchers = config.matcher.map((pattern) => new RegExp(`^${pattern}$`))
+      const matched = (path: string) => matchers.some((matcher) => matcher.test(path))
+
+      // Matched, the proxy would redirect a signed-out <img> request to /login
+      expect(matched('/uploads/shot-1700000000000-aaaaaa.png')).toBe(false)
+      expect(matched('/uploads/avatars/a.webp')).toBe(false)
+      // The control: ordinary pages and API routes are matched
+      expect(matched('/projects/PUNT/board')).toBe(true)
+      expect(matched('/api/uploads/shot-1700000000000-aaaaaa.png')).toBe(true)
+    })
+
+    it('are never answered with a redirect when the handler is addressed directly', async () => {
+      const response = await proxy(request('/api/uploads/shot-1700000000000-aaaaaa.png'))
+
+      expect(response.status).toBe(401)
+      expect(response.headers.get('location')).toBeNull()
+    })
+  })
 })

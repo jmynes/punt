@@ -9,7 +9,7 @@
  * `src/app/api/projects/[projectId]/tickets/__tests__/ticket-positions.db.test.ts`.
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db } from '@/lib/db'
 
@@ -20,6 +20,8 @@ const OTHER_PROJECT_KEY = 'PRULB'
 const USER_ID = 'position-rule-test-user'
 const API_KEY = `mcp_${'7'.repeat(64)}`
 const REPO_URL = 'https://github.com/position-rule-test/repo'
+// The GitHub webhook only processes pushes signed with the project's secret
+const WEBHOOK_SECRET = 'position-rule-webhook-secret'
 const COLUMNS = { todo: 'prule-col-todo', doing: 'prule-col-doing', done: 'prule-col-done' }
 type ColumnName = keyof typeof COLUMNS
 
@@ -154,6 +156,7 @@ describe('ticket position rule on the server', () => {
         name: 'Position rule',
         key: PROJECT_KEY,
         repositoryUrl: REPO_URL,
+        webhookSecret: WEBHOOK_SECRET,
         columns: {
           create: [
             { id: COLUMNS.todo, name: 'To Do', order: 0 },
@@ -478,20 +481,25 @@ describe('ticket position rule on the server', () => {
     it('commits pushed to GitHub move their tickets without a tie', async () => {
       const numbers = Object.fromEntries((await stored()).map((t) => [ticketName(t.id), t.number]))
 
+      const push = {
+        ref: 'refs/heads/main',
+        repository: { full_name: 'position-rule-test/repo', html_url: REPO_URL },
+        commits: [
+          { id: 'c1', message: `closes ${PROJECT_KEY}-${numbers.c}` },
+          { id: 'c2', message: `wip ${PROJECT_KEY}-${numbers.a}` },
+          { id: 'c3', message: `fixes ${PROJECT_KEY}-${numbers.y}` },
+        ],
+      }
+      const signature = createHmac('sha256', WEBHOOK_SECRET)
+        .update(JSON.stringify(push))
+        .digest('hex')
+
       const response = await GITHUB_WEBHOOK(
-        hookRequest(
-          '/api/webhooks/github',
-          {
-            ref: 'refs/heads/main',
-            repository: { full_name: 'position-rule-test/repo', html_url: REPO_URL },
-            commits: [
-              { id: 'c1', message: `closes ${PROJECT_KEY}-${numbers.c}` },
-              { id: 'c2', message: `wip ${PROJECT_KEY}-${numbers.a}` },
-              { id: 'c3', message: `fixes ${PROJECT_KEY}-${numbers.y}` },
-            ],
-          },
-          { 'X-GitHub-Event': 'push', 'X-GitHub-Delivery': 'delivery-1' },
-        ),
+        hookRequest('/api/webhooks/github', push, {
+          'X-GitHub-Event': 'push',
+          'X-GitHub-Delivery': 'delivery-1',
+          'X-Hub-Signature-256': `sha256=${signature}`,
+        }),
       )
 
       expect(response.status).toBe(200)
