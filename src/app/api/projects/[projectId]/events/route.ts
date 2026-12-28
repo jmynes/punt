@@ -1,17 +1,13 @@
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
-import {
-  type ColumnEvent,
-  type LabelEvent,
-  projectEvents,
-  type RoleEvent,
-  type SprintEvent,
-  type TicketEvent,
-} from '@/lib/events'
+import { projectEvents } from '@/lib/events'
+import { createEventStreamResponse } from '@/lib/sse-stream'
 
 /**
  * GET /api/projects/[projectId]/events - Server-Sent Events endpoint
  * Streams real-time ticket updates to connected clients
  * Requires project membership
+ * The stream ends when the user is removed from the project or their session
+ * is invalidated (see sse-stream.ts)
  */
 export async function GET(
   request: Request,
@@ -43,58 +39,14 @@ export async function GET(
     // Track connection and get cleanup function
     const cleanupConnection = projectEvents.trackConnection(user.id, projectId)
 
-    const encoder = new TextEncoder()
-
-    const stream = new ReadableStream({
-      start(controller) {
-        // Send initial connection event
-        controller.enqueue(
-          encoder.encode(`data: ${JSON.stringify({ type: 'connected', userId: user.id })}\n\n`),
-        )
-
-        // Subscribe to project events (tickets, labels, roles, sprints, and columns)
-        const handleEvent = (
-          event: TicketEvent | LabelEvent | RoleEvent | SprintEvent | ColumnEvent,
-        ) => {
-          try {
-            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
-          } catch {
-            // Stream may be closed, ignore
-          }
-        }
-
-        const unsubscribe = projectEvents.subscribeToProject(projectId, handleEvent)
-
-        // Send keepalive comment every 30 seconds to prevent timeout
-        const keepaliveInterval = setInterval(() => {
-          try {
-            controller.enqueue(encoder.encode(`: keepalive\n\n`))
-          } catch {
-            // Stream may be closed, ignore
-          }
-        }, 30000)
-
-        // Cleanup on client disconnect
-        request.signal.addEventListener('abort', () => {
-          cleanupConnection()
-          unsubscribe()
-          clearInterval(keepaliveInterval)
-          try {
-            controller.close()
-          } catch {
-            // Already closed
-          }
-        })
-      },
-    })
-
-    return new Response(stream, {
-      headers: {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache, no-transform',
-        Connection: 'keep-alive',
-        'X-Accel-Buffering': 'no', // Disable nginx buffering
-      },
+    return createEventStreamResponse({
+      request,
+      userId: user.id,
+      projectId,
+      connected: { type: 'connected', userId: user.id },
+      // Project events (tickets, labels, roles, sprints, and columns)
+      subscribe: (send) => [projectEvents.subscribeToProject(projectId, send)],
+      onClose: cleanupConnection,
     })
   } catch (error) {
     if (error instanceof Error) {

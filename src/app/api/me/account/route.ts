@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
+import { projectEvents } from '@/lib/events'
 import { verifyPassword } from '@/lib/password'
 import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
 import {
@@ -143,6 +144,16 @@ export async function DELETE(request: Request) {
     // Hard delete: permanently remove the user
     await db.user.delete({
       where: { id: currentUser.id },
+    })
+
+    // The tab that asked signs itself out. Tell the user's other tabs to do the
+    // same; emitting this also ends the event streams the deleted user holds open.
+    projectEvents.emitUserEvent({
+      type: 'user.updated',
+      userId: currentUser.id,
+      tabId: request.headers.get('X-Tab-Id') || undefined,
+      timestamp: Date.now(),
+      changes: { sessionInvalidated: true },
     })
 
     return NextResponse.json({ success: true, message: 'Account deleted successfully' })

@@ -35,6 +35,7 @@ vi.mock('@/lib/password', () => ({
 
 import { db } from '@/lib/db'
 import { isTokenExpired } from '@/lib/email'
+import { projectEvents, type UserEvent } from '@/lib/events'
 import { validatePasswordStrength } from '@/lib/password'
 import { consumeRateLimit } from '@/lib/rate-limit'
 
@@ -177,6 +178,52 @@ describe('Reset Password API - Password Reset (POST)', () => {
 
     expect(response.status).toBe(200)
     expect(data.message).toBe('Password has been reset successfully')
+  })
+
+  it("tells the user's open tabs to sign out and ends their event streams", async () => {
+    // The reset moves passwordChangedAt, which rejects every session the user
+    // has. Without the notice those tabs sit on a UI whose calls all fail, and
+    // their open streams keep delivering events.
+    mockDb.passwordResetToken.findUnique.mockResolvedValue({
+      id: 'token-1',
+      expiresAt: new Date(Date.now() + 3600000),
+      usedAt: null,
+      userId: 'user-1',
+      user: { id: 'user-1', isActive: true },
+    })
+    const received: UserEvent[] = []
+    const unsubscribe = projectEvents.subscribeToUsers((event) => received.push(event))
+    const closeStream = vi.fn()
+    const unregister = projectEvents.registerStream({ userId: 'user-1', close: closeStream })
+
+    const response = await POST(
+      createPostRequest({ token: 'valid-token', password: 'NewPassword123!' }),
+    )
+    unsubscribe()
+    unregister()
+
+    expect(response.status).toBe(200)
+    expect(received).toHaveLength(1)
+    expect(received[0]).toMatchObject({
+      type: 'user.updated',
+      userId: 'user-1',
+      changes: { sessionInvalidated: true },
+    })
+    expect(closeStream).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends no sign-out notice when the reset is refused', async () => {
+    mockDb.passwordResetToken.findUnique.mockResolvedValue(null)
+    const received: UserEvent[] = []
+    const unsubscribe = projectEvents.subscribeToUsers((event) => received.push(event))
+
+    const response = await POST(
+      createPostRequest({ token: 'bad-token', password: 'NewPassword123!' }),
+    )
+    unsubscribe()
+
+    expect(response.status).toBe(400)
+    expect(received).toEqual([])
   })
 
   it('should reject weak password', async () => {
