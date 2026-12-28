@@ -113,32 +113,61 @@ export async function generateQrCodeDataUrl(keyUri: string): Promise<string> {
   })
 }
 
+/** Length of a TOTP time step: authenticator apps show a new code this often. */
+export const TOTP_STEP_SECONDS = 30
+
 /**
- * Verify a TOTP token against a secret.
- * Uses epochTolerance of 30 seconds (allows one time window before/after).
+ * How far either side of the server's clock a code is still accepted, to allow
+ * for clock drift: one time step, so the previous, current and next codes verify.
  */
-export function verifyTotpToken(token: string, secret: string): boolean {
-  const result = verifySync({ token, secret, epochTolerance: 30 })
-  return result.valid
+const TOTP_TOLERANCE_SECONDS = TOTP_STEP_SECONDS
+
+export type TotpCheck =
+  /** The code is right. `timeStep` is the RFC 6238 counter of the step it belongs to. */
+  | { status: 'valid'; timeStep: number }
+  /** A well-formed code that is not the code of any accepted time step. */
+  | { status: 'invalid' }
+  /** Not six digits, so it cannot be a code at all. */
+  | { status: 'malformed' }
+
+/**
+ * Check a TOTP code against a secret, and say which time step it belongs to.
+ *
+ * The step is what replay protection has to remember (RFC 6238 section 5.2):
+ * because neighbouring steps are accepted, one code verifies for up to 90
+ * seconds, and the time of day a code was used says nothing about whether the
+ * same code is being presented again.
+ *
+ * A code that is not six digits is reported as malformed rather than thrown,
+ * so callers can treat it as one more wrong code.
+ */
+export function checkTotpToken(token: string, secret: string): TotpCheck {
+  if (!/^[0-9]{6}$/.test(token)) {
+    return { status: 'malformed' }
+  }
+  const result = verifySync({ token, secret, epochTolerance: TOTP_TOLERANCE_SECONDS })
+  if (!result.valid || !('timeStep' in result)) {
+    return { status: 'invalid' }
+  }
+  return { status: 'valid', timeStep: result.timeStep }
+}
+
+/** The moment a TOTP time step begins. */
+export function totpStepStart(timeStep: number): Date {
+  return new Date(timeStep * TOTP_STEP_SECONDS * 1000)
 }
 
 /**
- * Check if a TOTP code is being replayed within the same time window.
- * TOTP codes change every 30 seconds. This prevents the same code from being
- * used twice by checking if we're still in the same 30-second window.
- * Returns true if the code should be rejected (replay detected).
+ * Verify a TOTP token against a secret.
+ * Allows one time step before/after. A token that is not six digits is
+ * invalid, not an error.
+ *
+ * This only says whether the code is right. It does not stop the same code
+ * being used twice: use verifyAndConsumeSecondFactor() in second-factor.ts
+ * wherever a code authorises a sign-in or an action.
  */
-export function isTotpReplay(lastUsedAt: Date | null | undefined): boolean {
-  if (!lastUsedAt) return false
-
-  // TOTP time step is 30 seconds. Check if we're in the same window.
-  // We store the timestamp of the last successful verification.
-  // If the current time is in the same 30-second window, reject as replay.
-  const TOTP_STEP_MS = 30 * 1000
-  const lastWindow = Math.floor(lastUsedAt.getTime() / TOTP_STEP_MS)
-  const currentWindow = Math.floor(Date.now() / TOTP_STEP_MS)
-
-  return lastWindow === currentWindow
+export function verifyTotpToken(token: string, secret: string): boolean {
+  return checkTotpToken(token, secret).status === 'valid'
 }
 
 /**

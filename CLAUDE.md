@@ -83,7 +83,9 @@ All data operations go through the `DataProvider` interface, which abstracts whe
 - JWT session strategy with tokens in HTTP-only cookies
 - Session/Account models exist in the schema, but no Auth.js database adapter is used (credentials + JWT only)
 - `isActive` flag checked before login (soft delete mechanism)
-- `passwordChangedAt` field invalidates sessions after password change
+- `passwordChangedAt` field invalidates sessions after password change. A session token carries `signedInAt` and the `passwordChangedAt` value its sign-in was verified against; the jwt callback rejects it when `passwordChangedAt` is later than `signedInAt` or no longer equal to that value (a change that lands while a sign-in is in progress)
+- Two-factor (TOTP + recovery codes): `verifyAndConsumeSecondFactor()` in `src/lib/second-factor.ts` is where a code is accepted, for sign-in (`authorize()`) and for the re-authenticated actions under `/api/me/*`, `/api/admin/database/*` and project deletion. It verifies and uses the code up in one conditional write, so one code authorises one request. `User.totpLastUsedAt` holds the start of the time step of the last accepted TOTP code; only a code from a later step is accepted (RFC 6238 section 5.2). `checkSecondFactor()` is the look-only form for the login pre-check. New code that authorises something with a code should call it rather than `verifyTotpToken()`/`verifyRecoveryCode()`.
+- The login form calls `/api/auth/check-2fa` and `/api/auth/2fa/verify` first (readable errors), then `signIn`. `authorize()` enforces the same `auth/login` and `auth/2fa` limits on the same counters, because the sign-in callback can be posted to directly; a refused attempt throws a `CredentialsSignin` with `code: 'rate_limited'`
 
 **Protected routes:** All routes except `/api/auth/*`, `/api/branding`, `/api/webhooks/*`, the auth pages (`/login`, `/register`, `/forgot-password`, `/reset-password`, `/verify-email`, `/setup`) and `/invite/*`. For an unauthenticated request the proxy redirects a page to `/login?callbackUrl={path}` and answers an `/api/*` request with `401 {"error":"Unauthorized"}` (never a redirect). API requests carrying `X-MCP-API-Key` or `X-API-Key` pass the proxy; the route handler validates the key. The proxy only checks that the session cookie decodes: route handlers do the real check with `requireAuth()`.
 
@@ -121,7 +123,7 @@ Routes follow RESTful conventions in `src/app/api/`. Key categories:
 | Admin | `/api/admin/*` | Users, settings, database ops (requires `isSystemAdmin`) |
 | SSE | `/api/*/events` | Real-time updates for multi-tab/multi-user sync |
 
-**Rate limiting** (`src/lib/rate-limit.ts`): Database-backed. Key limits: login 10 failures/15min, register 5/hour, password change 5/15min (all limits are in `RATE_LIMITS`). `consumeRateLimit(identifier, endpoint)` checks and counts in one atomic statement; there is deliberately no check-only function. Every call counts, except on the login-style routes (`/api/auth/check-2fa`, `/api/auth/2fa/verify`), which pass `{ countOnly: 'failures' }` and call `refund()` on the result once the attempt has succeeded.
+**Rate limiting** (`src/lib/rate-limit.ts`): Database-backed. Key limits: login 10 failures/15min, register 5/hour, password change 5/15min (all limits are in `RATE_LIMITS`). `consumeRateLimit(identifier, endpoint)` checks and counts in one atomic statement; there is deliberately no check-only function. Every call counts, except in the sign-in path (`/api/auth/check-2fa`, `/api/auth/2fa/verify` and `authorize()` in `src/lib/auth.ts`, which share the `auth/login` and `auth/2fa` counters), which passes `{ countOnly: 'failures' }` and calls `refund()` on the result once the attempt has turned out not to be a failed guess.
 
 ### Real-time Events (SSE)
 
@@ -268,7 +270,9 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 - Project IDOR protection: All `/api/projects/[projectId]` routes verify membership via granular permissions
 - Password hashing: bcryptjs with 12 salt rounds
 - JWT sessions in HTTP-only cookies
-- Session invalidation on password change (passwordChangedAt field)
+- Session invalidation on password change (passwordChangedAt field); the change, reset and admin-reset routes also emit `user.updated` with `sessionInvalidated` so open tabs sign out at once
+- Sign-in attempts are rate limited at the sign-in callback itself, not only in the login form's pre-check routes
+- 2FA codes are single use: TOTP replay protection by time step, recovery codes consumed by compare-and-set; a malformed code is an invalid code (401), never an error
 - Soft delete with `isActive` flag (disabled users can't login)
 - Admin self-demotion and sole admin deletion prevention
 - Password reset tokens: SHA-256 hashed, rate limited per email+IP, constant-time responses to prevent enumeration
