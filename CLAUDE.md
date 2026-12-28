@@ -214,7 +214,7 @@ Schema in `prisma/schema.prisma`. Key models: User, Project, Ticket, Sprint, Lab
 Types generated to `@/generated/prisma/client`, re-exported with relations from `@/types/index.ts`.
 
 **Prisma 7 notes:**
-- The client needs a driver adapter. `createPrismaClient()` in `src/lib/prisma-client.ts` is the only place that builds one (node-postgres via `@prisma/adapter-pg`); `src/lib/db.ts`, `mcp/src/db.ts` and every script in `prisma/` and `scripts/` use it. Do not call `new PrismaClient()` directly.
+- The client needs a driver adapter. `createPrismaClient()` in `src/lib/prisma-client.ts` is the only place that builds one (node-postgres via `@prisma/adapter-pg`); `src/lib/db.ts` and every script in `prisma/` and `scripts/` use it (the MCP server has no database client). Do not call `new PrismaClient()` directly.
 - Import from `@/generated/prisma/client` (there is no index file). Client components must only use `import type` from it, or import enums from `@/generated/prisma/enums`.
 - Prisma no longer reads `.env`. Next.js and Vitest load it for the app and tests; `prisma.config.ts` loads it for the CLI; standalone scripts start with `import 'dotenv/config'`.
 - The connection URL is in `prisma.config.ts`, not `schema.prisma`.
@@ -400,7 +400,8 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 PUNT includes an MCP server for conversational ticket management. See `mcp/README.md` for full documentation.
 
 **Key points:**
-- Calls API endpoints (not direct Prisma) for real-time SSE updates
+- Calls API endpoints only (it has no database client; `src/lib/__tests__/mcp-api-only.test.ts` keeps it that way), for real-time SSE updates and the server's permission checks
+- A person named on a ticket (assignee, reporter) is looked up among the project's members, which any member's key can read
 - The API decides what a key's user may see: member tools show email addresses and the full user list only with a system admin's key; `add_member` takes an exact username or email address
 - `add_attachment` uploads for the ticket's project; file URLs need a session or `X-MCP-API-Key`
 - Per-user API keys via **Profile > MCP API Key** in web UI

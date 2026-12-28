@@ -1,4 +1,4 @@
-import { listUsers, type UserData } from './api-client.js'
+import type { UserData } from './api-client.js'
 import { errorResponse } from './utils.js'
 
 /**
@@ -10,7 +10,9 @@ export type ResolveUserResult =
   { user: UserData; error?: never } | { user?: never; error: ReturnType<typeof errorResponse> }
 
 /**
- * Resolve a user identifier by fuzzy-matching against:
+ * Resolve a user identifier by fuzzy-matching, over a list of accounts the
+ * caller has (`listUsers()`, which the server answers for a system admin's
+ * key only), against:
  * - Full display name
  * - First name (first word of display name)
  * - Last name (last word of display name)
@@ -20,17 +22,10 @@ export type ResolveUserResult =
  * If exactly one user matches, returns that user.
  * If multiple users match, returns an error listing the matches for clarification.
  * If no users match, returns a helpful error listing available users.
+ *
+ * A person on a ticket (assignee, reporter) is found among the project's
+ * members instead: `resolveMemberUserId` in tools/members.ts.
  */
-export async function resolveUser(identifier: string): Promise<ResolveUserResult> {
-  const usersResult = await listUsers()
-  if (usersResult.error) {
-    return { error: errorResponse(usersResult.error) }
-  }
-
-  return resolveUserAmong(usersResult.data ?? [], identifier)
-}
-
-/** The same matching as `resolveUser`, over a list the caller already has. */
 export function resolveUserAmong(users: UserData[], identifier: string): ResolveUserResult {
   const input = identifier.toLowerCase()
 

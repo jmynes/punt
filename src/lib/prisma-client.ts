@@ -18,8 +18,9 @@ export function resolveConnectionString(connectionString: string | undefined): s
  * Create a Prisma client backed by the node-postgres driver adapter.
  *
  * Prisma 7 has no built-in database driver: every client needs an adapter.
- * This is the one place that builds it, shared by the app (`src/lib/db.ts`),
- * the MCP server (`mcp/src/db.ts`) and the scripts in `prisma/` and `scripts/`.
+ * This is the one place that builds it, shared by the app (`src/lib/db.ts`)
+ * and the scripts in `prisma/` and `scripts/`. (The MCP server has no client:
+ * it goes through the API.)
  * Imports here are relative (no `@/` alias) so those callers can load it too.
  *
  * Prisma 7 no longer reads `.env` itself. Next.js and Vitest load it for the
@@ -38,8 +39,8 @@ export function createPrismaClient(
     // Prisma 6's behaviour (10s to get a connection, 5 minutes idle).
     connectionTimeoutMillis: 10_000,
     idleTimeoutMillis: 300_000,
-    // Idle pooled connections must not keep a finished script (or the MCP
-    // server after its client disconnects) alive for those 5 minutes.
+    // Idle pooled connections must not keep a finished script alive for
+    // those 5 minutes.
     allowExitOnIdle: true,
   })
   return new PrismaClient({ adapter })

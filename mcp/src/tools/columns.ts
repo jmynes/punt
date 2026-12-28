@@ -5,8 +5,9 @@ import {
   deleteColumn as apiDeleteColumn,
   listColumns as apiListColumns,
   updateColumn as apiUpdateColumn,
+  getProject,
+  listTickets,
 } from '../api-client.js'
-import { db } from '../db.js'
 import { errorResponse, escapeMarkdown, safeTableCell, textResponse } from '../utils.js'
 
 export function registerColumnTools(server: McpServer) {
@@ -18,26 +19,28 @@ export function registerColumnTools(server: McpServer) {
       projectKey: z.string().describe('Project key (e.g., PUNT)'),
     },
     async ({ projectKey }) => {
-      const project = await db.project.findUnique({
-        where: { key: projectKey.toUpperCase() },
-        select: {
-          id: true,
-          key: true,
-          name: true,
-          columns: {
-            select: {
-              id: true,
-              name: true,
-              order: true,
-              _count: { select: { tickets: true } },
-            },
-            orderBy: { order: 'asc' },
-          },
-        },
-      })
+      const upperKey = projectKey.toUpperCase()
 
-      if (!project) {
-        return errorResponse(`Project not found: ${projectKey}`)
+      // Through the API, as everything else: the server decides whether this
+      // key may see the project
+      const [projectResult, columnsResult, ticketsResult] = await Promise.all([
+        getProject(upperKey),
+        apiListColumns(upperKey),
+        listTickets(upperKey),
+      ])
+      const failed = projectResult.error ?? columnsResult.error ?? ticketsResult.error
+      if (failed) {
+        return errorResponse(failed)
+      }
+
+      const ticketCounts = new Map<string, number>()
+      for (const ticket of ticketsResult.data ?? []) {
+        ticketCounts.set(ticket.column.id, (ticketCounts.get(ticket.column.id) ?? 0) + 1)
+      }
+      const project = {
+        key: projectResult.data?.key ?? upperKey,
+        name: projectResult.data?.name ?? upperKey,
+        columns: [...(columnsResult.data ?? [])].sort((a, b) => a.order - b.order),
       }
 
       const lines: string[] = []
@@ -53,7 +56,7 @@ export function registerColumnTools(server: McpServer) {
         for (const col of project.columns) {
           // Escape user-controlled column name for safe table rendering
           lines.push(
-            `| ${col.order + 1} | ${safeTableCell(col.name, 30)} | ${col._count.tickets} |`,
+            `| ${col.order + 1} | ${safeTableCell(col.name, 30)} | ${ticketCounts.get(col.id) ?? 0} |`,
           )
         }
         lines.push('')
