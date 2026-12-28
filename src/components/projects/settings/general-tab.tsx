@@ -125,7 +125,9 @@ export function GeneralTab({ projectId, project }: GeneralTabProps) {
       {
         id: project.id,
         name: formData.name.trim(),
-        key: keyChanged ? formData.key.toUpperCase() : undefined,
+        // Only send the key when it changed (an explicit `undefined` used to
+        // erase the key in the projects store)
+        ...(keyChanged && { key: formData.key.toUpperCase() }),
         description: formData.description.trim() || null,
         color: formData.color,
       },

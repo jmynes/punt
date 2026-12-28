@@ -135,6 +135,21 @@ describe('useUpdateProject', () => {
     expect(showToast.success).toHaveBeenCalledWith('Project updated')
   })
 
+  it('keeps the project key when the save passes key: undefined', async () => {
+    // Project Settings > General sends `key: undefined` when only the name changed.
+    useProjectsStore.setState({
+      projects: [{ id: 'p1', name: 'Old', key: 'P', color: '#000', role: 'owner' }],
+    })
+    provider.updateProject.mockResolvedValue({ id: 'p1', name: 'New', key: 'P' })
+    const { result } = renderHook(() => useUpdateProject(), { wrapper })
+
+    result.current.mutate({ id: 'p1', name: 'New', key: undefined })
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(useProjectsStore.getState().projects[0]).toMatchObject({ name: 'New', key: 'P' })
+    expect(useProjectsStore.getState().getProjectByKey('P')?.id).toBe('p1')
+  })
+
   it('toasts on error', async () => {
     useProjectsStore.setState({
       projects: [{ id: 'p1', name: 'Old', key: 'P', color: '#000', role: 'owner' }],
