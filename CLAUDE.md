@@ -288,6 +288,7 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 | `src/lib/agent-attribution.ts` | `toAgentSummary()`, `withAgentSummary()`, `loadLiveAgentNames()` for activity/comment responses |
 | `src/lib/sprint-utils.ts` | `resolveSprintName()`, `getSprintNumberLabel()`, `alignSprintWindow()`, `isCompletedColumn()` |
 | `src/lib/sprint-number.ts` | Permanent per-project sprint numbers: `allocateSprintNumber()`, `backfillSprintNumbers()` |
+| `src/lib/ticket-number.ts` | Ticket number and column position for a new or moved-in ticket: `allocateTicketNumberAndOrder()` (locks the project row; use it for every allocation, never `max + 1` on its own) |
 | `src/lib/system-settings.ts` | Upload config, branding settings |
 | `src/lib/permissions/` | RBAC with 14 permissions across 7 categories |
 | `src/lib/email/` | Multi-provider email (SMTP, Resend, Console) |
