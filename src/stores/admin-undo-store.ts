@@ -91,6 +91,28 @@ export function withRedoneMembershipChanges(
   }
 }
 
+/**
+ * Split a user action by the outcome of its per-user requests, so an undo or
+ * redo that only partly succeeded neither loses nor repeats a user.
+ *
+ * @param action - The action that was being undone or redone
+ * @param failedUserIds - IDs of the users whose request failed
+ * @returns `applied` (users that succeeded) and `failed` (the rest); each is
+ *   null when it would hold no users, and the action itself when it holds all
+ */
+export function splitUserAction(
+  action: UserUndoAction,
+  failedUserIds: ReadonlySet<string>,
+): { applied: UserUndoAction | null; failed: UserUndoAction | null } {
+  const failedUsers = action.users.filter((user) => failedUserIds.has(user.id))
+  if (failedUsers.length === 0) return { applied: action, failed: null }
+  if (failedUsers.length === action.users.length) return { applied: null, failed: action }
+  return {
+    applied: { ...action, users: action.users.filter((user) => !failedUserIds.has(user.id)) },
+    failed: { ...action, users: failedUsers },
+  }
+}
+
 interface MemberRoleUndoAction {
   type: 'memberRoleChange'
   member: MemberRoleSnapshot
@@ -148,6 +170,24 @@ interface AdminUndoState {
   // Swap an action on the undo stack for an updated copy (e.g. after a redo
   // returned new server data that the next undo needs)
   replaceUndoAction: (current: AdminUndoAction, next: AdminUndoAction) => void
+
+  // Settle an undo() that could not be applied, or only partly. `action` is
+  // the entry undo() just moved to the redo stack: `failed` (the part that was
+  // not applied) goes back on the undo stack so it can be retried, and
+  // `applied` (null when nothing was) takes the entry's place on the redo stack.
+  restoreFailedUndo: (
+    action: AdminUndoAction,
+    applied: AdminUndoAction | null,
+    failed: AdminUndoAction,
+  ) => void
+
+  // The same for a redo(): `failed` goes back on the redo stack and `applied`
+  // takes the entry's place on the undo stack.
+  restoreFailedRedo: (
+    action: AdminUndoAction,
+    applied: AdminUndoAction | null,
+    failed: AdminUndoAction,
+  ) => void
 
   // Check if undo/redo is available
   canUndo: () => boolean
@@ -304,6 +344,32 @@ export const useAdminUndoStore = create<AdminUndoState>((set, get) => ({
     set((state) =>
       state.undoStack.includes(current)
         ? { undoStack: state.undoStack.map((action) => (action === current ? next : action)) }
+        : state,
+    )
+  },
+
+  restoreFailedUndo: (action, applied, failed) => {
+    set((state) =>
+      state.redoStack.includes(action)
+        ? {
+            redoStack: state.redoStack.flatMap((entry) =>
+              entry === action ? (applied ? [applied] : []) : [entry],
+            ),
+            undoStack: [...state.undoStack, failed],
+          }
+        : state,
+    )
+  },
+
+  restoreFailedRedo: (action, applied, failed) => {
+    set((state) =>
+      state.undoStack.includes(action)
+        ? {
+            undoStack: state.undoStack.flatMap((entry) =>
+              entry === action ? (applied ? [applied] : []) : [entry],
+            ),
+            redoStack: [...state.redoStack, failed],
+          }
         : state,
     )
   },
