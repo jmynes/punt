@@ -62,11 +62,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-import {
-  useAddAttachments,
-  useRemoveAttachment,
-  useUploadConfig,
-} from '@/hooks/queries/use-attachments'
+import { useAddAttachments, useUploadConfig } from '@/hooks/queries/use-attachments'
 import {
   useCreateLabel,
   useDeleteLabel,
@@ -78,6 +74,7 @@ import {
 import { useCtrlSave } from '@/hooks/use-ctrl-save'
 import { useCurrentUser, useProjectMembers } from '@/hooks/use-current-user'
 import { useHasPermission } from '@/hooks/use-permissions'
+import { deleteAttachments } from '@/lib/actions/attachment-undo'
 import { deleteTickets } from '@/lib/actions/delete-tickets'
 import { effectiveTicketChanges, recordTicketEdit } from '@/lib/actions/ticket-edits'
 import { hasChecklistItems } from '@/lib/markdown-checklist'
@@ -161,7 +158,7 @@ export function TicketDetailDrawer({ ticket, projectKey, onClose }: TicketDetail
   const { openCreateTicketWithData } = useUIStore()
   const currentUser = useCurrentUser()
   const members = useProjectMembers(projectId)
-  const { pushAttachmentAdd, pushAttachmentDelete } = useUndoStore()
+  const { pushAttachmentAdd } = useUndoStore()
 
   // API mutations
   const updateTicketMutation = useUpdateTicket()
@@ -169,7 +166,6 @@ export function TicketDetailDrawer({ ticket, projectKey, onClose }: TicketDetail
   const deleteLabelMutation = useDeleteLabel()
   const updateLabelMutation = useUpdateLabel()
   const addAttachmentsMutation = useAddAttachments()
-  const removeAttachmentMutation = useRemoveAttachment()
 
   // Get upload config for max attachments
   const { data: uploadConfig } = useUploadConfig()
@@ -365,6 +361,38 @@ export function TicketDetailDrawer({ ticket, projectKey, onClose }: TicketDetail
       }
     }
   }, [ticket?.id])
+
+  // Remove attachments that were already taken out of the list above. What the
+  // server does not remove is shown again, if the drawer is still on that ticket.
+  const removeAttachmentsWithUndo = async (
+    ticketId: string,
+    ticketKey: string,
+    removed: UploadedFileInfo[],
+  ) => {
+    const { failed } = await deleteAttachments(
+      projectId,
+      removed.map((a) => ({
+        projectId,
+        ticketId,
+        ticketKey,
+        attachment: {
+          id: a.id,
+          filename: a.filename,
+          originalName: a.originalName,
+          mimetype: a.mimetype,
+          size: a.size,
+          url: a.url,
+        },
+      })),
+      queryClient,
+    )
+    if (failed.length === 0 || prevTicketIdRef.current !== ticketId) return
+    const failedIds = new Set(failed.map((item) => item.attachment.id))
+    setTempAttachments((current) => [
+      ...current,
+      ...removed.filter((a) => failedIds.has(a.id) && !current.some((c) => c.id === a.id)),
+    ])
+  }
 
   // Focus specific field when drawer opens with focus request
   useEffect(() => {
@@ -1759,32 +1787,8 @@ export function TicketDetailDrawer({ ticket, projectKey, onClose }: TicketDetail
                             const ticketKey = `${projectKey}-${ticket.number}`
                             // Remove from local state immediately
                             setTempAttachments(tempAttachments.filter((a) => a.id !== fileId))
-
-                            showUndoRedoToast('error', {
-                              title: 'Attachment deleted',
-                              description: `"${removed.originalName}" from ${ticketKey}`,
-                            })
-
-                            pushAttachmentDelete(projectId, [
-                              {
-                                projectId,
-                                ticketId: ticket.id,
-                                ticketKey,
-                                attachment: {
-                                  id: removed.id,
-                                  filename: removed.filename,
-                                  originalName: removed.originalName,
-                                  mimetype: removed.mimetype,
-                                  size: removed.size,
-                                  url: removed.url,
-                                },
-                              },
-                            ])
-                            removeAttachmentMutation.mutate({
-                              projectId,
-                              ticketId: ticket.id,
-                              attachmentId: removed.id,
-                            })
+                            // Remove on the server; the undo entry is made of its answer
+                            removeAttachmentsWithUndo(ticket.id, ticketKey, [removed])
                           }
                         }}
                         layout="grid"
@@ -2066,42 +2070,11 @@ export function TicketDetailDrawer({ ticket, projectKey, onClose }: TicketDetail
         onConfirm={() => {
           if (!ticket) return
           const attachmentsToRemove = [...tempAttachments]
-          const count = attachmentsToRemove.length
 
           // Clear local state immediately
           setTempAttachments([])
-
-          showUndoRedoToast('error', {
-            title: `${count} attachment${count === 1 ? '' : 's'} removed`,
-            description: ticketKey,
-          })
-
-          // Push to undo store
-          pushAttachmentDelete(
-            projectId,
-            attachmentsToRemove.map((a) => ({
-              projectId,
-              ticketId: ticket.id,
-              ticketKey,
-              attachment: {
-                id: a.id,
-                filename: a.filename,
-                originalName: a.originalName,
-                mimetype: a.mimetype,
-                size: a.size,
-                url: a.url,
-              },
-            })),
-          )
-
-          // Delete all attachments from server
-          for (const attachment of attachmentsToRemove) {
-            removeAttachmentMutation.mutate({
-              projectId,
-              ticketId: ticket.id,
-              attachmentId: attachment.id,
-            })
-          }
+          // Remove on the server; the undo entry is made of its answer
+          removeAttachmentsWithUndo(ticket.id, ticketKey, attachmentsToRemove)
         }}
       />
 

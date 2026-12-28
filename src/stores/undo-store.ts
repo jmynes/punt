@@ -47,11 +47,18 @@ interface AttachmentInfo {
   url: string
 }
 
-interface AttachmentAction {
+export interface AttachmentAction {
   projectId: string
   ticketId: string
   ticketKey: string
   attachment: AttachmentInfo
+  /**
+   * The undo token the server answered the removal of this attachment with:
+   * what puts it back exactly as it was. Set on attachments that are removed
+   * right now (a delete, or an add that was undone); null when the server
+   * gave none.
+   */
+  undoToken?: string | null
 }
 
 export interface LinkAction {

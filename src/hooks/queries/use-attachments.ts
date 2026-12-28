@@ -61,6 +61,11 @@ export function useTicketAttachments(projectId: string, ticketId: string) {
   })
 }
 
+/**
+ * A file to attach, as POST /api/upload answered. Only `filename` identifies
+ * it to the server, which reads the size and type from the stored file; the
+ * rest is what demo mode shows, having no server.
+ */
 export interface AddAttachmentParams {
   filename: string
   originalName: string
@@ -70,7 +75,8 @@ export interface AddAttachmentParams {
 }
 
 /**
- * Add attachments to a ticket
+ * Add attachments to a ticket. (Removing one, and undoing that, is in
+ * `@/lib/actions/attachment-undo`: a removal leaves an undo entry.)
  */
 export function useAddAttachments() {
   const queryClient = useQueryClient()
@@ -121,79 +127,6 @@ export function useAddAttachments() {
     },
     onError: (err) => {
       showToast.error(err.message)
-    },
-  })
-}
-
-/**
- * Remove an attachment from a ticket
- */
-export function useRemoveAttachment() {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationFn: async ({
-      projectId,
-      ticketId,
-      attachmentId,
-    }: {
-      projectId: string
-      ticketId: string
-      attachmentId: string
-    }) => {
-      if (isDemoMode()) return {}
-      const res = await apiFetch(
-        `/api/projects/${projectId}/tickets/${ticketId}/attachments/${attachmentId}`,
-        {
-          method: 'DELETE',
-          headers: { 'X-Tab-Id': getTabId() },
-        },
-      )
-      if (!res.ok) {
-        const error = await res.json()
-        throw new Error(error.error || 'Failed to remove attachment')
-      }
-      return res.json()
-    },
-    onMutate: async ({ projectId, ticketId, attachmentId }) => {
-      // Cancel outgoing refetches
-      await queryClient.cancelQueries({
-        queryKey: attachmentKeys.forTicket(projectId, ticketId),
-      })
-
-      // Snapshot previous value
-      const previousAttachments = queryClient.getQueryData<AttachmentInfo[]>(
-        attachmentKeys.forTicket(projectId, ticketId),
-      )
-
-      // Optimistically remove the attachment
-      if (previousAttachments) {
-        queryClient.setQueryData<AttachmentInfo[]>(
-          attachmentKeys.forTicket(projectId, ticketId),
-          previousAttachments.filter((a) => a.id !== attachmentId),
-        )
-      }
-
-      return { previousAttachments }
-    },
-    onError: (err, { projectId, ticketId }, context) => {
-      // Rollback on error
-      if (context?.previousAttachments) {
-        queryClient.setQueryData(
-          attachmentKeys.forTicket(projectId, ticketId),
-          context.previousAttachments,
-        )
-      }
-      showToast.error(err.message)
-    },
-    onSettled: (_, __, { projectId, ticketId }) => {
-      queryClient.invalidateQueries({
-        queryKey: attachmentKeys.forTicket(projectId, ticketId),
-      })
-      // Also invalidate tickets query to update attachment count on board/backlog
-      queryClient.invalidateQueries({
-        queryKey: ticketKeys.byProject(projectId),
-      })
     },
   })
 }
