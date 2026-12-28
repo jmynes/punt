@@ -338,3 +338,119 @@ describe('entries shared between pages', () => {
     expect(useAdminUndoStore.getState().undoStack).toBe(before)
   })
 })
+
+/**
+ * A user was deleted: the entries about that user can only fail from now on,
+ * while everything else on the shared stacks is still good.
+ */
+describe('removeUserActions', () => {
+  const other: UserSnapshot = { ...user, id: 'u2', username: 'bob', name: 'Bob' }
+  const member = (userId: string, projectId = 'p1') => ({
+    membershipId: `m-${userId}`,
+    projectId,
+    userId,
+    userName: userId,
+    roleId: 'r1',
+    roleName: 'Member',
+  })
+  const roleChange = (userId: string) => ({
+    membershipId: `m-${userId}`,
+    userId,
+    userName: userId,
+    previousRoleId: 'r1',
+    previousRoleName: 'Member',
+    newRoleId: 'r2',
+    newRoleName: 'Admin',
+  })
+  /** Who each entry of a stack is about, e.g. "userDisable:u1,u2" */
+  const about = (stack: ReturnType<typeof useAdminUndoStore.getState>['undoStack']) =>
+    stack.map((action) => {
+      const ids =
+        'users' in action
+          ? action.users.map((u) => u.id)
+          : action.type === 'memberRoleChange'
+            ? [action.member.targetUserId]
+            : action.members.map((m) => m.userId)
+      return `${action.type}:${ids.join(',')}`
+    })
+
+  beforeEach(() => {
+    useAdminUndoStore.getState().clear()
+  })
+
+  it("drops the user's entries and keeps everybody else's, on both stacks", () => {
+    const store = useAdminUndoStore.getState()
+    store.pushUserDisable([other])
+    store.pushMemberRemove('p1', [member('u2')])
+    store.pushMemberRoleChange({ ...roleChange('u2'), projectId: 'p1', targetUserId: 'u2' })
+    store.pushUserMakeAdmin([user])
+    store.pushMemberAdd('p2', [member('u1', 'p2')])
+    store.pushMemberRoleChange({ ...roleChange('u1'), projectId: 'p1', targetUserId: 'u1' })
+    store.pushBulkMemberRoleChange('p1', [roleChange('u1')])
+    // Two of the deleted user's entries and one of the other user's were undone
+    useAdminUndoStore.getState().undo()
+    useAdminUndoStore.getState().undo()
+    useAdminUndoStore.getState().takeUndo((action) => action.type === 'memberRemove')
+
+    useAdminUndoStore.getState().removeUserActions('u1')
+
+    expect(about(useAdminUndoStore.getState().undoStack)).toEqual([
+      'userDisable:u2',
+      'memberRoleChange:u2',
+    ])
+    expect(about(useAdminUndoStore.getState().redoStack)).toEqual(['memberRemove:u2'])
+  })
+
+  it("takes the user out of a bulk entry and keeps the others' part", () => {
+    const store = useAdminUndoStore.getState()
+    store.pushUserDisable([user, other])
+    store.pushMemberRemove('p1', [member('u1'), member('u2')])
+    store.pushBulkMemberRoleChange('p1', [roleChange('u2'), roleChange('u1')])
+    store.pushMemberAdd('p1', [member('u1'), member('u2')])
+
+    useAdminUndoStore.getState().removeUserActions('u1')
+
+    expect(about(useAdminUndoStore.getState().undoStack)).toEqual([
+      'userDisable:u2',
+      'memberRemove:u2',
+      'bulkMemberRoleChange:u2',
+      'memberAdd:u2',
+    ])
+  })
+
+  it('leaves the stacks untouched when nothing concerns the user', () => {
+    const store = useAdminUndoStore.getState()
+    store.pushUserDisable([other])
+    store.pushMemberRemove('p1', [member('u2')])
+    const before = useAdminUndoStore.getState()
+
+    useAdminUndoStore.getState().removeUserActions('u1')
+
+    expect(useAdminUndoStore.getState().undoStack).toBe(before.undoStack)
+    expect(useAdminUndoStore.getState().redoStack).toBe(before.redoStack)
+  })
+})
+
+describe('removeAction', () => {
+  it('drops the entry from whichever stack holds it and nothing else', () => {
+    useAdminUndoStore.getState().clear()
+    const store = useAdminUndoStore.getState()
+    store.pushUserDisable([user])
+    store.pushUserEnable([user])
+    store.pushUserMakeAdmin([user])
+    const undone = useAdminUndoStore.getState().undo()
+    const [first, second] = useAdminUndoStore.getState().undoStack
+
+    useAdminUndoStore.getState().removeAction(first)
+    expect(useAdminUndoStore.getState().undoStack).toEqual([second])
+    expect(useAdminUndoStore.getState().redoStack).toEqual([undone])
+
+    useAdminUndoStore.getState().removeAction(undone as UserUndoAction)
+    expect(useAdminUndoStore.getState().redoStack).toEqual([])
+
+    // An entry that is on neither stack is ignored
+    const before = useAdminUndoStore.getState()
+    useAdminUndoStore.getState().removeAction(first)
+    expect(useAdminUndoStore.getState().undoStack).toBe(before.undoStack)
+  })
+})

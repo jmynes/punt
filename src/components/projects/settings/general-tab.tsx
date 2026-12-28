@@ -121,26 +121,20 @@ export function GeneralTab({ projectId, project }: GeneralTabProps) {
   const handleSave = useCallback(async () => {
     if (!canEditSettings) return
 
-    updateProject.mutate(
-      {
-        id: project.id,
-        name: formData.name.trim(),
-        // Only send the key when it changed (an explicit `undefined` used to
-        // erase the key in the projects store)
-        ...(keyChanged && { key: formData.key.toUpperCase() }),
-        description: formData.description.trim() || null,
-        color: formData.color,
-      },
-      {
-        onSuccess: () => {
-          // If key changed, redirect to new URL
-          if (keyChanged) {
-            router.replace(`/projects/${formData.key.toUpperCase()}/settings`)
-          }
-        },
-      },
-    )
-  }, [canEditSettings, project.id, formData, keyChanged, updateProject, router])
+    // A new key changes the URL of this page. Nothing navigates here: the
+    // project gets its new key in the store once the server has accepted it,
+    // and the settings shell follows it there. A refused change leaves the
+    // page, and what was typed, as they are.
+    updateProject.mutate({
+      id: project.id,
+      name: formData.name.trim(),
+      // Only send the key when it changed (an explicit `undefined` used to
+      // erase the key in the projects store)
+      ...(keyChanged && { key: formData.key.toUpperCase() }),
+      description: formData.description.trim() || null,
+      color: formData.color,
+    })
+  }, [canEditSettings, project.id, formData, keyChanged, updateProject])
 
   const handleDeleteConfirmed = useCallback(() => {
     if (!canDeleteProject) return

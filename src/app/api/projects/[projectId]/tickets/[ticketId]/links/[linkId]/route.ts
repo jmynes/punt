@@ -1,10 +1,17 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { handleApiError, notFoundError, validationError } from '@/lib/api-utils'
+import {
+  badRequestError,
+  handleApiError,
+  notFoundError,
+  uniqueConflictToNull,
+  validationError,
+} from '@/lib/api-utils'
 import { logTicketActivity } from '@/lib/audit'
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
+import { equivalentLinkWhere, lockTicketPair } from '@/lib/ticket-link-pair'
 import { INVERSE_LINK_TYPES, LINK_TYPE_LABELS, LINK_TYPES, type LinkType } from '@/types'
 
 const updateLinkSchema = z.object({
@@ -74,11 +81,34 @@ export async function PATCH(
     const isFromTicket = link.fromTicketId === ticketId
     const dbLinkType = isFromTicket ? newLinkType : INVERSE_LINK_TYPES[newLinkType]
 
-    // Update the link type
-    await db.ticketLink.update({
-      where: { id: linkId },
-      data: { linkType: dbLinkType },
-    })
+    // Update the link type, unless the pair already has that link: as another
+    // row of the same direction (the unique key would refuse it) or as the
+    // inverse stored from the other ticket (which no key sees). Checked under
+    // the same lock on the pair as creating a link, and answered the same way.
+    const updated = await uniqueConflictToNull(
+      db.$transaction(async (tx) => {
+        await lockTicketPair(tx, link.fromTicketId, link.toTicketId)
+
+        const sameLink = await tx.ticketLink.findFirst({
+          where: {
+            id: { not: linkId },
+            ...equivalentLinkWhere(link.fromTicketId, link.toTicketId, dbLinkType),
+          },
+          select: { id: true },
+        })
+        if (sameLink) return null
+
+        return tx.ticketLink.update({
+          where: { id: linkId },
+          data: { linkType: dbLinkType },
+          select: { id: true },
+        })
+      }),
+    )
+
+    if (!updated) {
+      return badRequestError('This link already exists')
+    }
 
     // Log activity
     const fromKey = `${link.fromTicket.project.key}-${link.fromTicket.number}`

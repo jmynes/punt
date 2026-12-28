@@ -394,9 +394,10 @@ describe('a conflicting row committed between a check and its insert', () => {
     })
     // The route checks that nobody else has the address, then gives it to the user
     afterQuery(
-      'user.findUnique',
+      'user.findFirst',
       () => other.user.update({ where: { id: USER_B }, data: { email } }),
-      (args) => (args as { where?: { email?: string } }).where?.email === email,
+      (args) =>
+        (args as { where?: { email?: { equals?: string } } }).where?.email?.equals === email,
     )
 
     const result = await VERIFY_EMAIL(jsonRequest('POST', { token })).then(read)
@@ -480,13 +481,16 @@ describe('a conflicting row committed between a check and its insert', () => {
 
       const result = await AVATAR_POST(request).then(read)
 
-      // The route writes the file before it updates the row: remove it
+      // The route writes the file before it updates the row, and removes it
+      // again when the update fails: nothing may be left of it on disk
       const avatarDir = path.join(process.cwd(), 'public', 'uploads', 'avatars')
-      for (const name of await readdir(avatarDir)) {
-        if (name.startsWith(`avatar-${VICTIM}-`)) await unlink(path.join(avatarDir, name))
-      }
+      const leftBehind = (await readdir(avatarDir)).filter((name) =>
+        name.startsWith(`avatar-${VICTIM}-`),
+      )
+      for (const name of leftBehind) await unlink(path.join(avatarDir, name))
       expect(interleave.fired).toBe(1)
       expect(result).toEqual(gone)
+      expect(leftBehind).toEqual([])
     })
 
     it('DELETE /api/me/avatar', async () => {
@@ -533,6 +537,29 @@ describe('a conflicting row committed between a check and its insert', () => {
 
       expect(interleave.fired).toBe(1)
       expect(result).toEqual(gone)
+    })
+
+    // The same code, another meaning: the ticket is still there, a label
+    // picked for it is not. That is a bad request, not a missing ticket.
+    it('PATCH ticket: a label picked for the ticket is deleted just before the write', async () => {
+      session.userId = ACTOR_ID
+      const LABEL = 'interleave-label'
+      await other.label.create({
+        data: { id: LABEL, name: 'doomed', color: '#123456', projectId: PROJECT_ID },
+      })
+      beforeQuery('ticket.update', () => other.label.delete({ where: { id: LABEL } }))
+
+      const result = await TICKET_PATCH(
+        jsonRequest('PATCH', { title: 'Renamed', labelIds: [LABEL] }),
+        projectParams({ ticketId: TICKET }),
+      ).then(read)
+
+      expect(interleave.fired).toBe(1)
+      expect(result).toEqual({
+        status: 400,
+        body: { error: 'One of the selected items no longer exists' },
+      })
+      expect((await other.ticket.findUnique({ where: { id: TICKET } }))?.title).toBe('One')
     })
 
     it('PATCH /api/projects/[projectId]/repository', async () => {

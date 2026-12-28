@@ -164,6 +164,13 @@ export function useCreateProject() {
 
 /**
  * Update a project
+ *
+ * The store is updated at once and put back if the request fails, except
+ * when the request changes the project key: that request is applied as a
+ * whole only once the server has accepted it. Pages find their project by
+ * the key in the URL, so a key that changes in the store sends them away
+ * from the project (see `ProjectSettingsShell`), and a refused change (the
+ * key is taken) would leave the user on another page than the form it failed in.
  */
 export function useUpdateProject() {
   const queryClient = useQueryClient()
@@ -189,12 +196,13 @@ export function useUpdateProject() {
       await queryClient.cancelQueries({ queryKey: projectKeys.all })
 
       const previousProjects = queryClient.getQueryData<ProjectSummary[]>(projectKeys.all)
-      const inStore = snapshotStoreProject(id)
+      const optimistic = data.key === undefined
+      const inStore = optimistic ? snapshotStoreProject(id) : null
 
-      // Optimistic update
-      updateProjectInStore(id, data)
+      // Optimistic update, unless the key changes (see above)
+      if (optimistic) updateProjectInStore(id, data)
 
-      return { previousProjects, inStore }
+      return { previousProjects, inStore, optimistic }
     },
     onError: (err, _, context) => {
       if (context?.previousProjects) {
@@ -208,7 +216,8 @@ export function useUpdateProject() {
       }
       showToast.error(err.message)
     },
-    onSuccess: () => {
+    onSuccess: (_, { id, ...data }, context) => {
+      if (!context?.optimistic) updateProjectInStore(id, data)
       showToast.success('Project updated')
     },
     onSettled: (_, __, variables) => {
@@ -223,11 +232,14 @@ export function useUpdateProject() {
 
 /**
  * Delete a project
+ *
+ * The project leaves the store only once the server has deleted it. A page
+ * that shows the project leaves for the dashboard when it is gone from the
+ * store, and a refused deletion (wrong confirmation password) must not do that.
  */
 export function useDeleteProject() {
   const queryClient = useQueryClient()
   const removeProject = useProjectsStore((s) => s.removeProject)
-  const restoreProjectInStore = useProjectsStore((s) => s.restoreProject)
 
   return useMutation({
     mutationFn: async ({
@@ -246,31 +258,18 @@ export function useDeleteProject() {
       await provider.deleteProject(id, reauth)
       return { success: true }
     },
-    onMutate: async ({ id }) => {
+    onMutate: async () => {
       await queryClient.cancelQueries({ queryKey: projectKeys.all })
-
-      const previousProjects = queryClient.getQueryData<ProjectSummary[]>(projectKeys.all)
-      const inStore = snapshotStoreProject(id)
-
-      // Optimistic update
-      removeProject(id)
-
-      return { previousProjects, inStore }
     },
-    onError: (err, _, context) => {
-      if (context?.previousProjects) {
-        queryClient.setQueryData(projectKeys.all, context.previousProjects)
-      }
-      // See useUpdateProject: nothing else puts the project back in the store
-      if (context?.inStore) {
-        restoreProjectInStore(context.inStore.project, context.inStore.index)
-      }
+    onError: (err) => {
       showToast.error(err.message)
     },
-    onSuccess: (_, { id }, context) => {
+    onSuccess: (_, { id }) => {
+      const key = snapshotStoreProject(id)?.project.key
+      removeProject(id)
       // The project is gone: so are its cached board, its query results and
       // the undo entries that could only fail now
-      forgetProjects([{ id, key: context?.inStore?.project.key }], queryClient)
+      forgetProjects([{ id, key }], queryClient)
       showToast.success('Project deleted')
     },
     onSettled: () => {

@@ -11,7 +11,12 @@ import {
   NotFoundError,
   UnauthorizedError,
 } from '@/lib/api-errors'
-import { handleApiError, isRecordNotFoundError, isUniqueConstraintError } from '@/lib/api-utils'
+import {
+  handleApiError,
+  isRecordNotFoundError,
+  isUniqueConstraintError,
+  missingRelatedRecord,
+} from '@/lib/api-utils'
 
 describe('typed API errors', () => {
   it.each([
@@ -149,6 +154,68 @@ describe('a write to a row that no longer exists (Prisma P2025)', () => {
     expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining('delete label'))
     consoleError.mockRestore()
     consoleWarn.mockRestore()
+  })
+
+  // The real errors come from the database in api-utils-missing-relation.db.test.ts
+  describe('missingRelatedRecord', () => {
+    const p2025 = (meta?: unknown) => Object.assign(new Error('x'), { code: 'P2025', meta })
+
+    it('is null when the row being written is the missing one', () => {
+      expect(missingRelatedRecord(recordNotFound)).toBeNull()
+      expect(
+        missingRelatedRecord(p2025({ modelName: 'Ticket', operation: 'an update' })),
+      ).toBeNull()
+      expect(
+        missingRelatedRecord(
+          p2025({ model: 'Ticket', relation: 'LabelToTicket', operation: 'a connect' }),
+        ),
+      ).toBeNull()
+      expect(
+        missingRelatedRecord(p2025({ model: 'Column', operation: 'a nested update' })),
+      ).toBeNull()
+    })
+
+    it('is null without metadata, and for other errors', () => {
+      expect(missingRelatedRecord(p2025())).toBeNull()
+      expect(missingRelatedRecord(p2025(null))).toBeNull()
+      expect(missingRelatedRecord(p2025('expectedRows'))).toBeNull()
+      expect(missingRelatedRecord({ code: 'P2002', meta: { expectedRows: 1 } })).toBeNull()
+      expect(missingRelatedRecord(new Error('x'))).toBeNull()
+      expect(missingRelatedRecord(null)).toBeNull()
+    })
+
+    it('recognises records that could not be connected', () => {
+      expect(missingRelatedRecord(p2025({ modelName: 'Ticket', expectedRows: 2 }))).toEqual({
+        what: 'record',
+        message: 'One of the selected items no longer exists',
+      })
+    })
+
+    it('names the model of a to-one connect, in words', () => {
+      const nested = (model: unknown) =>
+        missingRelatedRecord(p2025({ modelName: 'Ticket', model, operation: 'a nested connect' }))
+
+      expect(nested('User')?.message).toBe('The selected user no longer exists')
+      expect(nested('ProjectMember')?.message).toBe('The selected project member no longer exists')
+      expect(nested('')).toBeNull()
+      expect(nested(undefined)).toBeNull()
+    })
+
+    it('handleApiError answers it with 400 and leaves a trace', async () => {
+      const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+      const response = handleApiError(
+        p2025({ modelName: 'Ticket', model: 'Sprint', operation: 'a nested connect' }),
+        'update ticket',
+      )
+
+      expect(response.status).toBe(400)
+      expect(await response.json()).toEqual({ error: 'The selected sprint no longer exists' })
+      expect(consoleWarn).toHaveBeenCalledWith(
+        'Failed to update ticket: a related sprint no longer exists (P2025)',
+      )
+      consoleWarn.mockRestore()
+    })
   })
 
   it('handleApiError still answers 500 for other database errors', () => {

@@ -1,6 +1,20 @@
 import { QueryClient } from '@tanstack/react-query'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMockTicket } from '@/__tests__/utils/mocks'
+import { activityKeys } from '@/hooks/queries/use-activity'
+import { attachmentKeys } from '@/hooks/queries/use-attachments'
+import { burndownKeys } from '@/hooks/queries/use-burndown'
+import { chatKeys } from '@/hooks/queries/use-chat-sessions'
+import { commentKeys } from '@/hooks/queries/use-comments'
+import { labelKeys } from '@/hooks/queries/use-labels'
+import { availableUserKeys, memberKeys } from '@/hooks/queries/use-members'
+import { projectKeys } from '@/hooks/queries/use-projects'
+import { repositoryKeys } from '@/hooks/queries/use-repository'
+import { roleKeys } from '@/hooks/queries/use-roles'
+import { sprintKeys } from '@/hooks/queries/use-sprints'
+import { ticketLinkKeys } from '@/hooks/queries/use-ticket-links'
+import { columnKeys, ticketKeys } from '@/hooks/queries/use-tickets'
+import { permissionKeys } from '@/hooks/use-permissions'
 import { clearProjectCaches, forgetProjects, pruneProjectCaches } from '@/lib/project-cache'
 import { useAdminUndoStore } from '@/stores/admin-undo-store'
 import { useBacklogStore } from '@/stores/backlog-store'
@@ -230,6 +244,162 @@ describe('in-memory data of a project that is gone', () => {
         'repository/one',
         'sprints/project/ONE',
         'tickets/project/p1',
+      ])
+    })
+
+    // The project is looked for where each kind of key carries it, not
+    // anywhere in the key: a project key is a word like any other, and
+    // "USERS", "ME" or "PROJECT" also appear in keys as words.
+    describe('a project whose key is a word that query keys use', () => {
+      const unrelated: unknown[][] = [
+        ['admin', 'users'],
+        ['admin', 'users', '', 'name', 'asc', 'all', '', ''],
+        ['admin', 'user', 'ada', 'available-projects'],
+        ['admin', 'agents'],
+        ['admin', 'settings', 'roles'],
+        ['agents', 'me'],
+        ['user', 'ada'],
+        ['dashboard', 'stats'],
+        ['version', 'local'],
+        ['chat-sessions', 'detail', 's1'],
+        ['chat-sessions', 'list', undefined],
+        ['tickets', 'project', 'p1'],
+        ['tickets', 'search', 'p1', 'users'],
+        ['tickets', 'sprintHistory', 'p1', 't1'],
+        ['roles', 'defaults', 'p1'],
+        ['permissions', 'my', 'p1'],
+        ['ticketLinks', 'project', 'p1', 'ticket', 't1'],
+        ['labels', 'project', 'p1', 'label', 'l1', 'tickets'],
+        ['project', 'p1', 'members'],
+        ['projects'],
+      ]
+
+      it.each([
+        'USERS',
+        'ME',
+        'USER',
+        'AGENTS',
+        'ROLES',
+        'STATS',
+        'LOCAL',
+        'DETAIL',
+        'LIST',
+        'MY',
+        'SEARCH',
+        'DEFAULTS',
+        'TICKET',
+        'TICKETS',
+        'LABEL',
+        'MEMBERS',
+        'ADA',
+        'ASC',
+      ])('keeps the queries of other things when project %s is deleted', (key) => {
+        const queryClient = new QueryClient()
+        for (const queryKey of unrelated) queryClient.setQueryData(queryKey, [])
+        const before = cachedKeys(queryClient)
+
+        forgetProjects([{ id: 'p9', key }], queryClient)
+
+        expect(cachedKeys(queryClient)).toEqual(before)
+      })
+
+      it.each(['PROJECT', 'SETTINGS', 'ACTIVE'])(
+        'keeps them when project %s is deleted, apart from sprint queries',
+        (key) => {
+          const queryClient = new QueryClient()
+          for (const queryKey of unrelated) queryClient.setQueryData(queryKey, [])
+          // ['sprints', 'settings', x] reads as the settings of project x and
+          // as sprint x of the project keyed "settings": both are dropped
+          queryClient.setQueryData(['sprints', key.toLowerCase(), 'p1'], [])
+          queryClient.setQueryData(['sprints', 'p1', 's1'], {})
+          const before = cachedKeys(queryClient)
+
+          forgetProjects([{ id: 'p9', key }], queryClient)
+
+          expect(cachedKeys(queryClient)).toEqual(
+            before.filter((queryKey) => queryKey !== `sprints/${key.toLowerCase()}/p1`),
+          )
+        },
+      )
+
+      it('still removes the queries of that project, by id and by key', () => {
+        const queryClient = new QueryClient()
+        const own: unknown[][] = [
+          ['tickets', 'project', 'p9'],
+          ['tickets', 'project', 'users'],
+          ['repository', 'USERS'],
+          ['projects', 'Users'],
+          ['sprints', 'settings', 'users'],
+          ['sprints', 'users', 's1'],
+        ]
+        for (const queryKey of [...own, ...unrelated]) queryClient.setQueryData(queryKey, [])
+
+        forgetProjects([{ id: 'p9', key: 'USERS' }], queryClient)
+
+        expect(cachedKeys(queryClient)).toEqual(
+          unrelated.map((queryKey) => queryKey.join('/')).sort(),
+        )
+      })
+    })
+
+    it('removes every kind of query the app keeps for a project', () => {
+      // Built by the key factories the hooks use, for a project asked by id
+      // and by the key from the URL
+      const keysOf = (project: string): (readonly unknown[])[] => [
+        projectKeys.detail(project),
+        ['project', project, 'members'],
+        ticketKeys.byProject(project),
+        ticketKeys.detail(project, 't1'),
+        ticketKeys.search(project, 'bug'),
+        ticketKeys.sprintHistory(project, 't1'),
+        columnKeys.byProject(project),
+        labelKeys.byProject(project),
+        labelKeys.byProjectWithCounts(project),
+        labelKeys.ticketsByLabel(project, 'l1'),
+        memberKeys.byProject(project),
+        memberKeys.single(project, 'm1'),
+        [...availableUserKeys.byProject(project), 'ad'],
+        roleKeys.byProject(project),
+        roleKeys.single(project, 'r1'),
+        roleKeys.defaults(project),
+        sprintKeys.byProject(project),
+        sprintKeys.detail(project, 's1'),
+        sprintKeys.active(project),
+        sprintKeys.settings(project),
+        sprintKeys.nextNumber(project),
+        burndownKeys.bySprint(project, 's1', 'points'),
+        ticketLinkKeys.byTicket(project, 't1'),
+        permissionKeys.myPermissions(project),
+        chatKeys.list(project),
+        repositoryKeys.detail(project),
+        commentKeys.forTicket(project, 't1'),
+        attachmentKeys.forTicket(project, 't1'),
+        activityKeys.forTicket(project, 't1'),
+      ]
+      const queryClient = new QueryClient()
+      const kept = keysOf('p1')
+      for (const queryKey of [...kept, ...keysOf('p2'), ...keysOf('two')]) {
+        queryClient.setQueryData(queryKey, [])
+      }
+
+      forgetProjects([P2], queryClient)
+
+      expect(cachedKeys(queryClient)).toEqual(kept.map((queryKey) => queryKey.join('/')).sort())
+    })
+
+    it('removes a kind of query it does not know when the key names the project anywhere', () => {
+      // A query family added later is dropped rather than left behind
+      const queryClient = new QueryClient()
+      queryClient.setQueryData(['milestones', 'by-project', 'p2', 'open'], [])
+      queryClient.setQueryData(['milestones', 'by-project', 'p1', 'open'], [])
+      queryClient.setQueryData([{ scope: 'milestones' }, 'p2'], [])
+      queryClient.setQueryData([{ scope: 'milestones' }, 'p1'], [])
+
+      forgetProjects([P2], queryClient)
+
+      expect(cachedKeys(queryClient)).toEqual([
+        '[object Object]/p1',
+        'milestones/by-project/p1/open',
       ])
     })
 

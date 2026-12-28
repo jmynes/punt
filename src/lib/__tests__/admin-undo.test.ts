@@ -174,7 +174,7 @@ describe('applyAdminAction: member actions', () => {
   it('splits an entry when only some members could be restored', async () => {
     server((request) =>
       (request.body as { userId: string }).userId === 'bob'
-        ? json({ error: 'Cannot add disabled user to project' }, 400)
+        ? json({ error: 'Internal server error' }, 500)
         : json({ id: 'new' }),
     )
 
@@ -182,25 +182,24 @@ describe('applyAdminAction: member actions', () => {
 
     expect(membersOf(outcome.applied)).toEqual(['ada:new', 'cyd:new'])
     expect(membersOf(outcome.failed)).toEqual(['bob:m-bob'])
-    expect(outcome.message).toBe(
-      'Failed to undo for 1 of 3 members: Cannot add disabled user to project',
-    )
+    expect(outcome.removed).toBeNull()
+    expect(outcome.message).toBe('Failed to undo for 1 of 3 members: Internal server error')
   })
 
   it('keeps the entry whole when every request fails', async () => {
-    server(() => json({ error: 'Forbidden' }, 403))
+    server(() => json({ error: 'Service unavailable' }, 503))
     const removal = removeFrom('p1', 'ada', 'bob')
 
     const outcome = await applyAdminAction(removal, 'redo', 't')
 
     expect(outcome.applied).toBeNull()
     expect(outcome.failed).toEqual(removal)
-    expect(outcome.message).toBe('Failed to redo for 2 of 2 members: Forbidden')
+    expect(outcome.message).toBe('Failed to redo for 2 of 2 members: Service unavailable')
   })
 
   it('restores and re-applies roles in bulk, splitting on a partial failure', async () => {
     server((request) =>
-      request.url.endsWith('/m-bob') ? json({ error: 'Member not found' }, 404) : json({}),
+      request.url.endsWith('/m-bob') ? json({ error: 'Bad gateway' }, 502) : json({}),
     )
     const roles = bulkRoles('p1', 'ada', 'bob')
 
@@ -212,7 +211,7 @@ describe('applyAdminAction: member actions', () => {
     ])
     expect(membersOf(undone.applied)).toEqual(['ada:m-ada'])
     expect(membersOf(undone.failed)).toEqual(['bob:m-bob'])
-    expect(undone.message).toBe('Failed to undo for 1 of 2 members: Member not found')
+    expect(undone.message).toBe('Failed to undo for 1 of 2 members: Bad gateway')
 
     server(() => json({}))
     const redone = await applyAdminAction(roles, 'redo', 't')
@@ -236,14 +235,14 @@ describe('applyAdminAction: member actions', () => {
     expect(redone.message).toBe('Role updated to Admin (Ctrl+Z to undo)')
   })
 
-  it('reports a single role change the server refuses', async () => {
-    server(() => json({ error: 'Invalid role for this project' }, 400))
+  it('reports a single role change the server could not apply', async () => {
+    server(() => json({ error: 'Internal server error' }, 500))
     const change = singleRole('p2', 'bob')
 
     const outcome = await applyAdminAction(change, 'undo', 't')
 
-    expect(outcome).toMatchObject({ applied: null, failed: change })
-    expect(outcome.message).toBe('Failed to undo: Invalid role for this project')
+    expect(outcome).toMatchObject({ applied: null, failed: change, removed: null })
+    expect(outcome.message).toBe('Failed to undo: Internal server error')
   })
 
   it('counts a network error and an answer that is not JSON as failures', async () => {
@@ -263,5 +262,140 @@ describe('applyAdminAction: member actions', () => {
     const outcome = await applyAdminAction(removeFrom('p1', 'ada'), 'undo', 't')
 
     expect(membersOf(outcome.applied)).toEqual(['ada:m-ada'])
+  })
+})
+
+/**
+ * A failure is either worth a retry or final. Final: the server understood
+ * the request and refused it (the target is gone, is already in that state,
+ * the change is not allowed), which it will do again. Such a part is reported
+ * as `removed` so the entry does not stay on its stack and block older ones.
+ */
+describe('applyAdminAction: which failures can be retried', () => {
+  it.each([
+    [400, 'Cannot add disabled user to project'],
+    [403, 'Forbidden: Missing permission'],
+    [404, 'Member not found'],
+    [409, 'Conflict'],
+    [422, 'Unprocessable'],
+  ])('%i: the action is no longer applicable and is removed', async (status, error) => {
+    server(() => json({ error }, status))
+    const removal = removeFrom('p1', 'ada')
+
+    const outcome = await applyAdminAction(removal, 'undo', 't')
+
+    expect(outcome).toMatchObject({ applied: null, failed: null, removed: removal })
+    expect(outcome.message).toBe(
+      `This action could not be undone and was removed from history: ${error}`,
+    )
+  })
+
+  it.each([
+    [401, 'Unauthorized'],
+    [429, 'Too many requests. Please try again in 1 minute.'],
+    [500, 'Internal server error'],
+    [503, 'Service unavailable'],
+  ])('%i: the action is kept for a retry', async (status, error) => {
+    server(() => json({ error }, status))
+    const removal = removeFrom('p1', 'ada')
+
+    const outcome = await applyAdminAction(removal, 'undo', 't')
+
+    expect(outcome).toMatchObject({ applied: null, failed: removal, removed: null })
+    expect(outcome.message).toBe(`Failed to undo: ${error}`)
+  })
+
+  it('a network error: the action is kept for a retry', async () => {
+    mockApiFetch.mockRejectedValue(new TypeError('Failed to fetch'))
+    const removal = removeFrom('p1', 'ada')
+
+    const outcome = await applyAdminAction(removal, 'redo', 't')
+
+    expect(outcome).toMatchObject({ applied: null, failed: removal, removed: null })
+    expect(outcome.message).toBe('Failed to redo: could not reach the server')
+  })
+
+  it('says "redone" for a redo', async () => {
+    server(() => json({ error: 'Member not found' }, 404))
+
+    const outcome = await applyAdminAction(removeFrom('p1', 'ada'), 'redo', 't')
+
+    expect(outcome.message).toBe(
+      'This action could not be redone and was removed from history: Member not found',
+    )
+  })
+
+  it('sorts the members of a bulk entry into applied, kept and removed', async () => {
+    server((request) => {
+      const { userId } = request.body as { userId: string }
+      if (userId === 'bob') return json({ error: 'User not found' }, 404)
+      if (userId === 'cyd') return json({ error: 'Internal server error' }, 500)
+      if (userId === 'dee') return json({ error: 'Cannot add disabled user to project' }, 400)
+      return json({ id: 'new' })
+    })
+
+    const outcome = await applyAdminAction(
+      removeFrom('p1', 'ada', 'bob', 'cyd', 'dee'),
+      'undo',
+      't',
+    )
+
+    expect(membersOf(outcome.applied)).toEqual(['ada:new'])
+    expect(membersOf(outcome.failed)).toEqual(['cyd:m-cyd'])
+    expect(membersOf(outcome.removed)).toEqual(['bob:m-bob', 'dee:m-dee'])
+    expect(outcome.message).toBe(
+      '2 of 4 members could not be undone and were removed from history: User not found',
+    )
+  })
+
+  it('removes the members of a bulk role change whose membership is gone', async () => {
+    server((request) =>
+      request.url.endsWith('/m-bob') ? json({ error: 'Member not found' }, 404) : json({}),
+    )
+
+    const outcome = await applyAdminAction(bulkRoles('p1', 'ada', 'bob'), 'undo', 't')
+
+    expect(membersOf(outcome.applied)).toEqual(['ada:m-ada'])
+    expect(outcome.failed).toBeNull()
+    expect(membersOf(outcome.removed)).toEqual(['bob:m-bob'])
+    expect(outcome.message).toBe(
+      '1 of 2 members could not be undone and was removed from history: Member not found',
+    )
+  })
+
+  it('removes a single role change the server refuses', async () => {
+    server(() => json({ error: 'Invalid role for this project' }, 400))
+    const change = singleRole('p2', 'bob')
+
+    const outcome = await applyAdminAction(change, 'undo', 't')
+
+    expect(outcome).toMatchObject({ applied: null, failed: null, removed: change })
+  })
+
+  it('sorts the users of a user entry the same way', async () => {
+    const users = ['ada', 'bob', 'cyd'].map((id) => ({
+      id,
+      username: id,
+      name: id,
+      email: '',
+      isSystemAdmin: false,
+      isActive: true,
+    }))
+    const disable = action((s) => s.pushUserDisable(users))
+    server((request) => {
+      if (request.url.endsWith('/bob')) return json({ error: 'User not found' }, 404)
+      if (request.url.endsWith('/cyd')) return json({ error: 'Unauthorized' }, 401)
+      return json({})
+    })
+
+    const outcome = await applyAdminAction(disable, 'undo', 't')
+
+    const names = (a: AdminUndoAction | null) => (a && 'users' in a ? a.users.map((u) => u.id) : a)
+    expect(names(outcome.applied)).toEqual(['ada'])
+    expect(names(outcome.failed)).toEqual(['cyd'])
+    expect(names(outcome.removed)).toEqual(['bob'])
+    expect(outcome.message).toBe(
+      '1 of 3 users could not be undone and was removed from history: User not found',
+    )
   })
 })

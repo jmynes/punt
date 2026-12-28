@@ -17,7 +17,7 @@ vi.mock('file-type', async (importOriginal) => {
   }
 })
 
-import { checkUploadContent, startsLikeMarkupDocument } from '../upload-content'
+import { checkUploadContent, looksLikeText, startsLikeMarkupDocument } from '../upload-content'
 
 const DEFAULT_TYPES = UPLOAD_SAMPLES.map((sample) => sample.type)
 
@@ -158,6 +158,105 @@ describe('checkUploadContent', () => {
     ])('still refuses %s declared as text', async (_name, build, detected) => {
       expect(await check(build(), 'text/plain')).toEqual({ ok: false, detected })
       expect(await check(build(), 'text/csv')).toEqual({ ok: false, detected })
+    })
+  })
+
+  // The signatures of some allowed formats are short enough for ordinary
+  // text to begin with them too. Such a text is not a mislabelled image:
+  // relabelling is for real files, and a real file of these formats is not text.
+  describe('text that begins like the signature of an allowed format', () => {
+    const TEXT_WITH_ALLOWED_SIGNATURE: Array<[string, string]> = [
+      ['image/gif', 'GIF89a is a format that dates from 1989.\nIt is still everywhere.\n'],
+      ['image/gif', 'GIFT ideas for the team\n- a plant\n- a mug\n'],
+      ['application/pdf', '%PDF is how every PDF file begins\n'],
+      ['application/pdf', '%PDF-1.7 is the last version Adobe published itself.\nNotes follow.\n'],
+      ['image/webp', 'RIFFxxxxWEBP is the layout of the header\n'],
+      ['video/quicktime', 'Get free shipping on all orders this week\n'],
+      ['video/quicktime', 'The moov atom, explained\n'],
+      ['video/mp4', 'abcdftypisom and the other brands\n'],
+    ]
+
+    it.each(
+      TEXT_WITH_ALLOWED_SIGNATURE.flatMap(([signature, text]) =>
+        ['text/plain', 'text/csv'].map((type) => [text.split('\n')[0], type, signature] as const),
+      ),
+    )('keeps "%s" declared as %s (not %s)', async (firstLine, type) => {
+      const text = TEXT_WITH_ALLOWED_SIGNATURE.find(([, t]) => t.startsWith(firstLine))?.[1] ?? ''
+
+      expect(await check(text, type)).toEqual({ ok: true, type })
+    })
+
+    it('keeps text starting with "BM" as text too (a format that is not allowed)', async () => {
+      expect(await check('BM is short for bitmap\n', 'text/plain')).toEqual({
+        ok: true,
+        type: 'text/plain',
+      })
+    })
+
+    it('keeps UTF-16 text with a byte order mark that says GIF on its first line', async () => {
+      const utf16 = Buffer.concat([
+        Buffer.from([0xff, 0xfe]),
+        Buffer.from('GIF89a notes\n', 'utf16le'),
+      ])
+
+      expect(await check(utf16, 'text/plain')).toEqual({ ok: true, type: 'text/plain' })
+    })
+
+    it.each([
+      ['image/png', 'GIF89a is a format that dates from 1989.\n', 'image/gif'],
+      ['image/jpeg', '%PDF-1.7 is the last version Adobe published itself.\n', 'application/pdf'],
+      ['video/mp4', 'Get free shipping on all orders this week\n', 'video/quicktime'],
+    ])(
+      'refuses such a text declared as %s: it is no file of the format it begins like',
+      async (declared, text, detected) => {
+        expect(await check(text, declared)).toEqual({ ok: false, detected })
+      },
+    )
+
+    // The other way round: a real file is not text, whatever it was labelled
+    it.each(
+      UPLOAD_SAMPLES.filter(
+        (sample) => !sample.type.startsWith('text/') && !['doc', 'xls'].includes(sample.extension),
+      ).flatMap((sample) => ['text/plain', 'text/csv'].map((type) => [sample, type] as const)),
+    )('still stores a real $name labelled %s as what it is', async (sample, type) => {
+      expect(await check(await sample.build(), type)).toEqual({ ok: true, type: sample.type })
+    })
+
+    describe('PDF, the one allowed format a real file of which can be all text', () => {
+      const pdf = async () => {
+        const sample = UPLOAD_SAMPLES.find((candidate) => candidate.name === 'PDF')
+        return (await sample?.build()) as Buffer
+      }
+
+      it('the sample PDF is text from the first byte to the last', async () => {
+        expect(looksLikeText(await pdf())).toBe(true)
+      })
+
+      it('stores a PDF that is all text as a PDF: it has the structure of one', async () => {
+        expect(await check(await pdf(), 'text/plain')).toEqual({
+          ok: true,
+          type: 'application/pdf',
+        })
+      })
+
+      it('stores a PDF with the usual binary comment line as a PDF', async () => {
+        const text = (await pdf()).toString('latin1')
+        const binary = Buffer.from(text.replace('\n', '\n%\u00e2\u00e3\u00cf\u00d3\n'), 'latin1')
+
+        expect(await check(binary, 'text/plain')).toEqual({ ok: true, type: 'application/pdf' })
+      })
+
+      it('keeps a text that begins "%PDF-1.7" and has no PDF structure as text', async () => {
+        const notes = `%PDF-1.7\n${'A line of notes about the format.\n'.repeat(400)}`
+
+        expect(await check(notes, 'text/plain')).toEqual({ ok: true, type: 'text/plain' })
+      })
+
+      it('keeps a text that only mentions the end-of-file marker as text', async () => {
+        const notes = '%PDF files end with %%EOF, after the startxref keyword.\n'
+
+        expect(await check(notes, 'text/plain')).toEqual({ ok: true, type: 'text/plain' })
+      })
     })
   })
 
