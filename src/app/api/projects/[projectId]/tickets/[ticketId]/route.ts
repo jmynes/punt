@@ -329,6 +329,9 @@ export async function PATCH(
       if (watcherIds.length > 0) {
         await db.ticketWatcher.createMany({
           data: watcherIds.map((userId) => ({ ticketId, userId })),
+          // A concurrent request setting watchers (or an id listed twice)
+          // would otherwise fail the whole update on the unique key
+          skipDuplicates: true,
         })
       }
     }

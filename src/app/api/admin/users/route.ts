@@ -289,13 +289,17 @@ export async function POST(request: Request) {
       for (const project of projects) {
         const adminRole = project.roles[0]
         if (adminRole) {
-          await db.projectMember.create({
-            data: {
-              userId: user.id,
-              projectId: project.id,
-              roleId: adminRole.id,
-            },
-          })
+          // null: a project created at the same moment already added this
+          // new system admin (project creation adds every system admin)
+          await uniqueConflictToNull(
+            db.projectMember.create({
+              data: {
+                userId: user.id,
+                projectId: project.id,
+                roleId: adminRole.id,
+              },
+            }),
+          )
         }
       }
     }

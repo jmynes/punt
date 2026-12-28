@@ -268,14 +268,18 @@ export async function POST(request: Request) {
     if (otherSystemAdmins.length > 0) {
       // Create memberships one by one to get IDs for SSE events
       for (const admin of otherSystemAdmins) {
-        const membership = await db.projectMember.create({
-          data: {
-            userId: admin.id,
-            projectId: project.id,
-            roleId: adminRoleId,
-          },
-        })
-        adminMemberships.push({ id: membership.id, userId: admin.id })
+        // null: a concurrent request (that user's promotion to system admin
+        // adds them to every project) created the membership first
+        const membership = await uniqueConflictToNull(
+          db.projectMember.create({
+            data: {
+              userId: admin.id,
+              projectId: project.id,
+              roleId: adminRoleId,
+            },
+          }),
+        )
+        if (membership) adminMemberships.push({ id: membership.id, userId: admin.id })
       }
     }
 

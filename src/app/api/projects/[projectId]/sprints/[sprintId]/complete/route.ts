@@ -231,6 +231,9 @@ export async function POST(request: Request, { params }: RouteParams) {
               entryType: 'carried_over' as const,
               carriedFromSprintId: sprintId,
             })),
+            // A ticket update can add the same row between the read above
+            // and this insert; one row per ticket and sprint is all we need
+            skipDuplicates: true,
           })
         }
 

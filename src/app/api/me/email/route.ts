@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { uniqueConflictToNull } from '@/lib/api-utils'
+import {
+  isRecordNotFoundError,
+  recordNotFoundResponse,
+  uniqueConflictToNull,
+} from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { DEMO_USER, isDemoMode } from '@/lib/demo/demo-config'
@@ -225,6 +229,8 @@ export async function PATCH(request: Request) {
         return NextResponse.json({ error: 'Account disabled' }, { status: 403 })
       }
     }
+    // The row was deleted by another request after it was looked up
+    if (isRecordNotFoundError(error)) return recordNotFoundResponse()
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

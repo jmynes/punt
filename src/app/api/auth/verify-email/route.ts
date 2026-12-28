@@ -4,6 +4,7 @@ import {
   badRequestError,
   handleApiError,
   rateLimitExceeded,
+  uniqueConflictToNull,
   validationError,
 } from '@/lib/api-utils'
 import { db } from '@/lib/db'
@@ -135,19 +136,26 @@ export async function POST(request: Request) {
     }
 
     // Update user and delete tokens atomically
-    await db.$transaction([
-      db.user.update({
-        where: { id: verificationToken.userId },
-        data: {
-          email: verificationToken.email,
-          emailVerified: new Date(),
-        },
-      }),
-      // Delete all verification tokens for this user
-      db.emailVerificationToken.deleteMany({
-        where: { userId: verificationToken.userId },
-      }),
-    ])
+    const verified = await uniqueConflictToNull(
+      db.$transaction([
+        db.user.update({
+          where: { id: verificationToken.userId },
+          data: {
+            email: verificationToken.email,
+            emailVerified: new Date(),
+          },
+        }),
+        // Delete all verification tokens for this user
+        db.emailVerificationToken.deleteMany({
+          where: { userId: verificationToken.userId },
+        }),
+      ]),
+    )
+
+    if (!verified) {
+      // Another account took the address between the check above and this update
+      return badRequestError('Email address is already in use')
+    }
 
     return NextResponse.json({
       message: 'Email verified successfully',

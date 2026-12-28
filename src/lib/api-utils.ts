@@ -8,7 +8,9 @@ import { isApiError } from '@/lib/api-errors'
  *
  * A typed error from `@/lib/api-errors` (thrown by the auth helpers:
  * unauthenticated, forbidden, project not found) is answered with its own
- * status and message. Anything else is logged and answered with 500.
+ * status and message. A Prisma write to a row that no longer exists (`P2025`,
+ * see `isRecordNotFoundError`) is answered with 404. Anything else is logged
+ * and answered with 500.
  *
  * @param error - The caught error
  * @param action - Description of the action that failed (for logging)
@@ -17,6 +19,11 @@ import { isApiError } from '@/lib/api-errors'
 export function handleApiError(error: unknown, action: string): NextResponse {
   if (isApiError(error)) {
     return NextResponse.json({ error: error.message }, { status: error.status })
+  }
+  if (isRecordNotFoundError(error)) {
+    // Not a server fault, but worth a trace: a wrong id in our own code looks the same
+    console.warn(`Failed to ${action}: the record no longer exists (P2025)`)
+    return recordNotFoundResponse()
   }
   // Plain errors with the helpers' messages: kept for callers that still throw
   // them (and tests that mock the helpers with them).
@@ -30,6 +37,24 @@ export function handleApiError(error: unknown, action: string): NextResponse {
   }
   console.error(`Failed to ${action}:`, error)
   return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+}
+
+/**
+ * True when a Prisma `update`, `delete` or `...OrThrow` found no row (code
+ * `P2025`).
+ *
+ * Routes look a row up, answer 404 when it is missing, and then write to it.
+ * Another request can delete the row in between (two tabs deleting the same
+ * label, an undo racing a delete); the write then fails with `P2025`, which is
+ * the same "not found", only later. `handleApiError` answers it with 404.
+ */
+export function isRecordNotFoundError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2025'
+}
+
+/** The 404 for a row that was deleted between a route's check and its write. */
+export function recordNotFoundResponse(): NextResponse {
+  return NextResponse.json({ error: 'Not found: this item no longer exists' }, { status: 404 })
 }
 
 /**
