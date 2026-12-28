@@ -1,20 +1,27 @@
 'use client'
 
 import { useQueryClient } from '@tanstack/react-query'
-import { signOut, useSession } from 'next-auth/react'
+import { useSession } from 'next-auth/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { brandingKeys } from '@/hooks/queries/use-branding'
 import { availableUserKeys, memberKeys } from '@/hooks/queries/use-members'
+import { projectKeys } from '@/hooks/queries/use-projects'
 import { ticketKeys } from '@/hooks/queries/use-tickets'
+import { permissionKeys } from '@/hooks/use-permissions'
 import { getTabId } from '@/hooks/use-realtime'
 import { withBasePath } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
 import type { AgentEvent, BrandingEvent, MemberEvent, SettingsEvent, UserEvent } from '@/lib/events'
+import { handleUnauthorizedResponse, signOutToLogin } from '@/lib/session-expiry'
+import { showToast } from '@/lib/toast'
+import { useProjectsStore } from '@/stores/projects-store'
 
 // Reconnection config
 const INITIAL_RECONNECT_DELAY = 1000
 const MAX_RECONNECT_DELAY = 30000
 const RECONNECT_BACKOFF_MULTIPLIER = 2
+
+const USERS_EVENTS_PATH = '/api/users/events'
 
 export type RealtimeStatus = 'connecting' | 'connected' | 'disconnected' | 'error'
 
@@ -43,6 +50,7 @@ export function useRealtimeUsers(enabled = true): RealtimeStatus {
 
   const queryClient = useQueryClient()
   const { data: session, update: updateSession } = useSession()
+  const currentUserId = session?.user?.id
   const tabId = getTabId()
 
   const [status, setStatus] = useState<RealtimeStatus>(isDemo ? 'connected' : 'disconnected')
@@ -72,7 +80,7 @@ export function useRealtimeUsers(enabled = true): RealtimeStatus {
     cleanup()
     setStatus('connecting')
 
-    const eventSource = new EventSource(withBasePath('/api/users/events'))
+    const eventSource = new EventSource(withBasePath(USERS_EVENTS_PATH))
     eventSourceRef.current = eventSource
 
     eventSource.onopen = () => {
@@ -111,9 +119,14 @@ export function useRealtimeUsers(enabled = true): RealtimeStatus {
             window.dispatchEvent(new CustomEvent('punt:mcp-key-updated'))
           }
 
-          // If session was invalidated (e.g., admin reset password), sign out
-          if (data.changes?.sessionInvalidated && session?.user?.id === data.userId) {
-            signOut({ callbackUrl: withBasePath('/login') })
+          // The current user's session was rejected server-side (password reset by
+          // an admin, or the account was disabled): leave for the login page now
+          // instead of sitting on a UI whose every API call answers 401.
+          if (
+            currentUserId === data.userId &&
+            (data.changes?.sessionInvalidated || data.changes?.isActive === false)
+          ) {
+            signOutToLogin()
             return
           }
 
@@ -196,6 +209,34 @@ export function useRealtimeUsers(enabled = true): RealtimeStatus {
           queryClient.invalidateQueries({ queryKey: availableUserKeys.byProject(data.projectId) })
           // Also invalidate roles to update member counts
           queryClient.invalidateQueries({ queryKey: ['roles', 'project', data.projectId] })
+
+          // The change is about the current user: what they may do in the project
+          // (and whether they can see it at all) is different now, so refetch their
+          // own permissions and project list. Project pages redirect home once
+          // their project is gone from the list, as they do when it is deleted.
+          if (data.targetUserId === currentUserId) {
+            const project = useProjectsStore.getState().getProject(data.projectId)
+            queryClient.invalidateQueries({
+              queryKey: permissionKeys.myPermissions(data.projectId),
+            })
+            if (project) {
+              // Some views key the query by project key before the list has loaded
+              queryClient.invalidateQueries({
+                queryKey: permissionKeys.myPermissions(project.key),
+              })
+            }
+            queryClient.invalidateQueries({ queryKey: projectKeys.all })
+
+            // Tell a removed member why they are leaving the page. A deleted project
+            // takes its memberships with it; that is not a removal.
+            if (data.type === 'member.removed' && !data.projectDeleted) {
+              showToast.info(
+                project
+                  ? `You were removed from ${project.name}`
+                  : 'You were removed from a project',
+              )
+            }
+          }
         }
 
         // Handle agent events (name updated)
@@ -208,21 +249,17 @@ export function useRealtimeUsers(enabled = true): RealtimeStatus {
       }
     }
 
-    eventSource.onerror = (errorEvent) => {
+    eventSource.onerror = () => {
       if (!mountedRef.current) return
 
       eventSource.close()
       eventSourceRef.current = null
       setStatus('disconnected')
 
-      // Check if this might be an auth error (EventSource doesn't expose status codes directly)
-      // We'll use a heuristic: if we fail immediately after connecting, it's likely auth
-      // For a proper solution, the server could send an error event before closing
-      const target = errorEvent.target as EventSource
-      if (target.readyState === EventSource.CLOSED) {
-        // Connection was closed by server - might be 401
-        // We'll still try to reconnect but with longer delay
-      }
+      // EventSource does not expose status codes, so a dropped stream may be a 401
+      // (session rejected while the tab was idle). Let the session-expiry handler
+      // check; it signs out only if the session is really gone.
+      handleUnauthorizedResponse(USERS_EVENTS_PATH)
 
       // Schedule reconnection with exponential backoff
       const delay = reconnectDelayRef.current
@@ -237,7 +274,7 @@ export function useRealtimeUsers(enabled = true): RealtimeStatus {
         }
       }, delay)
     }
-  }, [tabId, queryClient, updateSession, cleanup, session?.user?.id])
+  }, [tabId, queryClient, updateSession, cleanup, currentUserId])
 
   // Effect to manage connection lifecycle
   useEffect(() => {

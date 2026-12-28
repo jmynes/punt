@@ -128,15 +128,19 @@ Events are broadcast via Server-Sent Events for multi-tab/multi-user sync.
 - `ticket.created`, `ticket.updated`, `ticket.moved`, `ticket.deleted`
 - `ticket.link.created`, `ticket.link.deleted` - Ticket relationship changes
 - `label.created`, `label.deleted`
+- `sprint.created`, `sprint.updated`, `sprint.started`, `sprint.completed`, `sprint.reopened`, `sprint.deleted` - All but `sprint.created` also refetch tickets (tickets move between sprints server-side and embed their sprint's name/status)
+- `column.created`, `column.updated`, `column.deleted`, `column.reordered` - Board column changes (`column.deleted` also refetches tickets, which move to another column)
 - `project.created`, `project.updated`, `project.deleted`
-- `member.added`, `member.removed`, `member.role.updated` - Project membership changes
-- `user.updated`
+- `member.added`, `member.removed`, `member.role.updated` - Project membership changes. When the target is the current user, their own permissions and project list are refetched; a removed member is redirected off the project pages
+- `user.updated` - `isActive: false` or `sessionInvalidated` for the current user signs that tab out
 - `branding.updated` - Logo/app name changes
 - `database.wiped` - Full database wipe or import (forces sign out on all tabs)
 - `database.projects.wiped` - All projects wiped (invalidates all queries)
 
 **Key files:**
-- `src/lib/events.ts` - In-memory event emitter with `subscribeToProject()`, `emitTicketEvent()`, `emitProjectEvent()`, `emitLabelEvent()`, `emitMemberEvent()`, `emitDatabaseEvent()`
+- `src/lib/events.ts` - In-memory event emitter with `subscribeToProject()`, `emitTicketEvent()`, `emitProjectEvent()`, `emitLabelEvent()`, `emitSprintEvent()`, `emitColumnEvent()`, `emitMemberEvent()`, `emitDatabaseEvent()`
+- `src/hooks/use-realtime.ts` (per-project stream), `src/hooks/use-realtime-projects.ts` (project list), `src/hooks/use-realtime-users.ts` (users, members, branding) - Client handlers
+- `src/lib/session-expiry.ts` - Rejected-session handling: `apiFetch` reports every 401 to `handleUnauthorizedResponse()`, which checks `/api/auth/session` and, if the session is really gone, signs out and redirects to `/login?callbackUrl=<current path>` (a 401 for a wrong confirmation password leaves the session alone). `signOutToLogin()` is the shared exit for the SSE notices above and for a session that comes back without a user (`RealtimeUsersProvider`)
 - Events include `tabId` (via `X-Tab-Id` header) to skip echoing back to originating client
 - 30-second keepalive comments prevent connection timeout
 - `X-Accel-Buffering: no` header disables nginx buffering
@@ -282,7 +286,8 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 | Module | Purpose |
 |--------|---------|
 | `src/lib/api-utils.ts` | API response helpers (`handleApiError`, `validationError`, `notFoundError`) |
-| `src/lib/base-path.ts` | Subpath deployment support: `withBasePath()`, `apiFetch()`, `assetUrl()` |
+| `src/lib/base-path.ts` | Subpath deployment support: `withBasePath()`, `apiFetch()` (also reports 401s, see `setUnauthorizedListener()`), `assetUrl()` |
+| `src/lib/session-expiry.ts` | `handleUnauthorizedResponse()`, `signOutToLogin()`: send a tab whose session was rejected to the login page |
 | `src/lib/prisma-selects.ts` | Shared select clauses, `transformTicket()` |
 | `src/lib/serve-upload.ts` | Request-time serving of `public/uploads` (used by `src/app/uploads/[...path]/route.ts`; `next start` only serves files present at startup) |
 | `src/lib/agent-attribution.ts` | `toAgentSummary()`, `withAgentSummary()`, `loadLiveAgentNames()` for activity/comment responses |

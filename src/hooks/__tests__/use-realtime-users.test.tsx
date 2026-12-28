@@ -1,0 +1,272 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, renderHook, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FakeEventSource } from '@/__tests__/utils/fake-event-source'
+import { availableUserKeys, memberKeys } from '@/hooks/queries/use-members'
+import { projectKeys, useProjects } from '@/hooks/queries/use-projects'
+import { permissionKeys } from '@/hooks/use-permissions'
+import { getDataProvider } from '@/lib/data-provider'
+import { handleUnauthorizedResponse, signOutToLogin } from '@/lib/session-expiry'
+import { showToast } from '@/lib/toast'
+import { useProjectsStore } from '@/stores/projects-store'
+import { getTabId } from '../use-realtime'
+import { useRealtimeUsers } from '../use-realtime-users'
+
+const ME = 'user-me'
+const SOMEONE_ELSE = 'user-other'
+const P = 'p1'
+const OTHER_TAB = 'some-other-tab'
+
+const updateSession = vi.fn()
+vi.mock('next-auth/react', () => ({
+  useSession: () => ({ data: { user: { id: 'user-me' } }, update: updateSession }),
+  signOut: vi.fn().mockResolvedValue(undefined),
+}))
+vi.mock('@/lib/session-expiry', () => ({
+  signOutToLogin: vi.fn().mockResolvedValue(undefined),
+  handleUnauthorizedResponse: vi.fn().mockResolvedValue(undefined),
+}))
+vi.mock('@/lib/data-provider', () => ({ getDataProvider: vi.fn() }))
+vi.mock('@/lib/toast', () => ({
+  showToast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
+}))
+
+const project = {
+  id: P,
+  name: 'Punt Development',
+  key: 'PUNT',
+  color: '#f59e0b',
+  description: null,
+}
+
+function makeClient() {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+}
+
+// One client per test (created in beforeEach); the wrapper is a module-level
+// component so React keeps a stable identity for it.
+let queryClient: QueryClient
+
+function Wrapper({ children }: { children: ReactNode }) {
+  return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+}
+
+/** Mount useRealtimeUsers and return what the handler invalidated. */
+function connect() {
+  const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+  renderHook(() => useRealtimeUsers(true), { wrapper: Wrapper })
+  const source = FakeEventSource.latest()
+  act(() => source.emit({ type: 'connected', listenerId: ME }))
+  return {
+    source,
+    queryClient,
+    invalidated: () => invalidate.mock.calls.map(([filters]) => filters?.queryKey),
+  }
+}
+
+const memberEvent = (
+  type: 'member.added' | 'member.removed' | 'member.role.updated',
+  targetUserId: string,
+  tabId: string | undefined = OTHER_TAB,
+) => ({
+  type,
+  memberId: 'm1',
+  targetUserId,
+  projectId: P,
+  userId: 'admin-1',
+  tabId,
+  timestamp: 1,
+})
+
+const userEvent = (userId: string, changes: Record<string, unknown>) => ({
+  type: 'user.updated',
+  userId,
+  tabId: OTHER_TAB,
+  timestamp: 1,
+  changes,
+})
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  FakeEventSource.reset()
+  vi.stubGlobal('EventSource', FakeEventSource)
+  queryClient = makeClient()
+  useProjectsStore.setState({ projects: [project as never], isLoading: false, error: null })
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('useRealtimeUsers', () => {
+  it('subscribes to the user event stream', () => {
+    const { source } = connect()
+    expect(source.url).toBe('/api/users/events')
+  })
+
+  describe('member events about the current user', () => {
+    it("a role change refetches the user's own permissions and project list", () => {
+      const { source, invalidated } = connect()
+
+      act(() => source.emit(memberEvent('member.role.updated', ME)))
+
+      expect(invalidated()).toContainEqual(permissionKeys.myPermissions(P))
+      expect(invalidated()).toContainEqual(projectKeys.all)
+      // unchanged: member list, available users and roles are refreshed too
+      expect(invalidated()).toContainEqual(memberKeys.byProject(P))
+      expect(invalidated()).toContainEqual(availableUserKeys.byProject(P))
+    })
+
+    it('covers permission queries keyed by project key as well as by id', () => {
+      const { source, invalidated } = connect()
+
+      act(() => source.emit(memberEvent('member.role.updated', ME)))
+
+      expect(invalidated()).toContainEqual(permissionKeys.myPermissions('PUNT'))
+    })
+
+    it('removal refetches permissions and projects and tells the user', () => {
+      const { source, invalidated } = connect()
+
+      act(() => source.emit(memberEvent('member.removed', ME)))
+
+      expect(invalidated()).toContainEqual(permissionKeys.myPermissions(P))
+      expect(invalidated()).toContainEqual(projectKeys.all)
+      expect(showToast.info).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(showToast.info).mock.calls[0][0]).toContain('Punt Development')
+    })
+
+    it('removal takes the project out of the projects store (project pages then redirect home)', async () => {
+      const provider = { getProjects: vi.fn().mockResolvedValue([project]) }
+      vi.mocked(getDataProvider).mockReturnValue(provider as never)
+      renderHook(
+        () => {
+          useProjects()
+          useRealtimeUsers(true)
+        },
+        { wrapper: Wrapper },
+      )
+      await waitFor(() => expect(provider.getProjects).toHaveBeenCalledTimes(1))
+      expect(useProjectsStore.getState().getProjectByKey('PUNT')).toBeDefined()
+
+      // The server no longer lists the project for this user
+      provider.getProjects.mockResolvedValue([])
+      act(() => FakeEventSource.latest().emit(memberEvent('member.removed', ME)))
+
+      await waitFor(() =>
+        expect(useProjectsStore.getState().getProjectByKey('PUNT')).toBeUndefined(),
+      )
+    })
+
+    it('says nothing when the membership ended because the project was deleted', () => {
+      const { source, invalidated } = connect()
+
+      act(() => source.emit({ ...memberEvent('member.removed', ME), projectDeleted: true }))
+
+      expect(invalidated()).toContainEqual(projectKeys.all)
+      expect(showToast.info).not.toHaveBeenCalled()
+    })
+
+    it('being added to a project refetches the project list', () => {
+      const { source, invalidated } = connect()
+
+      act(() => source.emit(memberEvent('member.added', ME)))
+
+      expect(invalidated()).toContainEqual(projectKeys.all)
+      expect(invalidated()).toContainEqual(permissionKeys.myPermissions(P))
+      expect(showToast.info).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('member events about somebody else', () => {
+    it.each(['member.added', 'member.removed', 'member.role.updated'] as const)(
+      '%s refreshes member data but not own permissions or projects',
+      (type) => {
+        const { source, invalidated } = connect()
+
+        act(() => source.emit(memberEvent(type, SOMEONE_ELSE)))
+
+        expect(invalidated()).toContainEqual(memberKeys.byProject(P))
+        expect(invalidated()).not.toContainEqual(permissionKeys.myPermissions(P))
+        expect(invalidated()).not.toContainEqual(projectKeys.all)
+        expect(showToast.info).not.toHaveBeenCalled()
+      },
+    )
+  })
+
+  it('ignores a member event that this tab caused (X-Tab-Id echo)', () => {
+    const { source, invalidated } = connect()
+
+    act(() => source.emit(memberEvent('member.removed', ME, getTabId())))
+
+    expect(invalidated()).toEqual([])
+    expect(showToast.info).not.toHaveBeenCalled()
+  })
+
+  describe('rejected sessions', () => {
+    it('signs the current user out when their account is disabled', () => {
+      const { source } = connect()
+
+      act(() => source.emit(userEvent(ME, { isActive: false })))
+
+      expect(signOutToLogin).toHaveBeenCalledTimes(1)
+    })
+
+    it('signs the current user out when their session is invalidated', () => {
+      const { source } = connect()
+
+      act(() => source.emit(userEvent(ME, { sessionInvalidated: true })))
+
+      expect(signOutToLogin).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not sign out when another user is disabled or the current user is re-enabled', () => {
+      const { source } = connect()
+
+      act(() => source.emit(userEvent(SOMEONE_ELSE, { isActive: false })))
+      act(() => source.emit(userEvent(SOMEONE_ELSE, { sessionInvalidated: true })))
+      act(() => source.emit(userEvent(ME, { isActive: true })))
+
+      expect(signOutToLogin).not.toHaveBeenCalled()
+    })
+
+    it('checks the session when the event stream fails (the server may have answered 401)', () => {
+      const { source } = connect()
+
+      act(() => source.fail())
+
+      expect(handleUnauthorizedResponse).toHaveBeenCalledWith('/api/users/events')
+    })
+  })
+
+  describe('events that already propagated', () => {
+    it('refreshes the session when a profile name or avatar changes', () => {
+      const { source } = connect()
+
+      act(() => source.emit(userEvent(SOMEONE_ELSE, { name: 'New Name' })))
+
+      expect(updateSession).toHaveBeenCalledTimes(1)
+    })
+
+    it("patches the admin user list cache with another user's changes", () => {
+      const { source, queryClient } = connect()
+      queryClient.setQueryData(
+        ['admin', 'users', {}],
+        [
+          { id: SOMEONE_ELSE, isActive: true },
+          { id: 'u3', isActive: true },
+        ],
+      )
+
+      act(() => source.emit(userEvent(SOMEONE_ELSE, { isActive: false })))
+
+      expect(queryClient.getQueryData(['admin', 'users', {}])).toEqual([
+        { id: SOMEONE_ELSE, isActive: false },
+        { id: 'u3', isActive: true },
+      ])
+    })
+  })
+})

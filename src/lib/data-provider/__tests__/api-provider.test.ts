@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { setUnauthorizedListener } from '@/lib/base-path'
 import { APIDataProvider } from '../api-provider'
 
 // withBasePath is kept real (NEXT_PUBLIC_BASE_PATH is empty in tests, so it
@@ -63,6 +64,20 @@ describe('APIDataProvider.fetchJson (via getProjects)', () => {
   it('throws an HTTP <status> error when the error body has no error field', async () => {
     fetchMock.mockImplementation(async () => jsonResponse({}, 503))
     await expect(new APIDataProvider().getProjects()).rejects.toThrow('HTTP 503')
+  })
+})
+
+describe('APIDataProvider rejected session', () => {
+  it('reports a 401 to the unauthorized listener (same path as apiFetch)', async () => {
+    const listener = vi.fn()
+    setUnauthorizedListener(listener)
+    fetchMock.mockImplementation(async () => jsonResponse({ error: 'Unauthorized' }, 401))
+    try {
+      await expect(new APIDataProvider().getProjects()).rejects.toThrow('Unauthorized')
+      expect(listener).toHaveBeenCalledWith('/api/projects')
+    } finally {
+      setUnauthorizedListener(null)
+    }
   })
 })
 

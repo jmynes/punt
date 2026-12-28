@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('next-auth/react', () => ({
   SessionProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -17,7 +17,12 @@ vi.mock('@/hooks/use-dynamic-favicon', () => ({
 }))
 
 vi.mock('@/lib/demo', () => ({
-  isDemoMode: () => false,
+  isDemoMode: vi.fn(() => false),
+}))
+
+vi.mock('@/lib/session-expiry', () => ({
+  signOutToLogin: vi.fn(),
+  handleUnauthorizedResponse: vi.fn(),
 }))
 
 vi.mock('@/components/demo', () => ({
@@ -27,9 +32,13 @@ vi.mock('@/components/demo', () => ({
 import { signOut, useSession } from 'next-auth/react'
 import { Providers } from '@/components/providers'
 import { useRealtimeUsers } from '@/hooks/use-realtime-users'
+import { apiFetch } from '@/lib/base-path'
+import { isDemoMode } from '@/lib/demo'
+import { handleUnauthorizedResponse, signOutToLogin } from '@/lib/session-expiry'
 
 const mockUseSession = useSession as ReturnType<typeof vi.fn>
 const mockSignOut = vi.mocked(signOut)
+const mockSignOutToLogin = vi.mocked(signOutToLogin)
 const mockUseRealtimeUsers = vi.mocked(useRealtimeUsers)
 
 const validSession = {
@@ -59,15 +68,16 @@ describe('Providers - invalidated session', () => {
 
     renderProviders()
 
-    expect(mockSignOut).toHaveBeenCalledTimes(1)
-    expect(mockSignOut).toHaveBeenCalledWith({ callbackUrl: '/login' })
+    // Through the shared session-expiry exit (sign out, then /login?callbackUrl=...)
+    expect(mockSignOutToLogin).toHaveBeenCalledTimes(1)
+    expect(mockSignOut).not.toHaveBeenCalled()
     expect(mockUseRealtimeUsers).toHaveBeenLastCalledWith(false)
   })
 
   it('signs out when a valid session becomes invalidated on a later refresh', () => {
     mockUseSession.mockReturnValue({ data: validSession, status: 'authenticated' })
     const { rerender } = renderProviders()
-    expect(mockSignOut).not.toHaveBeenCalled()
+    expect(mockSignOutToLogin).not.toHaveBeenCalled()
 
     mockUseSession.mockReturnValue({
       data: { user: null, expires: validSession.expires },
@@ -79,7 +89,7 @@ describe('Providers - invalidated session', () => {
       </Providers>,
     )
 
-    expect(mockSignOut).toHaveBeenCalledTimes(1)
+    expect(mockSignOutToLogin).toHaveBeenCalledTimes(1)
   })
 
   it('leaves a valid session alone', () => {
@@ -88,7 +98,7 @@ describe('Providers - invalidated session', () => {
     renderProviders()
 
     expect(screen.getByText('app content')).toBeInTheDocument()
-    expect(mockSignOut).not.toHaveBeenCalled()
+    expect(mockSignOutToLogin).not.toHaveBeenCalled()
     expect(mockUseRealtimeUsers).toHaveBeenLastCalledWith(true)
   })
 
@@ -99,6 +109,42 @@ describe('Providers - invalidated session', () => {
     mockUseSession.mockReturnValue({ data: undefined, status: 'loading' })
     renderProviders()
 
-    expect(mockSignOut).not.toHaveBeenCalled()
+    expect(mockSignOutToLogin).not.toHaveBeenCalled()
+  })
+})
+
+describe('Providers - 401 responses', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(isDemoMode).mockReturnValue(false)
+    mockUseSession.mockReturnValue({ data: validSession, status: 'authenticated' })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async () => new Response('{}', { status: 401 })),
+    )
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('passes every 401 seen by apiFetch to the session-expiry handler while mounted', async () => {
+    const { unmount } = renderProviders()
+
+    await apiFetch('/api/projects/PUNT/tickets')
+    expect(handleUnauthorizedResponse).toHaveBeenCalledTimes(1)
+    expect(handleUnauthorizedResponse).toHaveBeenCalledWith('/api/projects/PUNT/tickets')
+
+    unmount()
+    await apiFetch('/api/projects')
+    expect(handleUnauthorizedResponse).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not listen for 401s in demo mode', async () => {
+    vi.mocked(isDemoMode).mockReturnValue(true)
+    renderProviders()
+
+    await apiFetch('/api/projects')
+
+    expect(handleUnauthorizedResponse).not.toHaveBeenCalled()
   })
 })

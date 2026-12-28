@@ -207,6 +207,9 @@ export interface MemberEvent {
   userId: string // The user who made the change
   tabId?: string // Optional tab ID for self-skip
   timestamp: number
+  // Set on member.removed when the whole project was deleted (the membership
+  // went with it), so clients can tell that apart from being removed
+  projectDeleted?: boolean
   changes?: {
     roleId?: string
     roleName?: string

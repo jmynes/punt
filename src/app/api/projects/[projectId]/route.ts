@@ -364,6 +364,7 @@ export async function DELETE(
         userId: user.id,
         tabId,
         timestamp: Date.now(),
+        projectDeleted: true,
         changes: {
           previousRoleId: member.role.id,
           previousRoleName: member.role.name,
