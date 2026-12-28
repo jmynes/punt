@@ -32,9 +32,11 @@ vi.mock('@/lib/file-storage', () => ({
   },
 }))
 
+import { ForbiddenError, UnauthorizedError } from '@/lib/api-errors'
+import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { updateSystemSettingsRow } from '@/lib/system-settings'
-import { POST } from '../logo/route'
+import { DELETE, POST } from '../logo/route'
 
 // biome-ignore lint/suspicious/noExplicitAny: partial mock for testing
 const mockDb = vi.mocked(db) as any
@@ -153,5 +155,36 @@ describe('POST /api/admin/settings/logo', () => {
     expect(status).toBe(400)
     expect(body.error).toContain('Invalid file type')
     expect(storage.files.size).toBe(0)
+  })
+})
+
+// The catch blocks go through handleApiError, so a failed auth check is
+// answered with its own status rather than 500.
+describe('logo routes when the caller is not a system admin', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    storage.files.clear()
+  })
+
+  it.each([
+    ['no session or a bad API key', new UnauthorizedError(), 401, 'Unauthorized'],
+    [
+      'a user who is not a system admin',
+      new ForbiddenError('Forbidden: System admin required'),
+      403,
+      'Forbidden: System admin required',
+    ],
+  ])('POST and DELETE answer %s with its status', async (_name, failure, status, error) => {
+    vi.mocked(requireSystemAdmin).mockRejectedValue(failure)
+
+    const upload = await POST(logoRequest(Buffer.from(SVG), 'image/svg+xml'))
+    const removal = await DELETE(new Request('http://localhost/api', { method: 'DELETE' }))
+    vi.mocked(requireSystemAdmin).mockResolvedValue({ id: 'admin-1', isSystemAdmin: true } as never)
+
+    expect(upload.status).toBe(status)
+    expect(await upload.json()).toEqual({ error })
+    expect(removal.status).toBe(status)
+    expect(storage.files.size).toBe(0)
+    expect(mockUpdateSettings).not.toHaveBeenCalled()
   })
 })

@@ -9,6 +9,7 @@
  * hand.
  */
 
+import { deflateSync } from 'node:zlib'
 import JSZip from 'jszip'
 import sharp from 'sharp'
 
@@ -471,4 +472,57 @@ export const OTHER_SAMPLES = {
     zip.file('notes.txt', 'hello')
     return zip.generateAsync({ type: 'nodebuffer' })
   },
+}
+
+/**
+ * Real (minimal) files of formats that are never allowed, each identified by
+ * a two- or three-byte signature that ordinary text can also begin with.
+ */
+export const BINARY_SAMPLES = {
+  /** 1x1 24-bit BMP: "BM", file header, BITMAPINFOHEADER, one pixel */
+  bmp: () => {
+    const file = Buffer.alloc(58)
+    file.write('BM', 0, 'latin1')
+    file.writeUInt32LE(58, 2) // file size
+    file.writeUInt32LE(54, 10) // offset of the pixel data
+    file.writeUInt32LE(40, 14) // DIB header size
+    file.writeInt32LE(1, 18) // width
+    file.writeInt32LE(1, 22) // height
+    file.writeUInt16LE(1, 26) // planes
+    file.writeUInt16LE(24, 28) // bits per pixel
+    file.writeUInt32LE(4, 34) // image size (one padded row)
+    file.set([0x00, 0x00, 0xff, 0x00], 54)
+    return file
+  },
+  /** DOS/PE executable: the "MZ" header as linkers write it */
+  exe: () => {
+    const header = Buffer.alloc(128)
+    header.set([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0xff, 0xff])
+    header.writeUInt32LE(0x80, 0x3c) // offset of the PE header
+    return Buffer.concat([header, Buffer.from('PE\0\0', 'latin1'), Buffer.alloc(64)])
+  },
+  /** MP3: an ID3v2.3 tag (with a title frame) followed by an MPEG frame header */
+  mp3: () => {
+    const title = Buffer.concat([Buffer.from([0x00]), Buffer.from('Song', 'latin1')])
+    const frame = Buffer.concat([
+      Buffer.from('TIT2', 'latin1'),
+      Buffer.from([0x00, 0x00, 0x00, title.length, 0x00, 0x00]),
+      title,
+    ])
+    const tag = Buffer.concat([
+      Buffer.from('ID3', 'latin1'),
+      Buffer.from([0x03, 0x00, 0x00, 0x00, 0x00, 0x00, frame.length]),
+      frame,
+    ])
+    return Buffer.concat([tag, Buffer.from([0xff, 0xfb, 0x90, 0x00]), Buffer.alloc(64)])
+  },
+  /** Compressed Flash: "CWS", version, uncompressed length, zlib stream */
+  swf: () => {
+    const body = deflateSync(Buffer.alloc(256, 0x5a))
+    const header = Buffer.from([0x43, 0x57, 0x53, 0x0a, 0x08, 0x01, 0x00, 0x00])
+    return Buffer.concat([header, body])
+  },
+  /** PostScript: a text format, but a program, identified by its "%!PS" header */
+  postScript: () =>
+    Buffer.from('%!PS-Adobe-3.0\n%%BoundingBox: 0 0 100 100\n/Helvetica findfont\nshowpage\n'),
 }

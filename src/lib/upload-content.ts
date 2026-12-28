@@ -38,6 +38,47 @@ const EXPECTED_SIGNATURES: Record<string, readonly string[]> = {
 /** Built-in types with no signature: any text is valid content for them. */
 const TEXT_TYPES = new Set(['text/plain', 'text/csv'])
 
+/** How much of a text upload is inspected to decide that it really is text. */
+const TEXT_PREFIX_BYTES = 8192
+
+/** Control characters that do not occur in text: everything below U+0020 except tab, LF and CR, and DEL. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point
+const NON_TEXT_CHARACTER = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/
+
+/**
+ * Whether the start of a buffer is text: it decodes as UTF-8 (or as UTF-16
+ * when it begins with a byte order mark) and holds no NUL or other control
+ * character besides tab, line feed and carriage return.
+ *
+ * `file-type` identifies several binary formats by two or three leading bytes
+ * ("BM", "MZ", "ID3", "CWS", "%!"), which ordinary text can begin with: a CSV
+ * whose first cell is "BMW sales" is reported as a bitmap. Real files of those
+ * formats fail this test within their first bytes (headers are full of NULs).
+ */
+export function looksLikeText(buffer: Buffer): boolean {
+  const prefix = buffer.subarray(0, TEXT_PREFIX_BYTES)
+  let encoding = 'utf-8'
+  let bytes: Uint8Array = prefix
+  if (prefix[0] === 0xff && prefix[1] === 0xfe) encoding = 'utf-16le'
+  else if (prefix[0] === 0xfe && prefix[1] === 0xff) encoding = 'utf-16be'
+  // A cut in the middle of a UTF-16 code unit is not an error in the file
+  if (encoding !== 'utf-8') bytes = prefix.subarray(0, prefix.length & ~1)
+
+  let text: string
+  try {
+    // `stream` tolerates a character cut off by the end of the prefix
+    text = new TextDecoder(encoding, { fatal: true }).decode(bytes, {
+      stream: buffer.length > prefix.length,
+    })
+  } catch {
+    return false
+  }
+  return !NON_TEXT_CHARACTER.test(text)
+}
+
+/** How a PostScript document begins: text, but a program rather than prose. */
+const POSTSCRIPT_START = '%!PS'
+
 /** How much of a text upload is inspected for a leading markup document. */
 const MARKUP_PREFIX_BYTES = 2048
 
@@ -79,6 +120,19 @@ export function startsLikeMarkupDocument(buffer: Buffer): boolean {
     text = text.slice(end + 3).trimStart()
   }
   return MARKUP_DOCUMENT_START.test(text)
+}
+
+/**
+ * Whether content that `file-type` identified as some other format is in fact
+ * text (see `looksLikeText`) and can be stored as the text type it was
+ * declared as. Markup and PostScript documents are text too, and are not.
+ */
+function isTextDespiteSignature(buffer: Buffer): boolean {
+  if (startsLikeMarkupDocument(buffer)) return false
+  if (buffer.subarray(0, POSTSCRIPT_START.length).toString('latin1') === POSTSCRIPT_START) {
+    return false
+  }
+  return looksLikeText(buffer)
 }
 
 export type UploadContentCheck =
@@ -130,8 +184,11 @@ function relabel(detected: string | null, allowedTypes: readonly string[]): stri
  *
  * - Built-in image, video, PDF and Office types: the signature must be the
  *   one of the declared type.
- * - `text/plain` and `text/csv` (no signature): accepted unless the content is
- *   identified as another format or begins like an HTML, SVG or XML document.
+ * - `text/plain` and `text/csv` (no signature): accepted unless the content
+ *   begins like an HTML, SVG or XML document, or is identified as another
+ *   format. Content identified as a format that is not accepted is still
+ *   taken as text when it is text: a short signature such as "BM" also
+ *   matches the start of ordinary text.
  * - Any other type an administrator has allowed: identified content must be
  *   the declared type or another allowed type; unidentified content is accepted.
  *
@@ -161,6 +218,12 @@ export async function checkUploadContent(
 
     const actual = relabel(detected, allowedTypes)
     if (actual !== null) return { ok: true, type: actual }
+
+    // Identified as a format that is not accepted, but declared as text: a
+    // short signature ("BM", "MZ", "ID3", ...) also matches ordinary text
+    if (!expected && detected !== null && isTextDespiteSignature(buffer)) {
+      return { ok: true, type: declaredType }
+    }
     return { ok: false, detected: detected ?? (expected ? null : 'markup') }
   }
 
