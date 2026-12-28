@@ -5,12 +5,15 @@
 
 /**
  * User summary fields commonly used when including user relations.
+ *
+ * No email address: these go to every member of a project with each ticket,
+ * comment and activity entry. Email addresses of other people are sent to
+ * system admins only (see `src/lib/user-directory.ts`).
  */
 export const USER_SELECT_SUMMARY = {
   id: true,
   username: true,
   name: true,
-  email: true,
   avatar: true,
   avatarColor: true,
 } as const
@@ -211,7 +214,6 @@ export type TicketWatcher = {
     id: string
     username: string
     name: string
-    email: string | null
     avatar: string | null
     avatarColor: string | null
   }
@@ -233,7 +235,6 @@ type LinkedTicketFields = {
     id: string
     username: string
     name: string
-    email: string | null
     avatar: string | null
     avatarColor: string | null
   } | null

@@ -15,6 +15,7 @@ import {
   RotateCcw,
   SquareCheck,
   Trash2,
+  TriangleAlert,
   Webhook,
   X,
 } from 'lucide-react'
@@ -34,10 +35,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   type CommitPattern,
   type CommitPatternAction,
+  useAcceptUnsignedWebhooks,
   useCommitPatterns,
   useRepositoryConfig,
   useWebhookSecret,
@@ -180,6 +183,7 @@ function KeywordInput({
 export function HooksTab({ projectId, projectKey }: HooksTabProps) {
   const { data: config, isLoading, refetch: refetchConfig } = useRepositoryConfig(projectKey)
   const webhookSecret = useWebhookSecret(projectKey)
+  const acceptUnsignedWebhooks = useAcceptUnsignedWebhooks(projectKey)
   const commitPatternsMutation = useCommitPatterns(projectKey)
 
   const canEditSettings = useHasPermission(projectId, PERMISSIONS.PROJECT_SETTINGS)
@@ -311,6 +315,10 @@ export function HooksTab({ projectId, projectKey }: HooksTabProps) {
 
   const isDisabled = !canEditSettings
   const hasWebhookSecret = config?.hasWebhookSecret || generatedSecret
+  const acceptsUnsigned = config?.acceptUnsignedWebhooks ?? false
+  // A repository is linked, but nothing a webhook could be checked against
+  // and no opt-in: every webhook request for this project is refused
+  const webhooksAreRejected = !!config?.repositoryUrl && !hasWebhookSecret && !acceptsUnsigned
 
   // Ctrl+S / Cmd+S keyboard shortcut to save
   useCtrlSave({
@@ -352,8 +360,29 @@ export function HooksTab({ projectId, projectKey }: HooksTabProps) {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            {/* Webhook URL - only shown after secret is generated */}
-            {hasWebhookSecret && (
+            {webhooksAreRejected && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 p-3 rounded-md bg-amber-950/30 border border-amber-900/50"
+              >
+                <TriangleAlert className="h-4 w-4 mt-0.5 flex-shrink-0 text-amber-400" />
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-amber-200">
+                    Webhooks for this project are being rejected
+                  </p>
+                  <p className="text-xs text-amber-200/80">
+                    This project has a repository but no webhook secret, so PUNT cannot tell who
+                    sent a webhook request and refuses all of them. To fix it, generate a webhook
+                    secret below and enter the same secret in the repository&apos;s webhook
+                    settings. If the sender cannot sign its requests, switch on &quot;Accept
+                    unsigned webhooks&quot; instead.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* Webhook URL - shown once requests can be accepted */}
+            {(hasWebhookSecret || acceptsUnsigned) && (
               <div className="space-y-2">
                 <Label className="text-zinc-300">Webhook URL</Label>
                 <div className="flex items-center gap-2">
@@ -526,6 +555,41 @@ export function HooksTab({ projectId, projectKey }: HooksTabProps) {
                     Generate Secret
                   </Button>
                 </div>
+              )}
+            </div>
+
+            {/* Unsigned webhooks: opt-in, and only meaningful without a secret */}
+            <div className="space-y-2 pt-2 border-t border-zinc-800">
+              <div className="flex items-center justify-between gap-4">
+                <div className="space-y-0.5">
+                  <Label htmlFor="accept-unsigned-webhooks" className="text-zinc-300">
+                    Accept unsigned webhooks
+                  </Label>
+                  <p className="text-xs text-zinc-500">
+                    Process webhook requests that carry no signature while this project has no
+                    webhook secret.
+                  </p>
+                </div>
+                <Switch
+                  id="accept-unsigned-webhooks"
+                  checked={acceptsUnsigned}
+                  onCheckedChange={(checked) => acceptUnsignedWebhooks.mutate(checked)}
+                  disabled={!canEditSettings || acceptUnsignedWebhooks.isPending}
+                />
+              </div>
+              {hasWebhookSecret ? (
+                <p className="text-xs text-zinc-500">
+                  Not used while a webhook secret is set: every request must be signed with it.
+                </p>
+              ) : (
+                <p
+                  className={`text-xs ${acceptsUnsigned ? 'text-amber-300' : 'text-amber-300/70'}`}
+                >
+                  <TriangleAlert className="inline h-3 w-3 mr-1 -mt-0.5" />
+                  Warning: with this on, anyone who knows this project&apos;s repository URL can
+                  send commit messages that move or close its tickets, without signing in. Prefer a
+                  webhook secret.
+                </p>
               )}
             </div>
 

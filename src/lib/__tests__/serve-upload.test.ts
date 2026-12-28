@@ -106,6 +106,37 @@ describe('serveUpload', () => {
       expect(response.headers.get('Cache-Control')).toBe('private, max-age=31536000, immutable')
     })
 
+    it('has a restricted file revalidated on every use instead', async () => {
+      const response = await serveUpload(
+        new Request('http://localhost/uploads/x'),
+        ['photo.webp'],
+        root,
+        { restricted: true },
+      )
+
+      expect(response.status).toBe(200)
+      expect(response.headers.get('Cache-Control')).toBe('private, no-cache')
+    })
+
+    it('answers 304 without a body to a request that holds the current validator', async () => {
+      const etag = (await get(['photo.webp'])).headers.get('ETag')
+      expect(etag).toMatch(/^"[0-9a-f]+-[0-9a-f]+"$/)
+
+      for (const header of [etag as string, `W/${etag}`, `"other", ${etag}`]) {
+        const response = await get(['photo.webp'], { 'If-None-Match': header })
+        expect(response.status).toBe(304)
+        expect(response.headers.get('ETag')).toBe(etag)
+        expect(await response.text()).toBe('')
+      }
+    })
+
+    it('sends the file again when the validator is stale', async () => {
+      const response = await get(['photo.webp'], { 'If-None-Match': '"5-0"' })
+
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe('hello')
+    })
+
     it('forbids content sniffing', async () => {
       const response = await get(['photo.webp'])
 
@@ -141,10 +172,43 @@ describe('serveUpload', () => {
       },
     )
 
-    it('does not force a download for recognised types', async () => {
-      const response = await get(['photo.webp'])
+    it.each([
+      ['a.jpg'],
+      ['a.jpeg'],
+      ['a.png'],
+      ['a.gif'],
+      ['a.webp'],
+      ['a.svg'],
+      ['a.mp4'],
+      ['a.webm'],
+      ['a.ogg'],
+      ['a.mov'],
+      ['a.pdf'],
+      ['A.PDF'],
+    ])('shows %s in the browser (images, video and PDF are previewed)', async (name) => {
+      await writeFile(join(root, name), 'x')
 
-      expect(response.headers.get('Content-Disposition')).toBeNull()
+      const response = await get([name])
+
+      expect(response.headers.get('Content-Disposition')).toBe('inline')
+    })
+
+    it.each([
+      ['a.doc'],
+      ['a.docx'],
+      ['a.xls'],
+      ['a.xlsx'],
+      ['a.txt'],
+      ['a.csv'],
+      ['a.bin'],
+      ['a.html'],
+      ['noextension'],
+    ])('sends %s as a download (documents, text and anything unknown)', async (name) => {
+      await writeFile(join(root, name), 'x')
+
+      const response = await get([name])
+
+      expect(response.headers.get('Content-Disposition')).toBe('attachment')
     })
 
     it('sandboxes SVG so embedded scripts cannot run when opened directly', async () => {

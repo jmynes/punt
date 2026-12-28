@@ -191,10 +191,14 @@ export const availableUserKeys = {
   byProject: (projectId: string) => ['available-users', 'project', projectId] as const,
 }
 
-interface AddMemberData {
-  userId: string
-  roleId: string
-}
+/**
+ * The person is named by `userId` (picked from a list, or an undo) or by
+ * `identifier`: their exact username or exact email address.
+ */
+type AddMemberData = { roleId: string } & (
+  | { userId: string; identifier?: never }
+  | { identifier: string; userId?: never }
+)
 
 /**
  * Add a new member to the project
@@ -205,7 +209,9 @@ export function useAddMember(projectId: string) {
   return useMutation({
     mutationFn: async (data: AddMemberData) => {
       if (isDemoMode()) {
-        demoStorage.addMember(projectId, data)
+        // The demo has a fixed team, picked from a list
+        if (data.userId)
+          demoStorage.addMember(projectId, { userId: data.userId, roleId: data.roleId })
         return {} as ProjectMemberWithRole
       }
       const res = await apiFetch(`/api/projects/${projectId}/members`, {
@@ -236,24 +242,36 @@ export function useAddMember(projectId: string) {
   })
 }
 
+export interface AvailableUser {
+  id: string
+  username: string
+  name: string
+  /** Sent to system admins only */
+  email?: string | null
+  avatar: string | null
+  avatarColor: string | null
+}
+
+export interface AvailableUsers {
+  /**
+   * `browse`: `users` lists who can be added. `exact`: there is no list (the
+   * server shows a project owner no other accounts while anyone can
+   * register); a person is added by exact username or email address.
+   */
+  mode: 'browse' | 'exact'
+  users: AvailableUser[]
+}
+
 /**
- * Fetch available users (not in the project)
+ * Fetch the users who can be added to the project, and how they can be found
  */
 export function useAvailableUsers(projectId: string, search = '') {
-  return useQuery<
-    Array<{
-      id: string
-      name: string
-      email: string | null
-      avatar: string | null
-      avatarColor: string | null
-    }>
-  >({
+  return useQuery<AvailableUsers>({
     queryKey: [...availableUserKeys.byProject(projectId), search],
     queryFn: async () => {
       // Demo mode: no available users
       if (isDemoMode()) {
-        return []
+        return { mode: 'browse', users: [] }
       }
 
       // apiFetch adds the base path itself

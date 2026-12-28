@@ -243,6 +243,19 @@ const FIXTURES: Record<string, (userId: string) => Promise<FixtureRow>> = {
       afterDeletion: 'row kept, reference cleared',
     }
   },
+  // The record of who stored an uploaded file. The file stays with its
+  // project, readable by that project's members, no longer attributed.
+  'Upload.uploader': async (userId) => {
+    const row = await db.upload.create({
+      data: { uploaderId: userId, projectId: PROJECT_ID, path: `${PREFIX}-notes-${userId}.txt` },
+    })
+    return {
+      table: 'Upload',
+      column: 'uploaderId',
+      id: row.id,
+      afterDeletion: 'row kept, reference cleared',
+    }
+  },
   'PasswordResetToken.user': async (userId) => {
     const row = await db.passwordResetToken.create({
       data: { userId, tokenHash: `${PREFIX}-reset-${userId}`, expiresAt: soon() },
@@ -310,6 +323,8 @@ async function removeTestData() {
   await db.agent.deleteMany({ where: { id: { startsWith: PREFIX } } })
   await db.project.deleteMany({ where: { id: PROJECT_ID } })
   await db.user.deleteMany({ where: { id: { startsWith: PREFIX } } })
+  // Upload rows outlive their project and their uploader (the file is still stored)
+  await db.upload.deleteMany({ where: { path: { startsWith: PREFIX } } })
 }
 
 /** A user with a row in every relation, in a project that belongs to somebody else. */

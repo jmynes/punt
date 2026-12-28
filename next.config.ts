@@ -47,6 +47,24 @@ const nextConfig: NextConfig = {
     NEXT_PUBLIC_GIT_COMMIT_SHORT: gitInfo.commitHashShort,
     NEXT_PUBLIC_BUILD_TIME: new Date().toISOString(),
   },
+  images: {
+    // The image optimizer fetches a local URL itself, without the visitor's
+    // session, and caches the result publicly: `/_next/image?url=/uploads/...`
+    // would hand out any uploaded file. The app does not use next/image, so
+    // no local path is allowed (Next.js still adds its own static media).
+    localPatterns: [],
+  },
+  async rewrites() {
+    return {
+      // Before the filesystem: a file that is in public/uploads when the
+      // server starts would otherwise be sent as a static file to anyone.
+      // Every /uploads/ request goes through the handler that checks who is
+      // asking (src/app/api/uploads/[...path]/route.ts).
+      beforeFiles: [{ source: '/uploads/:path*', destination: '/api/uploads/:path*' }],
+      afterFiles: [],
+      fallback: [],
+    }
+  },
   async headers() {
     return [
       {

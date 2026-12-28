@@ -52,6 +52,19 @@ pnpm --dir mcp exec tsx src/index.ts
 
 Attaching needs the right to edit the ticket (`tickets.manage_any`, or `tickets.manage_own` for a ticket the key's owner created), as `update_ticket` does. Removing an attachment needs the same for a file the key's owner attached; `attachments.manage_any` removes any.
 
+### Members, users and email addresses
+
+The member tools call the API with the configured key, so the server decides what that key's user may see and do:
+
+- `list_members` shows name, username and role. The email column appears only with a system admin's key.
+- `add_member` takes the person's **exact username or exact email address**. A name that cannot be added gets one fixed answer whether or not such an account exists, and wrong guesses are rate limited (10 per 15 minutes per user). With a system admin's key a display name also works, because that key can read the list of all users.
+- `remove_member` and `change_member_role` look the person up among the project's members (name or username).
+- `list_users` needs a system admin's key. `get_user` looks up anyone with a system admin's key, and only the key's own user (by username) otherwise.
+
+### Attachments and uploaded files
+
+`add_attachment` uploads the file for the ticket's project (`projectId` form field of `POST /api/upload`): only members of that project, and system admins, can open it afterwards. Uploaded files are not public: `GET /uploads/<file>` needs a session or the `X-MCP-API-Key` header of a user who can see the file's project, and answers `401` without credentials and `404` for a file that user may not see. The tools return attachment ids and names, not file URLs.
+
 ## Querying Conventions
 
 When using the MCP server, follow these conventions:

@@ -48,6 +48,8 @@ export interface RepositoryConfig {
   // Webhook integration
   hasWebhookSecret: boolean
   webhookSecret?: string // Only present when newly generated
+  /** Unsigned webhook requests are processed when the project has no secret */
+  acceptUnsignedWebhooks: boolean
   // Effective values (with system defaults)
   effectiveBranchTemplate: string
   effectiveAgentGuidance: string | null
@@ -82,6 +84,7 @@ function getDemoRepositoryConfig(projectKey: string): RepositoryConfig {
     environmentBranches: null,
     commitPatterns: null,
     hasWebhookSecret: false,
+    acceptUnsignedWebhooks: false,
     effectiveBranchTemplate: '{type}/{key}-{slug}',
     effectiveAgentGuidance: null,
     systemDefaults: {
@@ -334,6 +337,50 @@ export function useWebhookSecret(projectKey: string) {
         showToast.success('Webhook secret removed')
       }
       // Update the query cache
+      queryClient.setQueryData<RepositoryConfig>(repositoryKeys.detail(projectKey), data)
+    },
+  })
+}
+
+/**
+ * Switch "Accept unsigned webhooks" on or off for a project.
+ *
+ * Off (the default), a project without a webhook secret rejects every webhook
+ * request. On, it processes requests that carry no signature at all.
+ */
+export function useAcceptUnsignedWebhooks(projectKey: string) {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: async (accept: boolean) => {
+      if (isDemoMode()) {
+        const current =
+          queryClient.getQueryData<RepositoryConfig>(repositoryKeys.detail(projectKey)) ??
+          getDemoRepositoryConfig(projectKey)
+        return { ...current, acceptUnsignedWebhooks: accept }
+      }
+
+      const res = await apiFetch(`/api/projects/${projectKey}/repository`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Tab-Id': getTabId(),
+        },
+        body: JSON.stringify({ acceptUnsignedWebhooks: accept }),
+      })
+      if (!res.ok) {
+        const error = await res.json().catch(() => ({ error: 'Failed to update webhook settings' }))
+        throw new Error(error.error || 'Failed to update webhook settings')
+      }
+      return res.json() as Promise<RepositoryConfig>
+    },
+    onError: (err) => {
+      showToast.error(err.message)
+    },
+    onSuccess: (data, accept) => {
+      showToast.success(
+        accept ? 'Unsigned webhooks are now accepted' : 'Unsigned webhooks are now rejected',
+      )
       queryClient.setQueryData<RepositoryConfig>(repositoryKeys.detail(projectKey), data)
     },
   })

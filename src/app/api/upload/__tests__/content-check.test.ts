@@ -17,6 +17,9 @@ vi.mock('@/lib/auth-helpers', () => ({
   requireAuth: vi.fn().mockResolvedValue({ id: 'test-user-id', name: 'Test User' }),
 }))
 
+// No database here: the Upload rows are tested in upload-project.db.test.ts
+vi.mock('@/lib/upload-access', () => ({ recordUploads: vi.fn(async () => {}) }))
+
 // Detection is real. Under jsdom the global Uint8Array is not the one Buffer
 // extends and file-type accepts nothing else, so it gets a copy it recognises.
 vi.mock('file-type', async (importOriginal) => {

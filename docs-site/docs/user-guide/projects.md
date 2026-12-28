@@ -34,9 +34,18 @@ PUNT supports three membership roles:
 ### Managing Members
 
 Project admins and owners can:
-- Invite new members via email
+- Add members by their exact username or the exact email address of their account
 - Change member roles
 - Remove members from the project
+
+To add someone, open **Project Settings > Members > Add Member** and type the
+person's username or email address. It has to match exactly: PUNT does not
+show project owners a list of all users, and does not say whether a name it
+could not add exists. Ask the person for their username. System admins can
+search and pick from all users instead.
+
+Members see each other's names and usernames. Email addresses are visible to
+system admins only.
 
 ## Project Settings
 
@@ -52,6 +61,27 @@ Access project settings by clicking the gear icon in the project header:
 - **Default Duration**: Default length for new sprints (1-4 weeks)
 - **Auto Carryover**: Automatically move incomplete tickets to the next sprint
 - **Done Columns**: Select which columns indicate completed work
+
+### Hooks (GitHub Webhooks)
+
+A project with a repository URL can update its tickets from commit messages
+(`fixes PUNT-12`). GitHub sends pushes to `/api/webhooks/github`, and PUNT
+only acts on a push it can attribute to your repository:
+
+- **Webhook Secret**: Generate one and enter the same secret in the
+  repository's webhook settings on GitHub. Pushes must then be signed with it.
+- **Accept unsigned webhooks**: Off by default. Without a secret, PUNT rejects
+  every webhook request for the project, and the tab says so. Switch this on
+  only if the sender cannot sign its requests: anyone who knows the project's
+  repository URL can then send commit messages that move or close its tickets.
+  The switch has no effect while a secret is set.
+
+### Attachments and Images
+
+Files attached to tickets and images in descriptions can be opened by the
+members of the project (and system admins) while signed in. Their links do not
+work for anyone else, so a copied image link cannot be used to share a file
+with people outside the project.
 
 ## Switching Projects
 

@@ -417,9 +417,13 @@ Delete a sprint.
 
 ### Member Tools
 
+The member tools act as the user the API key belongs to, with that user's
+rights. Email addresses and the list of all users are for system admins; a
+project owner adds a person by exact username or exact email address.
+
 #### list_members
 
-List members of a project.
+List members of a project: name, username and role (and email address, with a system admin's key).
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -432,8 +436,11 @@ Add a user to a project.
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `projectKey` | string | Yes | Project key |
-| `userName` | string | Yes | User name to add |
+| `userName` | string | Yes | The user's exact username or exact email address. With a system admin's key, a display name also works. |
 | `role` | string | No | Role name (default: Member) |
+
+A name that cannot be added gets one fixed answer, whether or not such an
+account exists, and wrong guesses are rate limited.
 
 #### remove_member
 
@@ -456,7 +463,7 @@ Change a member's role.
 
 #### list_users
 
-List all users in the system.
+List all users in the system. Needs a system admin's API key.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
