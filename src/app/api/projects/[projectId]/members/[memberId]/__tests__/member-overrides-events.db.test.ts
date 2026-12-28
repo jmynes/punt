@@ -20,6 +20,7 @@ const TAB_ID = 'admin-tab-1'
 vi.mock('@/lib/auth-helpers', () => ({
   requireAuth: vi.fn().mockResolvedValue({ id: 'member-overrides-events-actor' }),
   requireProjectByKey: vi.fn().mockResolvedValue('member-overrides-events-project'),
+  requireMembership: vi.fn().mockResolvedValue(true),
   requirePermission: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('@/lib/permissions/check', async (importOriginal) => ({
