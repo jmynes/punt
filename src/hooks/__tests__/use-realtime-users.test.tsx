@@ -7,7 +7,11 @@ import { availableUserKeys, memberKeys } from '@/hooks/queries/use-members'
 import { projectKeys, useProjects } from '@/hooks/queries/use-projects'
 import { permissionKeys } from '@/hooks/use-permissions'
 import { getDataProvider } from '@/lib/data-provider'
-import { handleUnauthorizedResponse, signOutToLogin } from '@/lib/session-expiry'
+import {
+  handleUnauthorizedResponse,
+  signOutIfSessionRejected,
+  signOutToLogin,
+} from '@/lib/session-expiry'
 import { showToast } from '@/lib/toast'
 import { useProjectsStore } from '@/stores/projects-store'
 import { getTabId } from '../use-realtime'
@@ -30,6 +34,7 @@ vi.mock('next-auth/react', () => ({
 }))
 vi.mock('@/lib/session-expiry', () => ({
   signOutToLogin: vi.fn().mockResolvedValue(undefined),
+  signOutIfSessionRejected: vi.fn().mockResolvedValue(undefined),
   handleUnauthorizedResponse: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('@/lib/data-provider', () => ({ getDataProvider: vi.fn() }))
@@ -290,6 +295,61 @@ describe('useRealtimeUsers', () => {
       act(() => source.emit(userEvent(ME, { sessionInvalidated: true })))
 
       expect(signOutToLogin).toHaveBeenCalledTimes(1)
+    })
+
+    // Switching two-factor on or off signs out every session except the one
+    // that did it, and the tabs of that browser share its cookie (PUNT-460)
+    it.each([true, false])(
+      'asks the server before signing out when two-factor was set to %s',
+      (totpEnabled) => {
+        const { source, queryClient } = connect()
+        queryClient.setQueryData(['admin', 'users', {}], [{ id: ME, totpEnabled: !totpEnabled }])
+
+        act(() => source.emit(userEvent(ME, { totpEnabled, sessionInvalidated: true })))
+
+        expect(signOutIfSessionRejected).toHaveBeenCalledTimes(1)
+        expect(signOutToLogin).not.toHaveBeenCalled()
+        // A tab that stays also shows the new state
+        expect(queryClient.getQueryData(['admin', 'users', {}])).toEqual([{ id: ME, totpEnabled }])
+      },
+    )
+
+    it('does not ask the server about a two-factor change of another user', () => {
+      const { source } = connect()
+
+      act(() =>
+        source.emit(userEvent(SOMEONE_ELSE, { totpEnabled: true, sessionInvalidated: true })),
+      )
+
+      expect(signOutIfSessionRejected).not.toHaveBeenCalled()
+      expect(signOutToLogin).not.toHaveBeenCalled()
+    })
+
+    it('ignores the two-factor notice in the tab that made the change (X-Tab-Id echo)', () => {
+      const { source } = connect()
+
+      act(() =>
+        source.emit({
+          ...userEvent(ME, { totpEnabled: true, sessionInvalidated: true }),
+          tabId: getTabId(),
+        }),
+      )
+
+      expect(signOutIfSessionRejected).not.toHaveBeenCalled()
+      expect(signOutToLogin).not.toHaveBeenCalled()
+    })
+
+    it('signs out without asking when the account was disabled as well', () => {
+      const { source } = connect()
+
+      act(() =>
+        source.emit(
+          userEvent(ME, { totpEnabled: false, isActive: false, sessionInvalidated: true }),
+        ),
+      )
+
+      expect(signOutToLogin).toHaveBeenCalledTimes(1)
+      expect(signOutIfSessionRejected).not.toHaveBeenCalled()
     })
 
     it('does not sign out when another user is disabled or the current user is re-enabled', () => {

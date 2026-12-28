@@ -2,7 +2,13 @@ import { signOut } from 'next-auth/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { isDemoMode } from '@/lib/demo'
 import { useBoardStore } from '@/stores/board-store'
-import { handleUnauthorizedResponse, logOut, navigation, signOutToLogin } from '../session-expiry'
+import {
+  handleUnauthorizedResponse,
+  logOut,
+  navigation,
+  signOutIfSessionRejected,
+  signOutToLogin,
+} from '../session-expiry'
 
 vi.mock('next-auth/react', () => ({ signOut: vi.fn().mockResolvedValue(undefined) }))
 vi.mock('@/lib/demo', () => ({ isDemoMode: vi.fn(() => false) }))
@@ -142,6 +148,59 @@ describe('handleUnauthorizedResponse', () => {
     // ...and a later 401 can try again
     await handleUnauthorizedResponse('/api/projects')
     expect(assign).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('signOutIfSessionRejected', () => {
+  // For a notice that some sessions of the user were signed out (two-factor
+  // switched on or off): this one may be the session that was kept
+  it('leaves the tab alone when the server still accepts the session', async () => {
+    sessionEndpointReturns(VALID_SESSION)
+
+    await signOutIfSessionRejected()
+
+    expect(fetchMock).toHaveBeenCalledWith('/api/auth/session', expect.anything())
+    expect(mockSignOut).not.toHaveBeenCalled()
+    expect(assign).not.toHaveBeenCalled()
+  })
+
+  it('signs out and goes to the login page when the session was rejected', async () => {
+    await signOutIfSessionRejected()
+
+    expect(mockSignOut).toHaveBeenCalledWith({ redirect: false })
+    expect(assign).toHaveBeenCalledWith(
+      `/login?callbackUrl=${encodeURIComponent('/projects/PUNT/board?ticket=PUNT-7')}`,
+    )
+  })
+
+  it('checks once when the notice and a failed request arrive together', async () => {
+    await Promise.all([
+      signOutIfSessionRejected(),
+      handleUnauthorizedResponse('/api/users/events'),
+      signOutIfSessionRejected(),
+    ])
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(mockSignOut).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves the tab alone when the session cannot be checked', async () => {
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))
+
+    await signOutIfSessionRejected()
+
+    expect(mockSignOut).not.toHaveBeenCalled()
+  })
+
+  it('does nothing in demo mode or on the login page', async () => {
+    mockIsDemoMode.mockReturnValue(true)
+    await signOutIfSessionRejected()
+    mockIsDemoMode.mockReturnValue(false)
+    window.history.pushState({}, '', '/login')
+    await signOutIfSessionRejected()
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(mockSignOut).not.toHaveBeenCalled()
   })
 })
 

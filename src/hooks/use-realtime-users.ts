@@ -19,7 +19,11 @@ import type {
   SettingsEvent,
   UserEvent,
 } from '@/lib/events'
-import { handleUnauthorizedResponse, signOutToLogin } from '@/lib/session-expiry'
+import {
+  handleUnauthorizedResponse,
+  signOutIfSessionRejected,
+  signOutToLogin,
+} from '@/lib/session-expiry'
 import { showToast } from '@/lib/toast'
 import { useProjectsStore } from '@/stores/projects-store'
 
@@ -186,8 +190,17 @@ export function useRealtimeUsers(enabled = true): RealtimeStatus {
             currentUserId === data.userId &&
             (data.changes?.sessionInvalidated || data.changes?.isActive === false)
           ) {
-            signOutToLogin()
-            return
+            // Two-factor authentication was switched on or off (or reset by an
+            // admin). That signs out the user's sessions except the one that
+            // made the change, which this tab may share with the tab that did
+            // it: ask the server, and leave only if this session is rejected.
+            const mayHaveBeenKept =
+              data.changes?.totpEnabled !== undefined && data.changes?.isActive !== false
+            if (!mayHaveBeenKept) {
+              signOutToLogin()
+              return
+            }
+            signOutIfSessionRejected()
           }
 
           // Update the admin users list cache directly instead of refetching

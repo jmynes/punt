@@ -1,11 +1,14 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { afterResponse } from '@/lib/after-response'
 import { handleApiError, rateLimitExceeded, validationError } from '@/lib/api-utils'
+import { renewCurrentSession } from '@/lib/auth'
 import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
 import { projectEvents } from '@/lib/events'
 import { consumeRateLimit } from '@/lib/rate-limit'
+import { updateUserAndEndOtherSessions } from '@/lib/session-renewal'
 import {
   decryptTotpSecret,
   generateRecoveryCodes,
@@ -25,6 +28,9 @@ const verifySchema = z.object({
  * POST /api/me/2fa/verify - Verify TOTP code and enable 2FA
  * Called after /api/me/2fa/setup to confirm the user has set up their authenticator app.
  * Returns recovery codes on success.
+ *
+ * Enabling signs out every other session of the user; the one making this
+ * request stays signed in (see session-renewal.ts).
  */
 export async function POST(request: Request) {
   try {
@@ -97,22 +103,30 @@ export async function POST(request: Request) {
     const recoveryCodes = generateRecoveryCodes()
     const hashedCodes = await hashRecoveryCodes(recoveryCodes)
 
-    // Enable 2FA and store recovery codes
-    await db.user.update({
-      where: { id: currentUser.id },
-      data: {
-        totpEnabled: true,
-        totpRecoveryCodes: hashedCodes,
-      },
+    // Enable 2FA and store recovery codes. Every session the user has is
+    // signed out with it: until now the password alone was enough to sign in,
+    // and whoever did so must not stay in once a second factor is required.
+    const renewal = await updateUserAndEndOtherSessions(currentUser.id, {
+      totpEnabled: true,
+      totpRecoveryCodes: hashedCodes,
     })
+    // This request's own session is kept: its cookie is re-issued in the response
+    await renewCurrentSession(renewal)
 
-    // Emit SSE event for admin users list to update 2FA badge
-    projectEvents.emitUserEvent({
-      type: 'user.updated',
-      userId: currentUser.id,
-      timestamp: Date.now(),
-      changes: { totpEnabled: true },
-    })
+    // Tell the user's other tabs and browsers to check their session (the ones
+    // signed out leave for the login page at once), and update the 2FA badge in
+    // the admin users list. Sent after the response, so that the tabs sharing
+    // this browser's cookie look only once the re-issued cookie has arrived.
+    const tabId = request.headers.get('X-Tab-Id') || undefined
+    afterResponse(() =>
+      projectEvents.emitUserEvent({
+        type: 'user.updated',
+        userId: currentUser.id,
+        tabId,
+        timestamp: Date.now(),
+        changes: { totpEnabled: true, sessionInvalidated: true },
+      }),
+    )
 
     return NextResponse.json({
       enabled: true,

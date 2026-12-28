@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { Prisma } from '@/generated/prisma/client'
+import { afterResponse } from '@/lib/after-response'
 import { handleApiError, rateLimitExceeded, validationError } from '@/lib/api-utils'
+import { renewCurrentSession } from '@/lib/auth'
 import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
@@ -9,6 +11,7 @@ import { projectEvents } from '@/lib/events'
 import { verifyPassword } from '@/lib/password'
 import { consumeRateLimit } from '@/lib/rate-limit'
 import { verifyAndConsumeSecondFactor } from '@/lib/second-factor'
+import { updateUserAndEndOtherSessions } from '@/lib/session-renewal'
 
 const disableSchema = z.object({
   password: z.string().min(1, 'Password is required'),
@@ -17,6 +20,9 @@ const disableSchema = z.object({
 
 /**
  * POST /api/me/2fa/disable - Disable 2FA (requires password + TOTP or recovery code)
+ *
+ * Disabling signs out every other session of the user; the one making this
+ * request stays signed in (see session-renewal.ts).
  */
 export async function POST(request: Request) {
   try {
@@ -83,24 +89,32 @@ export async function POST(request: Request) {
       )
     }
 
-    // Disable 2FA and clear all TOTP data
-    await db.user.update({
-      where: { id: currentUser.id },
-      data: {
-        totpEnabled: false,
-        totpSecret: null,
-        totpRecoveryCodes: Prisma.DbNull,
-        totpLastUsedAt: null,
-      },
+    // Disable 2FA and clear all TOTP data. Every session the user has is signed
+    // out with it, as when it is enabled: the account's sign-in requirements
+    // changed, and only the session that changed them is known to be the user's.
+    const renewal = await updateUserAndEndOtherSessions(currentUser.id, {
+      totpEnabled: false,
+      totpSecret: null,
+      totpRecoveryCodes: Prisma.DbNull,
+      totpLastUsedAt: null,
     })
+    // This request's own session is kept: its cookie is re-issued in the response
+    await renewCurrentSession(renewal)
 
-    // Emit SSE event for admin users list to update 2FA badge
-    projectEvents.emitUserEvent({
-      type: 'user.updated',
-      userId: currentUser.id,
-      timestamp: Date.now(),
-      changes: { totpEnabled: false },
-    })
+    // Tell the user's other tabs and browsers to check their session (the ones
+    // signed out leave for the login page at once), and update the 2FA badge in
+    // the admin users list. Sent after the response, so that the tabs sharing
+    // this browser's cookie look only once the re-issued cookie has arrived.
+    const tabId = request.headers.get('X-Tab-Id') || undefined
+    afterResponse(() =>
+      projectEvents.emitUserEvent({
+        type: 'user.updated',
+        userId: currentUser.id,
+        tabId,
+        timestamp: Date.now(),
+        changes: { totpEnabled: false, sessionInvalidated: true },
+      }),
+    )
 
     return NextResponse.json({ disabled: true })
   } catch (error) {
