@@ -6,8 +6,7 @@ import { requireAuth } from '@/lib/auth-helpers'
 import { encryptSession } from '@/lib/chat/encryption'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
-import { verifyPassword } from '@/lib/password'
-import { reauthSecondFactorError, verifyAndConsumeSecondFactor } from '@/lib/second-factor'
+import { requireReauth } from '@/lib/reauth'
 
 const reauthSchema = z.object({
   password: z.string().min(1, 'Password is required'),
@@ -22,55 +21,6 @@ const reauthSchema = z.object({
  */
 function hashMcpKey(apiKey: string): string {
   return createHash('sha256').update(apiKey).digest('hex')
-}
-
-/**
- * Verify user re-authentication (password + optional 2FA/recovery code)
- * Returns error response if verification fails, null if successful
- */
-async function verifyReauth(
-  userId: string,
-  password: string,
-  totpCode?: string,
-  isRecoveryCode?: boolean,
-): Promise<NextResponse | null> {
-  const user = await db.user.findUnique({
-    where: { id: userId },
-    select: {
-      passwordHash: true,
-      totpEnabled: true,
-      totpSecret: true,
-    },
-  })
-
-  if (!user?.passwordHash) {
-    return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
-  }
-
-  const isValidPassword = await verifyPassword(password, user.passwordHash)
-  if (!isValidPassword) {
-    return NextResponse.json({ error: 'Invalid password' }, { status: 401 })
-  }
-
-  // If 2FA is enabled, require TOTP code or recovery code
-  if (user.totpEnabled && user.totpSecret) {
-    if (!totpCode) {
-      return NextResponse.json({ error: '2FA code required', requires2fa: true }, { status: 401 })
-    }
-
-    // Verifying a code and using it up is one atomic step, shared by every
-    // route: one code authorises one request (see second-factor.ts)
-    const secondFactor = await verifyAndConsumeSecondFactor(
-      userId,
-      totpCode,
-      isRecoveryCode ? 'recovery' : 'totp',
-    )
-    if (!secondFactor.ok) {
-      return reauthSecondFactorError(secondFactor)
-    }
-  }
-
-  return null // Success
 }
 
 /**
@@ -118,7 +68,11 @@ export async function POST(request: Request) {
     const { password, totpCode, isRecoveryCode } = parsed.data
 
     // Verify re-authentication
-    const authError = await verifyReauth(currentUser.id, password, totpCode, isRecoveryCode)
+    const authError = await requireReauth(request, currentUser, {
+      password,
+      totpCode,
+      isRecoveryCode,
+    })
     if (authError) return authError
 
     // Generate a secure random API key: mcp_ prefix + 64 hex chars
@@ -218,7 +172,11 @@ export async function DELETE(request: Request) {
     const { password, totpCode, isRecoveryCode } = parsed.data
 
     // Verify re-authentication
-    const authError = await verifyReauth(currentUser.id, password, totpCode, isRecoveryCode)
+    const authError = await requireReauth(request, currentUser, {
+      password,
+      totpCode,
+      isRecoveryCode,
+    })
     if (authError) return authError
 
     await db.$transaction(async (tx) => {

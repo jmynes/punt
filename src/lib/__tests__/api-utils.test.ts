@@ -16,6 +16,7 @@ import {
   isRecordNotFoundError,
   isUniqueConstraintError,
   missingRelatedRecord,
+  rateLimitExceeded,
 } from '@/lib/api-utils'
 
 describe('typed API errors', () => {
@@ -224,5 +225,54 @@ describe('a write to a row that no longer exists (Prisma P2025)', () => {
 
     expect(handleApiError(foreignKey, 'delete label').status).toBe(500)
     consoleError.mockRestore()
+  })
+})
+
+describe('rateLimitExceeded', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-28T10:00:00.000Z'))
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const resetAt = new Date('2026-12-28T10:14:30.000Z')
+
+  it('says when to try again, in the body and in the headers', async () => {
+    const response = rateLimitExceeded({ remaining: 0, resetAt })
+
+    expect(response.status).toBe(429)
+    expect(await response.json()).toEqual({
+      error: 'Too many requests. Please try again in 15 minutes.',
+      retryAfter: '2026-12-28T10:14:30.000Z',
+    })
+    expect(response.headers.get('X-RateLimit-Remaining')).toBe('0')
+    expect(response.headers.get('X-RateLimit-Reset')).toBe('2026-12-28T10:14:30.000Z')
+    expect(response.headers.get('Retry-After')).toBe('870')
+  })
+
+  it('takes another message and keeps every other field and header', async () => {
+    const response = rateLimitExceeded(
+      { remaining: 0, resetAt },
+      { message: 'Too many registration attempts. Please try again later.' },
+    )
+
+    expect(response.status).toBe(429)
+    expect(await response.json()).toEqual({
+      error: 'Too many registration attempts. Please try again later.',
+      retryAfter: '2026-12-28T10:14:30.000Z',
+    })
+    expect(response.headers.get('X-RateLimit-Remaining')).toBe('0')
+    expect(response.headers.get('X-RateLimit-Reset')).toBe('2026-12-28T10:14:30.000Z')
+    expect(response.headers.get('Retry-After')).toBe('870')
+  })
+
+  it('never reports a negative wait', async () => {
+    const response = rateLimitExceeded({ remaining: 0, resetAt: new Date('2026-12-28T09:59:00Z') })
+
+    expect(response.headers.get('Retry-After')).toBe('0')
+    expect((await response.json()).error).toBe('Too many requests. Please try again in 0 seconds.')
   })
 })

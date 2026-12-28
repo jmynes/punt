@@ -87,6 +87,9 @@ import { POST as EXPORT_DATABASE } from '@/app/api/admin/database/export/route'
 import { POST as IMPORT_DATABASE } from '@/app/api/admin/database/import/route'
 import { POST as WIPE_DATABASE } from '@/app/api/admin/database/wipe/route'
 import { POST as WIPE_PROJECTS } from '@/app/api/admin/database/wipe-projects/route'
+import { DELETE as RESET_USER_2FA } from '@/app/api/admin/users/[username]/2fa/route'
+import { DELETE as DELETE_USER, PATCH as UPDATE_USER } from '@/app/api/admin/users/[username]/route'
+import { POST as CREATE_USER } from '@/app/api/admin/users/route'
 import { POST as DISABLE_2FA } from '@/app/api/me/2fa/disable/route'
 import { POST as REGENERATE_CODES } from '@/app/api/me/2fa/recovery-codes/regenerate/route'
 import { DELETE as DELETE_ACCOUNT } from '@/app/api/me/account/route'
@@ -121,6 +124,11 @@ interface ReauthRoute {
   detectsCodeKind?: boolean
   /** Whether the account still has its two-factor settings after a request that passed. */
   keepsTwoFactor?: boolean
+  /**
+   * Not on the shared re-authentication helper yet (`requireReauth` in
+   * reauth.ts), so a recovery code must still be typed in upper case here.
+   */
+  notOnSharedHelper?: boolean
 }
 
 function request(method: string, body: unknown) {
@@ -150,6 +158,7 @@ const ROUTES: ReauthRoute[] = [
     name: 'DELETE /api/me/account',
     passed: 200,
     keepsTwoFactor: false,
+    notOnSharedHelper: true,
     send: (factor) =>
       DELETE_ACCOUNT(
         request('DELETE', { password: PASSWORD, confirmation: 'DELETE MY ACCOUNT', ...factor }),
@@ -256,6 +265,52 @@ const ROUTES: ReauthRoute[] = [
     send: (factor) =>
       DELETE_PROJECT(request('DELETE', { confirmPassword: PASSWORD, ...factor }), {
         params: Promise.resolve({ projectId: 'PUNT452' }),
+      }),
+  },
+  {
+    name: 'POST /api/admin/users',
+    passed: 400, // the new user's password is too weak
+    send: (factor) =>
+      CREATE_USER(
+        request('POST', {
+          username: 'punt452-never-created',
+          name: 'Never Created',
+          password: 'weak',
+          confirmPassword: PASSWORD,
+          ...factor,
+        }),
+      ),
+  },
+  {
+    name: 'PATCH /api/admin/users/[username]',
+    passed: 400, // isActive is not a boolean
+    send: (factor) =>
+      UPDATE_USER(request('PATCH', { isActive: 'yes', confirmPassword: PASSWORD, ...factor }), {
+        params: Promise.resolve({ username: USERNAME }),
+      }),
+  },
+  {
+    name: 'PATCH /api/admin/users/[username] (password reset)',
+    passed: 400, // the new password is too weak
+    send: (factor) =>
+      UPDATE_USER(request('PATCH', { password: 'weak', confirmPassword: PASSWORD, ...factor }), {
+        params: Promise.resolve({ username: USERNAME }),
+      }),
+  },
+  {
+    name: 'DELETE /api/admin/users/[username]',
+    passed: 404, // no such user
+    send: (factor) =>
+      DELETE_USER(request('DELETE', { confirmPassword: PASSWORD, ...factor }), {
+        params: Promise.resolve({ username: 'punt452-no-such-user' }),
+      }),
+  },
+  {
+    name: 'DELETE /api/admin/users/[username]/2fa',
+    passed: 404, // no such user
+    send: (factor) =>
+      RESET_USER_2FA(request('DELETE', { password: PASSWORD, ...factor }), {
+        params: Promise.resolve({ username: 'punt452-no-such-user' }),
       }),
   },
 ]
@@ -459,6 +514,18 @@ describe.each(ROUTES)('$name', (route) => {
       expect((await storedUser())?.totpLastUsedAt).toBeNull()
     }
   })
+
+  if (!route.detectsCodeKind && !route.notOnSharedHelper) {
+    it('accepts a recovery code however it was typed, as sign-in does', async () => {
+      const response = await route.send({
+        totpCode: ` ${RECOVERY_CODES[3].toLowerCase()} `,
+        isRecoveryCode: true,
+      })
+
+      expect(response.status).toBe(route.passed)
+      expect(await remainingRecoveryCodes()).toBe(RECOVERY_CODES.length - 1)
+    })
+  }
 
   if (!route.detectsCodeKind) {
     it('still asks for a code when none is sent', async () => {

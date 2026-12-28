@@ -16,6 +16,7 @@
  */
 
 import { apiFetch } from '@/lib/base-path'
+import { isReauthRequired } from '@/lib/reauth-client'
 import {
   type AdminMembershipChanges,
   type AdminUndoAction,
@@ -67,8 +68,18 @@ export interface AdminUndoOutcome {
    * leave the history; null when there is none
    */
   removed: AdminUndoAction | null
-  /** Toast for the result: a success message, or the first error with how much failed */
-  message: string
+  /**
+   * Toast for the result: a success message, or the first error with how much
+   * failed. Null when the only thing in the way is a password confirmation.
+   */
+  message: string | null
+  /**
+   * True when the server refused (part of) the action until the admin's
+   * password has been confirmed (see `@/lib/reauth-client`). That part is in
+   * `failed`, never in `removed`: the entry is kept and applied once the
+   * password has been confirmed. It is not an error.
+   */
+  reauthRequired: boolean
   /** Project ids whose member lists changed */
   projectIds: string[]
 }
@@ -80,6 +91,8 @@ type RequestResult =
       error: string
       /** True when sending the same request again would be refused again */
       final: boolean
+      /** Refused only because the password has to be confirmed first; never final */
+      reauthRequired: boolean
     }
 
 /**
@@ -92,6 +105,10 @@ type RequestResult =
  *
  * Not final, and kept for a retry: no answer at all (network error), a server
  * fault (5xx), a session that has to be renewed (401) and a rate limit (429).
+ *
+ * One 400 is not final either, and `send` checks for it apart from the
+ * status: the answer that asks for the admin's password to be confirmed
+ * (`reauthRequired` in the body). The same request passes once it has been.
  */
 export function isFinalFailure(status: number): boolean {
   return status >= 400 && status < 500 && status !== 401 && status !== 429
@@ -118,7 +135,12 @@ async function send(
       ...(body !== undefined && { body: JSON.stringify(body) }),
     })
   } catch {
-    return { ok: false, error: 'could not reach the server', final: false }
+    return {
+      ok: false,
+      error: 'could not reach the server',
+      final: false,
+      reauthRequired: false,
+    }
   }
 
   const data = await response.json().catch(() => null)
@@ -127,7 +149,10 @@ async function send(
     return {
       ok: false,
       error: error ?? `request failed (${response.status})`,
-      final: isFinalFailure(response.status),
+      // A request that waits for the password confirmation is kept whatever
+      // its status: it must not be dropped from the history
+      final: isFinalFailure(response.status) && !isReauthRequired(data),
+      reauthRequired: isReauthRequired(data),
     }
   }
   return { ok: true, data }
@@ -151,13 +176,16 @@ const hint = (direction: AdminUndoDirection) =>
  * with the server's reason: "This action could not be undone and was removed
  * from history: User not found". Otherwise it names the first failure and how
  * many of the action's requests failed.
+ *
+ * A request that only waits for the password to be confirmed is not an error
+ * and is not counted: null when those are the only ones that did not pass.
  */
 function failureMessage(
   direction: AdminUndoDirection,
   results: RequestResult[],
   noun: string,
 ): string | null {
-  const failures = results.flatMap((result) => (result.ok ? [] : [result]))
+  const failures = results.flatMap((result) => (result.ok || result.reauthRequired ? [] : [result]))
   if (failures.length === 0) return null
 
   const final = failures.filter((failure) => failure.final)
@@ -214,7 +242,6 @@ async function applyUserAction(
     action.users.map((user) =>
       send(`/api/admin/users/${user.username}`, 'PATCH', tabId, {
         ...updates,
-        skipReauth: true,
         // Undoing "Make admin" also restores the project memberships the
         // promotion created or changed; undoing "Remove admin" restores
         // the flag only
@@ -244,13 +271,20 @@ async function applyUserAction(
     )
   }
 
+  // No credentials go with these requests: the server accepts them while the
+  // admin's password confirmation is fresh, and otherwise asks for it
+  const reauthRequired = results.some((result) => !result.ok && result.reauthRequired)
+
   return {
     applied,
     failed: rest.failed,
     removed: rest.applied,
     message:
       failureMessage(direction, results, 'user') ??
-      `${verb} ${plural(action.users.length, 'user')} (${hint(direction)})`,
+      (reauthRequired
+        ? null
+        : `${verb} ${plural(action.users.length, 'user')} (${hint(direction)})`),
+    reauthRequired,
     projectIds: [],
   }
 }
@@ -298,6 +332,7 @@ async function applyMemberAction(
       message:
         failureMessage(direction, [result], 'member') ??
         `${direction === 'undo' ? 'Role reverted to' : 'Role updated to'} ${roleName} (${hint(direction)})`,
+      reauthRequired: false,
       projectIds,
     }
   }
@@ -319,6 +354,7 @@ async function applyMemberAction(
       message:
         failureMessage(direction, results, 'member') ??
         `${verb} ${plural(action.members.length, 'member')} (${hint(direction)})`,
+      reauthRequired: false,
       projectIds,
     }
   }
@@ -352,6 +388,7 @@ async function applyMemberAction(
     message:
       failureMessage(direction, results, 'member') ??
       `${verb} ${plural(action.members.length, 'member')} (${hint(direction)})`,
+    reauthRequired: false,
     projectIds,
   }
 }

@@ -485,3 +485,67 @@ describe('session invalidation (PUNT-445)', () => {
     expect(token).toMatchObject({ id: USER_ID, username: 'testuser', isSystemAdmin: false })
   })
 })
+
+describe('the session says when it signed in (PUNT-456)', () => {
+  type SessionCallback = (params: {
+    session: { user: { name?: string | null; email?: string | null }; expires: string }
+    token: JWT
+  }) => Promise<Session | null>
+
+  async function sessionFor(token: JWT) {
+    const session = callbacks().session as unknown as SessionCallback
+    return session({
+      session: { user: { name: 'Test User', email: null }, expires: '2027-01-27T10:00:00.000Z' },
+      token,
+    })
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(SIGN_IN_TIME)
+    mockFindUnique.mockReset()
+    mockFindUnique.mockImplementation(async () => ({
+      id: USER_ID,
+      username: 'testuser',
+      email: null,
+      name: 'Test User',
+      avatar: null,
+      avatarColor: null,
+      isSystemAdmin: false,
+      isActive: true,
+      passwordChangedAt: null,
+    }))
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('exposes the sign-in time, which re-issuing the cookie never moves', async () => {
+    let cookie = await signIn()
+    advance(60_000)
+    cookie = (await apiRequest(cookie)).cookie
+    advance(60_000)
+
+    const session = await sessionFor((await runJwt(cookie)) as JWT)
+
+    expect(session?.signedInAt).toBe(SIGN_IN_TIME.getTime())
+  })
+
+  it('gives two sign-ins of one user different values', async () => {
+    const first = await sessionFor((await runJwt(await signIn())) as JWT)
+    advance(1)
+    const second = await sessionFor((await runJwt(await signIn())) as JWT)
+
+    expect(first?.signedInAt).not.toBe(second?.signedInAt)
+  })
+
+  it('exposes nothing for a session from before the claim existed', async () => {
+    const legacy = await reissue({ name: 'Test User', email: null, sub: USER_ID, id: USER_ID })
+
+    const session = await sessionFor((await runJwt(legacy)) as JWT)
+
+    expect(session?.user?.id).toBe(USER_ID)
+    expect(session && 'signedInAt' in session).toBe(false)
+  })
+})

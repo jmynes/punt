@@ -99,20 +99,41 @@ Request bodies should be JSON-encoded:
 
 API endpoints are rate-limited to prevent abuse:
 
-| Endpoint | Limit |
-|----------|-------|
-| Login | 10 requests per 15 minutes |
-| Registration | 5 requests per hour |
-| Password Change | 5 requests per 15 minutes |
-| General API | Varies by endpoint |
+| Endpoint | Limit | Counted per |
+|----------|-------|-------------|
+| Login | 10 failed attempts per 15 minutes | Username |
+| Registration | 5 requests per hour | Client |
+| Password change, email change | 5 requests per 15 minutes | User |
+| Password confirmation before a sensitive action | 5 failed attempts per 15 minutes, shared by all such endpoints | User |
+| General API | Varies by endpoint | |
 
-Rate limit information is included in response headers:
+Where the request is authenticated, the limit belongs to the user: it does not
+depend on the request headers or the network address.
+
+A request over the limit is answered with `429` and says when to try again:
 
 ```http
-X-RateLimit-Limit: 10
-X-RateLimit-Remaining: 8
-X-RateLimit-Reset: 1705312800
+HTTP/1.1 429 Too Many Requests
+Retry-After: 870
+X-RateLimit-Remaining: 0
+X-RateLimit-Reset: 2026-01-15T10:14:30.000Z
 ```
+
+```json
+{
+  "error": "Too many requests. Please try again in 15 minutes.",
+  "retryAfter": "2026-01-15T10:14:30.000Z"
+}
+```
+
+| Header | Value |
+|--------|-------|
+| `Retry-After` | Seconds until the limit resets |
+| `X-RateLimit-Remaining` | Requests left in the current window (`0` on a `429`) |
+| `X-RateLimit-Reset` | When the window ends, as an ISO 8601 timestamp |
+
+These headers are sent on `429` responses only. `retryAfter` in the body is the
+same timestamp as `X-RateLimit-Reset`.
 
 ## Real-time Events
 

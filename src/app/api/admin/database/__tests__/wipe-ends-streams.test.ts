@@ -12,6 +12,15 @@ const OTHER = 'wipe-other-user'
 
 vi.mock('@/lib/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/auth-helpers', () => ({ requireSystemAdmin: vi.fn(async () => ADMIN) }))
+// The password confirmation counts wrong guesses in the database (see reauth.ts)
+vi.mock('@/lib/rate-limit', () => ({
+  consumeRateLimit: vi.fn(async () => ({
+    allowed: true,
+    remaining: 4,
+    resetAt: new Date(),
+    refund: async () => {},
+  })),
+}))
 vi.mock('@/lib/password', () => ({
   verifyPassword: vi.fn(async () => true),
   validatePasswordStrength: vi.fn(() => ({ valid: true, errors: [] })),

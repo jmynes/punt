@@ -587,6 +587,7 @@ describe('permanently deleting a user', () => {
       await db.rateLimit.createMany({
         data: [
           { identifier: DOOMED_ID, endpoint: 'me/2fa', count: 2 },
+          { identifier: DOOMED_ID, endpoint: 'auth/reauth', count: 1 },
           { identifier: DOOMED_USERNAME, endpoint: 'auth/login', count: 3 },
           { identifier: `${PREFIX}-bystander`, endpoint: 'auth/login', count: 4 },
         ],
@@ -595,11 +596,16 @@ describe('permanently deleting a user', () => {
       const { status } = await run()
 
       expect(status).toBe(200)
+      // An admin who deletes someone else confirms with their own password,
+      // which is counted under the admin's id: that counter is not the deleted
+      // user's, and a correct confirmation leaves it at zero
+      const left = await db.rateLimit.findMany({ where: { identifier: { startsWith: PREFIX } } })
       expect(
-        (await db.rateLimit.findMany({ where: { identifier: { startsWith: PREFIX } } })).map(
-          (row) => row.identifier,
-        ),
+        left.filter((row) => row.identifier !== ADMIN_ID).map((row) => row.identifier),
       ).toEqual([`${PREFIX}-bystander`])
+      expect(left.filter((row) => row.identifier === ADMIN_ID).map((row) => row.count)).toEqual(
+        action === 'deleted' ? [0] : [],
+      )
     })
   })
 
