@@ -248,12 +248,23 @@ GET /api/projects/[projectId]/tickets/[ticketId]/attachments
 
 ```http
 POST /api/projects/[projectId]/tickets/[ticketId]/attachments
-Content-Type: multipart/form-data
+Content-Type: application/json
+```
+
+Attaches files that were uploaded with `POST /api/upload`. Requires the right to edit the ticket (`tickets.manage_any`, or `tickets.manage_own` for a ticket you created).
+
+```json
+{
+  "attachments": [
+    { "filename": "screenshot-1705312800000-abc123.png", "originalName": "screenshot.png" }
+  ]
+}
 ```
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `file` | File | File to attach |
+| `filename` | string | The `filename` the upload answered with. It alone says which file is attached; size, type and address are read from the stored file |
+| `originalName` | string | Optional. The name to show the attachment under (returned as `filename`). Display text only: paths, control characters and a misleading extension are removed |
 
 ### Allowed File Types
 
@@ -272,6 +283,8 @@ SVG files are not allowed for security reasons.
 ```http
 DELETE /api/projects/[projectId]/tickets/[ticketId]/attachments/[attachmentId]
 ```
+
+Requires the right to edit the ticket for an attachment you added, or `attachments.manage_any` for any attachment. The stored file is kept.
 
 ## Bulk Operations
 

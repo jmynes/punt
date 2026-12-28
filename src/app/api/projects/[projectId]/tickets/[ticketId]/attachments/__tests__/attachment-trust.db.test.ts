@@ -15,6 +15,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { type FixtureUser, jsonRequest, memberProject } from '@/__tests__/utils/member-project'
 import { db } from '@/lib/db'
 import { FilesystemStorage, InMemoryStorage } from '@/lib/file-storage'
+import { servedMediaType } from '@/lib/serve-upload'
+import { storedUploadName } from '@/lib/stored-uploads'
 import { getFileStorage, setFileStorage } from '@/lib/upload-storage'
 
 vi.mock('@/lib/auth', () => ({ auth: vi.fn() }))
@@ -143,7 +145,8 @@ describe('an attachment is a file the server stored', () => {
     expect(await rowsOf(mallorysTicket)).toEqual([
       expect.objectContaining({
         id: body[0].id,
-        filename: file.filename,
+        // Shown under the name the user gave it, found under the stored one
+        filename: 'diagram.png',
         url: `/uploads/${file.filename}`,
         mimeType: 'image/png',
         size: PNG.length,
@@ -184,12 +187,60 @@ describe('an attachment is a file the server stored', () => {
     expect(status).toBe(201)
     expect(await rowsOf(mallorysTicket)).toEqual([
       expect.objectContaining({
-        filename: file.filename,
+        // The name is only shown, and may not pass the picture off as a PDF
+        filename: 'contract.pdf.png',
+        url: file.url,
         mimeType: 'image/png',
         size: PNG.length,
       }),
     ])
   })
+
+  it('is listed under the stored name when the request gives no other', async () => {
+    const file = await upload('notes.txt', 'text/plain', TEXT)
+
+    await attach(mallorysTicket, [{ filename: file.filename }])
+
+    expect(await rowsOf(mallorysTicket)).toEqual([
+      expect.objectContaining({ filename: file.filename, url: file.url }),
+    ])
+  })
+
+  it.each([
+    ['a path out of the uploads directory', '../../../.env', 'env.png'],
+    ['the name of another stored file', 'OTHER', 'OTHER'],
+    ['an address', 'https://files.example.com/invoice.pdf', 'invoice.pdf.png'],
+    [
+      'a page with a script',
+      '<img src=x onerror=alert(1)>.html',
+      '<img src=x onerror=alert(1)>.html.png',
+    ],
+    ['a program behind a reversed extension', 'holiday\u202Egnp.exe', 'holidaygnp.exe.png'],
+    ['a name with a NUL and a line break', 'dia\u0000gram\r\n.png', 'diagram.png'],
+    ['a name of 10,000 characters', `${'x'.repeat(10_000)}.png`, `${'x'.repeat(251)}.png`],
+  ])(
+    'a display name cannot change which file is attached or its type: %s',
+    async (_n, forged, shown) => {
+      const file = await upload('diagram.png', 'image/png', PNG)
+      const other = await upload('notes.txt', 'text/plain', TEXT)
+      const originalName = forged === 'OTHER' ? other.filename : forged
+
+      const { status, body } = await attach(mallorysTicket, [{ ...asSent(file), originalName }])
+
+      expect(status).toBe(201)
+      const rows = await rowsOf(mallorysTicket)
+      expect(rows).toHaveLength(1)
+      // The file that was named by its stored name, served as what it is
+      expect(rows[0]).toMatchObject({ url: file.url, mimeType: 'image/png', size: PNG.length })
+      expect(servedMediaType(storedUploadName(rows[0].url) ?? '')).toBe('image/png')
+      // The name is text to show: no path, nothing invisible, bounded
+      expect(rows[0].filename).toBe(forged === 'OTHER' ? `${other.filename}.png` : shown)
+      expect(rows[0].filename).not.toMatch(/[\\/\p{Cc}\u202E]/u)
+      expect(body[0].filename).toBe(rows[0].filename)
+      // The other stored file is still free to be attached: the name did not claim it
+      expect((await attach(mallorysTicket, [asSent(other)])).status).toBe(201)
+    },
+  )
 
   it.each([
     ['an address on another site', 'https://files.example.com/invoice.pdf'],
