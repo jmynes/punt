@@ -123,6 +123,13 @@ pm2 save
 pm2 startup
 ```
 
+:::warning One process only
+Start PUNT in PM2's default fork mode, as above. Do not use cluster mode
+(`-i <n>`) or run several copies behind a load balancer: real-time updates and
+the closing of event streams when access is revoked only work within one
+process. See [Run a Single Process](/deployment/overview#run-a-single-process).
+:::
+
 PM2 commands:
 
 ```bash

@@ -126,6 +126,8 @@ Routes follow RESTful conventions in `src/app/api/`. Key categories:
 
 **Rate limiting** (`src/lib/rate-limit.ts`): Database-backed. Key limits: login 10 failures/15min, register 5/hour, password change 5/15min (all limits are in `RATE_LIMITS`). `consumeRateLimit(identifier, endpoint)` checks and counts in one atomic statement; there is deliberately no check-only function. Every call counts, except in the sign-in path (`/api/auth/check-2fa`, `/api/auth/2fa/verify` and `authorize()` in `src/lib/auth.ts`, which share the `auth/login` and `auth/2fa` counters), which passes `{ countOnly: 'failures' }` and calls `refund()` on the result once the attempt has turned out not to be a failed guess. In all three a wrong password counts on `auth/login` and a wrong code on `auth/2fa`.
 
+**Errors:** every catch block of a route ends in `handleApiError` (`src/lib/api-utils.ts`), which maps the typed errors of the auth helpers (`src/lib/api-errors.ts`: 401/403/404) by status. Do not match error messages by hand. `src/app/api/__tests__/typed-error-guard.test.ts` runs every handler of every `route.ts` against each typed error; a route that uses neither `requireAuth` nor `requireSystemAdmin` goes on its `NO_AUTH_HELPER` list.
+
 ### Real-time Events (SSE)
 
 Events are broadcast via Server-Sent Events for multi-tab/multi-user sync.
@@ -168,6 +170,7 @@ The user who made the change always receives the event (their other tabs). The a
 - `src/lib/sse-stream.ts` - `createEventStreamResponse()`, the SSE response shared by the three events routes; registers each stream under its user (and project) so it can be closed
 - Access is checked when a stream opens, so whatever takes access away also ends the streams opened under it: `emitMemberEvent()` closes the removed user's streams for that project on `member.removed`; `emitUserEvent()` closes all of a user's streams on `sessionInvalidated` or `isActive: false`, and their project streams on `isSystemAdmin: false`; `emitDatabaseEvent()` closes every per-project stream on `database.projects.wiped`, and on `database.wiped` (wipe or import) every stream except the global ones of the admin who ran it (that tab shows the result and signs itself out). A route that disables, deletes or signs out a user must emit `user.updated` with `changes: { sessionInvalidated: true }`
 - Events include `tabId` (via `X-Tab-Id` header) to skip echoing back to originating client
+- `user.updated` with a new name or avatar: `useRealtimeUsers` refetches only the cached queries whose data contains that user (`invalidateQueriesShowingUser` in `src/hooks/queries/user-references.ts`), and refreshes the session only for the current user's own change
 - 30-second keepalive comments prevent connection timeout
 - `X-Accel-Buffering: no` header disables nginx buffering
 
@@ -330,6 +333,7 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 | `src/lib/session-expiry.ts` | `handleUnauthorizedResponse()`, `signOutToLogin()`: send a tab whose session was rejected to the login page. `logOut()`: user-initiated sign-out |
 | `src/lib/project-cache.ts` | `pruneProjectCaches()` / `forgetProjects()` / `clearProjectCaches()`: drop a project's data (localStorage board, React Query results, ticket and member undo entries) when it leaves the user's list (`useProjects`), is deleted in this tab, or the session ends |
 | `src/lib/prisma-selects.ts` | Shared select clauses, `transformTicket()` |
+| `src/lib/ticket-create.ts` | `createTicket()`: validation, insert, activity entry and `ticket.created` event for one ticket. Used by POST tickets and the chat tool `create_ticket`; do not create tickets around it |
 | `src/lib/project-visibility.ts` | `visibleProjectsWhere(user)`: Prisma filter for the projects a user can see (members; system admins see all). Use it for any query that reads across projects |
 | `src/lib/upload-content.ts` | `checkUploadContent()`: attachment content must match its declared MIME type; returns the type to store the file as |
 | `src/lib/serve-upload.ts` | Request-time serving of `public/uploads` (used by `src/app/uploads/[...path]/route.ts`; `next start` only serves files present at startup) |
@@ -423,6 +427,8 @@ Railway config in `railway.toml`. Node.js >= 22.22.1 required (enforced in `pack
 **Guided installer:** `pnpm run setup` walks through PostgreSQL detection, database creation, `.env` configuration, Prisma setup, and admin user creation. Also supports a demo mode path (no database). Script lives at `scripts/setup.ts`.
 
 **Prerequisites:** PostgreSQL 16+. Set `DATABASE_URL` in `.env` to your PostgreSQL connection string.
+
+**Single process only:** run one server process/replica. Real-time events, the open-stream registry (`closeUserStreams` on revoke) and the stream limits live in memory in `src/lib/events.ts`, so a second process would miss events and keep revoked streams open; there is no shared bus (see "Run a Single Process" in `docs-site/docs/deployment/overview.md`).
 
 Demo mode env vars: `NEXT_PUBLIC_DEMO_MODE=true`, `AUTH_SECRET`, `AUTH_TRUST_HOST=true`
 
