@@ -27,7 +27,11 @@ export async function resolveUser(identifier: string): Promise<ResolveUserResult
     return { error: errorResponse(usersResult.error) }
   }
 
-  const users = usersResult.data ?? []
+  return resolveUserAmong(usersResult.data ?? [], identifier)
+}
+
+/** The same matching as `resolveUser`, over a list the caller already has. */
+export function resolveUserAmong(users: UserData[], identifier: string): ResolveUserResult {
   const input = identifier.toLowerCase()
 
   const matches = users.filter((u) => {

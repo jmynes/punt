@@ -443,7 +443,9 @@ export async function deleteSprint(projectKey: string, sprintId: string) {
 
 export interface MemberData {
   id: string
-  user: { id: string; name: string; email: string | null }
+  userId: string
+  // `email` is only sent to a system admin's key
+  user: { id: string; username: string; name: string; email?: string | null }
   role: { id: string; name: string }
 }
 
@@ -451,10 +453,11 @@ export async function listMembers(projectKey: string) {
   return apiRequest<MemberData[]>('GET', `/api/projects/${projectKey}/members`)
 }
 
-export interface AddMemberInput {
-  userId: string
-  roleId: string
-}
+/**
+ * The person is named by `identifier` (their exact username or exact email
+ * address: the only way for a key that is not a system admin's) or by `userId`.
+ */
+export type AddMemberInput = { roleId: string } & ({ userId: string } | { identifier: string })
 
 export async function addMember(projectKey: string, data: AddMemberInput) {
   return apiRequest<MemberData>('POST', `/api/projects/${projectKey}/members`, data)
@@ -523,10 +526,24 @@ export interface UserData {
   name: string
   email: string | null
   isSystemAdmin: boolean
+  isActive?: boolean
+  _count?: { projects: number }
 }
 
+/** Every account. The server answers a system admin's key only. */
 export async function listUsers() {
   return apiRequest<UserData[]>('GET', '/api/admin/users')
+}
+
+export interface UserProfileData extends UserData {
+  avatar: string | null
+  createdAt: string
+  projects: Array<{ role: { name: string }; project: { key: string; name: string } }>
+}
+
+/** One account's profile. The server answers the account's own key, or a system admin's. */
+export async function getUserProfile(username: string) {
+  return apiRequest<UserProfileData>('GET', `/api/users/${encodeURIComponent(username)}`)
 }
 
 // ============================================================================
@@ -536,6 +553,11 @@ export async function listUsers() {
 export interface RoleData {
   id: string
   name: string
+}
+
+/** The roles of a project, as its members see them. */
+export async function listProjectRoles(projectKey: string) {
+  return apiRequest<RoleData[]>('GET', `/api/projects/${projectKey}/roles`)
 }
 
 export async function listRoles(projectKey: string) {
@@ -827,6 +849,9 @@ export async function uploadAndAttachFile(
     const blob = new Blob([uint8], { type: contentType })
     const formData = new FormData()
     formData.append('files', blob, filename)
+    // The project the file belongs to: the server records it, and only that
+    // project's members (and their API keys) can open the file afterwards
+    formData.append('projectId', projectKey)
 
     const uploadResponse = await fetch(`${baseUrl}/api/upload`, {
       method: 'POST',

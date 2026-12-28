@@ -23,7 +23,15 @@ import { Label } from '@/components/ui/label'
 import { apiFetch } from '@/lib/base-path'
 import { cn } from '@/lib/utils'
 
+/**
+ * Key of the project whose text is being edited. An image uploaded from the
+ * dialog is recorded for that project, and its members are who can see it.
+ * Provided by `DescriptionEditor`; empty when the editor has no project.
+ */
+export const UploadProjectContext = React.createContext('')
+
 export function CustomImageDialog() {
+  const projectKey = React.useContext(UploadProjectContext)
   const imageDialogState = useCellValue(imageDialogState$)
   const closeDialog = usePublisher(closeImageDialog$)
   const insertImage = usePublisher(insertImage$)
@@ -56,54 +64,59 @@ export function CustomImageDialog() {
     }
   }, [isOpen, isEditing, imageDialogState])
 
-  const handleFileSelect = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
+  const handleFileSelect = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0]
+      if (!file) return
 
-    // Validate file type
-    if (!file.type.startsWith('image/')) {
-      setUploadError('Please select an image file')
-      return
-    }
-
-    // Validate file size (10MB max)
-    if (file.size > 10 * 1024 * 1024) {
-      setUploadError('Image must be less than 10MB')
-      return
-    }
-
-    setIsUploading(true)
-    setUploadError(null)
-
-    try {
-      const formData = new FormData()
-      formData.append('files', file)
-
-      const response = await apiFetch('/api/upload', {
-        method: 'POST',
-        body: formData,
-      })
-
-      if (!response.ok) {
-        const error = await response.json()
-        throw new Error(error.error || 'Upload failed')
+      // Validate file type
+      if (!file.type.startsWith('image/')) {
+        setUploadError('Please select an image file')
+        return
       }
 
-      const data = await response.json()
-      const uploadedFile = data.files[0]
+      // Validate file size (10MB max)
+      if (file.size > 10 * 1024 * 1024) {
+        setUploadError('Image must be less than 10MB')
+        return
+      }
 
-      setSrc(uploadedFile.url)
-      setIsUploading(false)
-    } catch (error) {
-      setUploadError(error instanceof Error ? error.message : 'Upload failed')
-      setIsUploading(false)
-    }
+      setIsUploading(true)
+      setUploadError(null)
 
-    // Reset input
-    if (fileInputRef.current) {
-      fileInputRef.current.value = ''
-    }
-  }, [])
+      try {
+        const formData = new FormData()
+        formData.append('files', file)
+        // The project the image belongs to: its members are who can see it
+        if (projectKey) formData.append('projectId', projectKey)
+
+        const response = await apiFetch('/api/upload', {
+          method: 'POST',
+          body: formData,
+        })
+
+        if (!response.ok) {
+          const error = await response.json()
+          throw new Error(error.error || 'Upload failed')
+        }
+
+        const data = await response.json()
+        const uploadedFile = data.files[0]
+
+        setSrc(uploadedFile.url)
+        setIsUploading(false)
+      } catch (error) {
+        setUploadError(error instanceof Error ? error.message : 'Upload failed')
+        setIsUploading(false)
+      }
+
+      // Reset input
+      if (fileInputRef.current) {
+        fileInputRef.current.value = ''
+      }
+    },
+    [projectKey],
+  )
 
   const handleSubmit = useCallback(() => {
     if (!src.trim()) {

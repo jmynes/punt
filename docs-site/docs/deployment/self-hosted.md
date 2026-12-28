@@ -335,7 +335,7 @@ sudo certbot renew --dry-run
 
 ### Configure Upload Directory
 
-Uploads are written to `public/uploads/` inside the install directory (`/opt/punt/public/uploads/`). The path is not configurable. Make sure it is writable by the `punt` user and survives redeploys.
+Uploads are written to `public/uploads/` inside the install directory (`/opt/punt/public/uploads/`). PUNT serves them itself and checks who is asking: do not add a proxy rule that serves this directory directly (see [Security Model](/deployment/overview#security-model)). The path is not configurable. Make sure it is writable by the `punt` user and survives redeploys.
 
 To keep uploads on a separate disk or volume, replace the directory with a symlink:
 
@@ -446,6 +446,8 @@ chown punt:punt /opt/punt/.env
 
 ## Updates
 
+Read the [Upgrade Notes](/deployment/overview#upgrade-notes) before updating: they list what each change needs from an existing installation.
+
 ### Update Process
 
 ```bash
@@ -462,7 +464,8 @@ git pull
 # Install dependencies
 pnpm install
 
-# Run migrations
+# Update the database schema (adds what is missing, and runs the one-time
+# data updates listed in the Upgrade Notes)
 pnpm db:push
 
 # Build

@@ -1806,6 +1806,7 @@ export function TicketDetailDrawer({ ticket, projectKey, onClose }: TicketDetail
                       </div>
                     ) : (
                       <FileUpload
+                        projectKey={projectKey}
                         value={[]}
                         onChange={async (files) => {
                           const newFiles = files as UploadedFileInfo[]

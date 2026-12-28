@@ -39,6 +39,30 @@ const CONTENT_TYPES: Record<string, string> = {
 // URL always maps to the same bytes. `private` keeps shared caches out of it.
 const CACHE_CONTROL = 'private, max-age=31536000, immutable'
 
+// A file only some users may read is revalidated on every use, so the access
+// check runs each time (a 304 when nothing changed) and a browser never shows
+// it from its cache to the next person who signs in on the same machine.
+const CACHE_CONTROL_RESTRICTED = 'private, no-cache'
+
+/**
+ * Types shown in the browser: the app previews images, video and PDF. Every
+ * other type (Office documents, text, CSV, anything unrecognised) is sent as
+ * a download.
+ */
+const INLINE_EXTENSIONS = new Set([
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.gif',
+  '.webp',
+  '.svg',
+  '.mp4',
+  '.webm',
+  '.ogg',
+  '.mov',
+  '.pdf',
+])
+
 // Lets an SVG render (including inline styles) but blocks scripts and any
 // network access if it is opened directly rather than through <img>.
 const SVG_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
@@ -109,9 +133,37 @@ function parseRange(header: string | null, size: number): ByteRange | 'unsatisfi
 }
 
 /**
+ * Whether path segments could name a file below the uploads directory at
+ * all: no empty, hidden or parent segment, no separator inside a segment.
+ */
+export function isSafeUploadPath(segments: readonly string[]): boolean {
+  return segments.length > 0 && segments.every(isSafeSegment)
+}
+
+/** Whether an `If-None-Match` header names the current validator. */
+function matchesEtag(header: string | null, etag: string): boolean {
+  if (!header) return false
+  return header
+    .split(',')
+    .map((candidate) => candidate.trim().replace(/^W\//, ''))
+    .some((candidate) => candidate === etag || candidate === '*')
+}
+
+export interface ServeUploadOptions {
+  /**
+   * The file is only for the caller (the route has checked that they may read
+   * it): it is revalidated on every use instead of being cached for a year.
+   */
+  restricted?: boolean
+}
+
+/**
  * Builds a response for a file under `uploadRoot`.
  *
- * @param request   Incoming GET or HEAD request (method and Range are read)
+ * This only reads the file. Whether the caller may have it is decided before
+ * (see src/app/api/uploads/[...path]/route.ts).
+ *
+ * @param request   Incoming GET or HEAD request (method, Range and If-None-Match are read)
  * @param segments  Decoded path segments after `/uploads/`
  * @param uploadRoot Absolute path of the uploads directory
  */
@@ -119,14 +171,16 @@ export async function serveUpload(
   request: Request,
   segments: string[],
   uploadRoot: string,
+  options: ServeUploadOptions = {},
 ): Promise<Response> {
-  if (segments.length === 0 || !segments.every(isSafeSegment)) return notFound()
+  if (!isSafeUploadPath(segments)) return notFound()
 
   const requestedPath = resolve(uploadRoot, ...segments)
   if (!isInside(resolve(uploadRoot), requestedPath)) return notFound()
 
   let filePath: string
   let size: number
+  let etag: string
   try {
     // Resolve symlinks on both sides so a link cannot point out of the root.
     const [realRoot, realFile] = await Promise.all([realpath(uploadRoot), realpath(requestedPath)])
@@ -136,6 +190,7 @@ export async function serveUpload(
     if (!stats.isFile()) return notFound()
     filePath = realFile
     size = stats.size
+    etag = `"${stats.size.toString(16)}-${Math.floor(stats.mtimeMs).toString(16)}"`
   } catch {
     // Missing file, missing uploads directory, or unreadable path.
     return notFound()
@@ -146,12 +201,19 @@ export async function serveUpload(
 
   const headers = new Headers({
     'Accept-Ranges': 'bytes',
-    'Cache-Control': CACHE_CONTROL,
+    'Cache-Control': options.restricted ? CACHE_CONTROL_RESTRICTED : CACHE_CONTROL,
+    'Content-Disposition': INLINE_EXTENSIONS.has(extension) ? 'inline' : 'attachment',
     'Content-Type': contentType ?? 'application/octet-stream',
+    ETag: etag,
     'X-Content-Type-Options': 'nosniff',
   })
-  if (!contentType) headers.set('Content-Disposition', 'attachment')
   if (extension === '.svg') headers.set('Content-Security-Policy', SVG_CSP)
+
+  if (matchesEtag(request.headers.get('if-none-match'), etag)) {
+    headers.delete('Content-Type')
+    headers.delete('Content-Disposition')
+    return new Response(null, { status: 304, headers })
+  }
 
   const range = parseRange(request.headers.get('range'), size)
   if (range === 'unsatisfiable') {

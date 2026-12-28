@@ -99,6 +99,8 @@ const NO_AUTH_HELPER: Record<string, string> = {
   '../auth/verify-email/route.ts': 'public, authorised by the verification token',
   '../branding/route.ts': 'public (the login page shows the app name and logo)',
   '../integrations/git-hook/route.ts': 'authorised by the project webhook secret',
+  '../uploads/[...path]/route.ts':
+    'serves files: public ones to anyone, the rest by getCurrentUser() (401/404, no JSON errors)',
   '../webhooks/github/route.ts': 'authorised by the webhook signature',
 }
 
