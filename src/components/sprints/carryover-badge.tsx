@@ -29,11 +29,16 @@ export function CarryoverBadge({
   }
 
   const iconSize = size === 'sm' ? 10 : 12
+  const label = `Carried over ${count} time${count > 1 ? 's' : ''}${
+    fromSprintName ? ` from ${fromSprintName}` : ''
+  }`
 
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <span
+          role="img"
+          aria-label={label}
           className={cn(
             'inline-flex items-center gap-0.5 rounded-full font-medium',
             'bg-orange-500/20 text-orange-400 border border-orange-500/30',

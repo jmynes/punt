@@ -93,6 +93,52 @@ describe('TicketCell', () => {
       )
       expect(screen.getByText('1/3 subtasks')).toBeInTheDocument()
     })
+
+    it('should show a carried-over indicator with the count', () => {
+      const ticket = createMockTicket({
+        title: 'Slipped twice',
+        isCarriedOver: true,
+        carriedOverCount: 2,
+        carriedFromSprint: createMockSprint({ name: 'Sprint 4' }),
+      })
+      render(
+        <TicketCell
+          column={createColumn('title')}
+          ticket={ticket}
+          projectKey="TEST"
+          getStatusName={mockGetStatusName}
+        />,
+      )
+      const badge = screen.getByLabelText('Carried over 2 times from Sprint 4')
+      expect(badge).toHaveTextContent('2')
+    })
+
+    it('should show the carried-over indicator without a number for a single carry-over', () => {
+      const ticket = createMockTicket({ isCarriedOver: true, carriedOverCount: 1 })
+      render(
+        <TicketCell
+          column={createColumn('title')}
+          ticket={ticket}
+          projectKey="TEST"
+          getStatusName={mockGetStatusName}
+        />,
+      )
+      const badge = screen.getByLabelText('Carried over 1 time')
+      expect(badge).toHaveTextContent('')
+    })
+
+    it('should not show a carried-over indicator for a ticket that was not carried over', () => {
+      const ticket = createMockTicket({ isCarriedOver: false, carriedOverCount: 0 })
+      render(
+        <TicketCell
+          column={createColumn('title')}
+          ticket={ticket}
+          projectKey="TEST"
+          getStatusName={mockGetStatusName}
+        />,
+      )
+      expect(screen.queryByLabelText(/Carried over/)).not.toBeInTheDocument()
+    })
   })
 
   describe('status column', () => {
