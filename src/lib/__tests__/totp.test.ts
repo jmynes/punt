@@ -119,6 +119,12 @@ describe('recovery codes', () => {
     expect(updated).toEqual(['a', '', 'c'])
   })
 
+  it('markRecoveryCodeUsed leaves the array it was given untouched', () => {
+    const stored = ['a', 'b', 'c']
+    markRecoveryCodeUsed(stored, 1)
+    expect(stored).toEqual(['a', 'b', 'c'])
+  })
+
   it('countRemainingRecoveryCodes counts the unused codes', () => {
     expect(countRemainingRecoveryCodes(['a', '', 'c'])).toBe(2)
     expect(countRemainingRecoveryCodes('garbage')).toBe(0)

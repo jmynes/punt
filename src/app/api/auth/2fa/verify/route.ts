@@ -4,13 +4,7 @@ import { handleApiError, rateLimitExceeded, validationError } from '@/lib/api-ut
 import { db } from '@/lib/db'
 import { verifyPassword } from '@/lib/password'
 import { checkRateLimit, getClientIp, recordFailedAttempt } from '@/lib/rate-limit'
-import {
-  decryptTotpSecret,
-  isTotpReplay,
-  markRecoveryCodeUsed,
-  verifyRecoveryCode,
-  verifyTotpToken,
-} from '@/lib/totp'
+import { decryptTotpSecret, isTotpReplay, verifyRecoveryCode, verifyTotpToken } from '@/lib/totp'
 
 const verifySchema = z.object({
   username: z.string().min(1),
@@ -22,7 +16,11 @@ const verifySchema = z.object({
 /**
  * POST /api/auth/2fa/verify - Verify TOTP code during login
  * This is called after the initial password verification when the user has 2FA enabled.
- * Re-verifies credentials + TOTP code before returning user data for session creation.
+ * Re-verifies credentials + TOTP or recovery code so the login form can show a
+ * proper error message before it calls signIn with the same code.
+ *
+ * This is a pre-check only: it changes nothing on the account. A recovery code
+ * is marked used, and the TOTP replay marker set, by authorize() in auth.ts.
  *
  * Rate limiting strategy:
  * - Only counts failed attempts (invalid code, replay, etc.)
@@ -97,21 +95,11 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'Invalid recovery code' }, { status: 401 })
       }
 
-      // Mark the recovery code as used
-      const updatedCodes = markRecoveryCodeUsed(user.totpRecoveryCodes, matchIndex)
-      await db.user.update({
-        where: { id: user.id },
-        data: { totpRecoveryCodes: updatedCodes },
-      })
-
-      // Update last login timestamp
-      await db.user.update({
-        where: { id: user.id },
-        data: { lastLoginAt: new Date() },
-      })
-
-      // Success - rate limit will be cleared by auth.ts on actual signIn
-      return NextResponse.json({ verified: true, usedRecoveryCode: true })
+      // Don't mark the recovery code as used here - the login form sends the same
+      // code to signIn next, and authorize() in auth.ts is the one place that
+      // consumes it. Marking it here made that sign-in fail and wasted the code.
+      // Rate limit will be cleared by auth.ts on actual signIn
+      return NextResponse.json({ verified: true })
     }
 
     // Verify TOTP code
