@@ -404,7 +404,9 @@ describe('the recovery code pre-check as a guessing oracle', () => {
 
     expect(response.status).toBe(401)
     expect(await response.json()).toEqual({ error: 'Invalid credentials' })
-    expect(await failedTwoFactorAttempts()).toBe(1)
+    // A wrong password is a failed password attempt (PUNT-460), wherever it is sent
+    expect(await failedPasswordAttempts()).toBe(1)
+    expect(await failedTwoFactorAttempts()).toBe(0)
     expect(await remainingRecoveryCodes()).toBe(RECOVERY_CODES.length)
   })
 
@@ -800,6 +802,112 @@ describe('guessing codes at the sign-in callback, without the pre-check', () => 
     await expect(signInWithRecoveryCode(RECOVERY_CODES[0])).resolves.toBeNull()
 
     expect(await failedTwoFactorAttempts()).toBe(0)
+  })
+})
+
+describe('guessing passwords at the code pre-check (PUNT-460)', () => {
+  // POST /api/auth/2fa/verify checks the password before it looks at the code.
+  // A wrong password there is one more password guess, so it belongs to the
+  // same limit as the password pre-check and the sign-in callback.
+  const loginLimit = RATE_LIMITS['auth/login'].limit
+  const codeLimit = RATE_LIMITS['auth/2fa'].limit
+  const guessPasswordAtCodePreCheck = (code = '000000') =>
+    preCheckCode(code, { isRecoveryCode: false, password: WRONG_PASSWORD })
+
+  it('counts a wrong password as a failed password attempt, not a failed code attempt', async () => {
+    const response = await guessPasswordAtCodePreCheck()
+
+    expect(response.status).toBe(401)
+    expect(await response.json()).toEqual({ error: 'Invalid credentials' })
+    expect(await counters('auth/login')).toEqual([{ identifier: USERNAME, count: 1 }])
+    expect(await counters('auth/2fa')).toEqual([])
+  })
+
+  it('allows as many wrong passwords as the login limit, not five more on top of it', async () => {
+    const statuses: number[] = []
+    for (let attempt = 0; attempt < loginLimit + 2; attempt++) {
+      statuses.push((await guessPasswordAtCodePreCheck()).status)
+    }
+
+    expect(statuses).toEqual([...Array(loginLimit).fill(401), 429, 429])
+    expect(await counters('auth/login')).toEqual([{ identifier: USERNAME, count: loginLimit }])
+    expect(await counters('auth/2fa')).toEqual([])
+    // The limit is the one the other two password checks use: they are closed too
+    expect((await preCheckPassword(PASSWORD)).status).toBe(429)
+    await expect(authorize({ username: USERNAME, password: PASSWORD })).rejects.toMatchObject(
+      RATE_LIMITED,
+    )
+  })
+
+  it('adds up wrong passwords from all three places that check one', async () => {
+    const perPlace = Math.floor(loginLimit / 3)
+    for (let attempt = 0; attempt < perPlace; attempt++) {
+      expect((await preCheckPassword(WRONG_PASSWORD)).status).toBe(401)
+      expect((await guessPasswordAtCodePreCheck()).status).toBe(401)
+      await expect(authorize({ username: USERNAME, password: WRONG_PASSWORD })).resolves.toBeNull()
+    }
+    expect(await failedPasswordAttempts()).toBe(perPlace * 3)
+
+    for (let attempt = perPlace * 3; attempt < loginLimit; attempt++) {
+      expect((await guessPasswordAtCodePreCheck()).status).toBe(401)
+    }
+
+    expect((await guessPasswordAtCodePreCheck()).status).toBe(429)
+    expect((await preCheckCode(RECOVERY_CODES[0], { isRecoveryCode: true })).status).toBe(429)
+    expect(await failedTwoFactorAttempts()).toBe(0)
+  })
+
+  it('refuses a password guess here once the other password checks have used up the limit', async () => {
+    for (let attempt = 0; attempt < loginLimit; attempt++) {
+      await preCheckPassword(WRONG_PASSWORD)
+    }
+
+    expect((await guessPasswordAtCodePreCheck()).status).toBe(429)
+  })
+
+  it('counts a wrong code with the correct password as a failed code attempt only', async () => {
+    const response = await preCheckCode(WRONG_RECOVERY_CODE, { isRecoveryCode: true })
+
+    expect(response.status).toBe(401)
+    expect(await failedTwoFactorAttempts()).toBe(1)
+    // The slot the password check took was given back
+    expect(await failedPasswordAttempts()).toBe(0)
+  })
+
+  it('keeps the two limits apart: used-up code attempts do not use up password attempts', async () => {
+    for (let attempt = 0; attempt < codeLimit; attempt++) {
+      expect((await preCheckCode(WRONG_RECOVERY_CODE, { isRecoveryCode: true })).status).toBe(401)
+    }
+
+    // No more codes are looked at, with the right password...
+    expect((await preCheckCode(RECOVERY_CODES[0], { isRecoveryCode: true })).status).toBe(429)
+    expect(await remainingRecoveryCodes()).toBe(RECOVERY_CODES.length)
+    // ...while a wrong password is still answered, and counted, as a wrong password
+    expect((await guessPasswordAtCodePreCheck()).status).toBe(401)
+    expect(await failedPasswordAttempts()).toBe(1)
+    expect(await failedTwoFactorAttempts()).toBe(codeLimit)
+  })
+
+  it('counts an unknown username per client, on the login limit', async () => {
+    const guess = (username: string) =>
+      preCheck(
+        new Request('http://localhost:3000/api/auth/2fa/verify', {
+          method: 'POST',
+          headers: clientHeaders('one-client'),
+          body: JSON.stringify({ username, password: WRONG_PASSWORD, code: '000000' }),
+        }),
+      )
+
+    const statuses: number[] = []
+    for (let attempt = 0; attempt < loginLimit + 1; attempt++) {
+      statuses.push((await guess(`punt460-nobody-${attempt}`)).status)
+    }
+
+    expect(statuses).toEqual([...Array(loginLimit).fill(401), 429])
+    expect(await counters('auth/login')).toEqual([
+      { identifier: expect.stringMatching(/^fingerprint:/), count: loginLimit },
+    ])
+    expect(await counters('auth/2fa')).toEqual([])
   })
 })
 

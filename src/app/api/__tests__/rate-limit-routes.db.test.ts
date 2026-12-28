@@ -307,20 +307,26 @@ describe('two-factor login verification counts failures only', () => {
     expect(valid.status).toBe(429)
   })
 
-  it('trips after 5 wrong passwords', async () => {
-    const result = await statuses(7, () =>
+  // A wrong password is a password guess: it counts toward the login limit
+  // (10), which this route shares with the password pre-check and the sign-in
+  // callback, and not toward the code limit (PUNT-460)
+  it('trips after 10 wrong passwords, on the login limit', async () => {
+    const result = await statuses(12, () =>
       verify({ username: 'rl-routes-totp-user', password: WRONG_PASSWORD, code: '000000' }),
     )
 
-    expect(result).toEqual(trippedAfter('auth/2fa', 401))
+    expect(result).toEqual(trippedAfter('auth/login', 401))
+    expect(await counters('auth/login')).toEqual([{ identifier: 'rl-routes-totp-user', count: 10 }])
+    expect(await counters('auth/2fa')).toEqual([])
   })
 
-  it('trips per client for unknown usernames', async () => {
-    const result = await statuses(7, (i) =>
+  it('trips per client for unknown usernames, on the login limit', async () => {
+    const result = await statuses(12, (i) =>
       verify({ username: `rl-nobody-${i}`, password: WRONG_PASSWORD, code: '000000' }),
     )
 
-    expect(result).toEqual(trippedAfter('auth/2fa', 401))
+    expect(result).toEqual(trippedAfter('auth/login', 401))
+    expect(await counters('auth/2fa')).toEqual([])
   })
 
   it('does not count valid codes', async () => {

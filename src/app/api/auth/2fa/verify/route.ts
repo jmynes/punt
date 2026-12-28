@@ -22,15 +22,18 @@ const verifySchema = z.object({
  * This is a pre-check only: it changes nothing on the account. A recovery code
  * is marked used, and the TOTP replay marker set, by authorize() in auth.ts.
  *
- * Rate limiting strategy:
- * - Only counts failed attempts (wrong password, invalid code): each attempt takes
- *   a slot before anything is verified, and every outcome that is not a failed
- *   guess gives it back with refund()
+ * Rate limiting strategy (the same two counters, taken the same way, as
+ * authorize() in auth.ts; /api/auth/check-2fa shares the first):
+ * - A wrong password is a failed password attempt: `auth/login`. Counting it as
+ *   a failed code attempt gave five password guesses on top of the login limit.
+ * - A wrong code, sent with the right password, is a failed code attempt: `auth/2fa`
+ * - Only failures count: each check takes a slot before anything is verified,
+ *   and every outcome that is not a failed guess gives it back with refund().
+ *   So the login form's own sequence (password pre-check, this, sign-in) leaves
+ *   nothing behind, and a failure is counted once, where it happens.
  * - Invalid usernames: IP-based (prevents enumeration from single source)
  * - Valid usernames: username-based (protects specific accounts, can't be bypassed by VPN)
- * - authorize() in auth.ts counts failed codes on the same counter, so skipping
- *   this route gives no extra guesses
- * - Rate limit cleared on successful login (in auth.ts)
+ * - Both limits are cleared on successful login (in auth.ts)
  */
 export async function POST(request: Request) {
   try {
@@ -59,28 +62,42 @@ export async function POST(request: Request) {
       },
     })
 
-    // Rate limit by username if user exists, otherwise by IP
-    // This prevents username enumeration while still protecting valid accounts
-    const rateLimitIdentifier = user ? user.username : getClientIp(request)
-    const rateLimit = await consumeRateLimit(rateLimitIdentifier, 'auth/2fa', {
-      countOnly: 'failures',
-    })
-    if (!rateLimit.allowed) {
-      return rateLimitExceeded(rateLimit)
+    // The password comes first, on the login limit: by username if the user
+    // exists, otherwise by IP. This prevents username enumeration while still
+    // protecting valid accounts.
+    const loginLimit = await consumeRateLimit(
+      user ? user.username : getClientIp(request),
+      'auth/login',
+      { countOnly: 'failures' },
+    )
+    if (!loginLimit.allowed) {
+      return rateLimitExceeded(loginLimit)
     }
 
     if (!user?.passwordHash || !user.isActive) {
+      // Counted as a failed password attempt (the slot is not refunded)
       return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
     }
 
     const isValidPassword = await verifyPassword(password, user.passwordHash)
     if (!isValidPassword) {
+      // Counted as a failed password attempt (the slot is not refunded)
       return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
     }
 
+    // The password is right: not a failed password attempt
+    await loginLimit.refund()
+
     if (!user.totpEnabled || !user.totpSecret) {
-      await rateLimit.refund()
       return NextResponse.json({ error: '2FA is not enabled for this account' }, { status: 400 })
+    }
+
+    // Now the code, on the code limit
+    const rateLimit = await consumeRateLimit(user.username, 'auth/2fa', {
+      countOnly: 'failures',
+    })
+    if (!rateLimit.allowed) {
+      return rateLimitExceeded(rateLimit)
     }
 
     // Look only: the login form sends the same code to signIn next, and
