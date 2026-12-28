@@ -100,6 +100,26 @@ describe('useMemberRoleChange', () => {
     })
   })
 
+  it('announces the change like the Roles tab does, with the undo shortcut', async () => {
+    const { result } = renderRoleChange()
+
+    await act(() => result.current('m2', 'role-admin'))
+
+    expect(showToast.success).toHaveBeenCalledTimes(1)
+    expect(showToast.success).toHaveBeenCalledWith('Changed Bob to Admin (Ctrl+Z to undo)')
+  })
+
+  it('shows no success toast when the update fails', async () => {
+    mockApiFetch.mockResolvedValue(
+      new Response(JSON.stringify({ error: 'Cannot assign this role' }), { status: 403 }),
+    )
+    const { result } = renderRoleChange()
+
+    await act(() => result.current('m2', 'role-admin'))
+
+    expect(showToast.success).not.toHaveBeenCalled()
+  })
+
   it('registers nothing when the update fails', async () => {
     mockApiFetch.mockResolvedValue(
       new Response(JSON.stringify({ error: 'Cannot assign this role' }), { status: 403 }),

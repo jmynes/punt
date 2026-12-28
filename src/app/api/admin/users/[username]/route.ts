@@ -84,14 +84,26 @@ const membershipChangesSchema = z.object({
 
 type MembershipChanges = z.infer<typeof membershipChangesSchema>
 
-const updateUserSchema = z.object({
-  name: z.string().min(1).optional(),
-  email: z.string().email().optional(),
-  password: z.string().optional(),
-  isSystemAdmin: z.boolean().optional(),
-  isActive: z.boolean().optional(),
-  revertMemberships: membershipChangesSchema.optional(),
-})
+const updateUserSchema = z
+  .object({
+    name: z.string().min(1).optional(),
+    email: z.string().email().optional(),
+    password: z.string().optional(),
+    isSystemAdmin: z.boolean().optional(),
+    isActive: z.boolean().optional(),
+    revertMemberships: membershipChangesSchema.optional(),
+    /**
+     * With `isSystemAdmin: true`: set the admin flag only and leave the user's
+     * project memberships exactly as they are. Sent when a "Remove admin" is
+     * undone, which must not re-run the add-to-every-project side effect of a
+     * promotion.
+     */
+    keepMemberships: z.boolean().optional(),
+  })
+  .refine((data) => data.keepMemberships === undefined || data.isSystemAdmin === true, {
+    message: 'keepMemberships is only valid together with isSystemAdmin: true',
+    path: ['keepMemberships'],
+  })
 
 /**
  * Undo the membership side effects of a promotion to system admin: delete the
@@ -410,8 +422,10 @@ export async function PATCH(
 
     // If user became a system admin, ensure they have Admin role in all projects.
     // Record what changed so the client can undo exactly this promotion.
+    // Skipped for the undo of a "Remove admin" (keepMemberships): that only
+    // restores the flag, since removing admin did not touch the memberships.
     let membershipChanges: MembershipChanges | undefined
-    if (becomingSystemAdmin) {
+    if (becomingSystemAdmin && !updates.keepMemberships) {
       membershipChanges = { created: [], promoted: [] }
       // Get existing memberships with their role info
       const existingMemberships = await db.projectMember.findMany({

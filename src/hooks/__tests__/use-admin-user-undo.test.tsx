@@ -1,0 +1,385 @@
+/**
+ * Undo / redo on the admin Users page: a request that fails must not be
+ * reported as a success, and its entry must stay where it was so it can be
+ * retried.
+ */
+
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, renderHook } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { apiFetch } from '@/lib/base-path'
+import { showToast } from '@/lib/toast'
+import { type UserSnapshot, useAdminUndoStore } from '@/stores/admin-undo-store'
+import { useAdminUserUndo } from '../use-admin-user-undo'
+
+vi.mock('@/lib/base-path', () => ({ apiFetch: vi.fn() }))
+vi.mock('@/lib/toast', () => ({
+  showToast: { success: vi.fn(), error: vi.fn() },
+}))
+
+const mockApiFetch = vi.mocked(apiFetch)
+
+const ada: UserSnapshot = {
+  id: 'u1',
+  username: 'ada',
+  name: 'Ada',
+  email: 'ada@example.com',
+  isSystemAdmin: false,
+  isActive: true,
+}
+const bob: UserSnapshot = { ...ada, id: 'u2', username: 'bob', name: 'Bob' }
+const cyd: UserSnapshot = { ...ada, id: 'u3', username: 'cyd', name: 'Cyd' }
+
+const ok = (body: unknown = {}) => new Response(JSON.stringify(body), { status: 200 })
+const failure = (status: number, error: string) =>
+  new Response(JSON.stringify({ error }), { status })
+
+let invalidateQueries: ReturnType<typeof vi.spyOn>
+
+function renderUndo() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
+  })
+  invalidateQueries = vi.spyOn(queryClient, 'invalidateQueries')
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  )
+  return renderHook(() => useAdminUserUndo('tab-1'), { wrapper })
+}
+
+const stacks = () => {
+  const { undoStack, redoStack } = useAdminUndoStore.getState()
+  return { undoStack, redoStack }
+}
+
+/** Usernames of the user action at `index` of a stack. */
+const usernames = (stack: ReturnType<typeof stacks>['undoStack'], index = 0) => {
+  const action = stack[index]
+  return action && 'users' in action ? action.users.map((u) => u.username) : null
+}
+
+/** Answer each PATCH by the username in its URL. */
+function respondByUser(responses: Record<string, () => Response | Promise<Response>>) {
+  mockApiFetch.mockImplementation(async (input) => {
+    const username = String(input).split('/').pop() as string
+    return responses[username]()
+  })
+}
+
+describe('useAdminUserUndo', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useAdminUndoStore.getState().clear()
+    mockApiFetch.mockImplementation(async () => ok())
+  })
+
+  describe('undo', () => {
+    it('applies the reverse change and moves the entry to the redo stack', async () => {
+      useAdminUndoStore.getState().pushUserDisable([ada])
+      const { result } = renderUndo()
+
+      await act(() => result.current.handleUndo())
+
+      const [url, init] = mockApiFetch.mock.calls[0]
+      expect(url).toBe('/api/admin/users/ada')
+      expect(init?.method).toBe('PATCH')
+      expect(JSON.parse(init?.body as string)).toEqual({ isActive: true, skipReauth: true })
+      expect(showToast.success).toHaveBeenCalledWith('Re-enabled 1 user (Ctrl+Y to redo)')
+      expect(showToast.error).not.toHaveBeenCalled()
+      expect(stacks().undoStack).toHaveLength(0)
+      expect(usernames(stacks().redoStack)).toEqual(['ada'])
+      expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['admin', 'users'] })
+    })
+
+    it('reports a rejected request and keeps the entry on the undo stack', async () => {
+      useAdminUndoStore.getState().pushUserMakeAdmin([ada])
+      const entry = stacks().undoStack[0]
+      mockApiFetch.mockImplementation(async () =>
+        failure(400, 'Cannot remove or disable the last system administrator'),
+      )
+      const { result } = renderUndo()
+
+      await act(() => result.current.handleUndo())
+
+      expect(showToast.success).not.toHaveBeenCalled()
+      expect(showToast.error).toHaveBeenCalledWith(
+        'Failed to undo: Cannot remove or disable the last system administrator',
+      )
+      expect(stacks().undoStack).toEqual([entry])
+      expect(stacks().redoStack).toHaveLength(0)
+    })
+
+    it.each([
+      [403, 'Forbidden: System admin access required'],
+      [500, 'Internal server error'],
+    ])('treats a %i answer as a failure', async (status, error) => {
+      useAdminUndoStore.getState().pushUserEnable([ada])
+      mockApiFetch.mockImplementation(async () => failure(status, error))
+      const { result } = renderUndo()
+
+      await act(() => result.current.handleUndo())
+
+      expect(showToast.success).not.toHaveBeenCalled()
+      expect(showToast.error).toHaveBeenCalledWith(`Failed to undo: ${error}`)
+      expect(usernames(stacks().undoStack)).toEqual(['ada'])
+      expect(stacks().redoStack).toHaveLength(0)
+    })
+
+    it('reports a network error and keeps the entry on the undo stack', async () => {
+      useAdminUndoStore.getState().pushUserDisable([ada])
+      mockApiFetch.mockRejectedValue(new TypeError('Failed to fetch'))
+      const { result } = renderUndo()
+
+      await act(() => result.current.handleUndo())
+
+      expect(showToast.success).not.toHaveBeenCalled()
+      expect(showToast.error).toHaveBeenCalledWith('Failed to undo: could not reach the server')
+      expect(usernames(stacks().undoStack)).toEqual(['ada'])
+      expect(stacks().redoStack).toHaveLength(0)
+    })
+
+    it('copes with an error answer that is not JSON', async () => {
+      useAdminUndoStore.getState().pushUserDisable([ada])
+      mockApiFetch.mockImplementation(async () => new Response('Bad gateway', { status: 502 }))
+      const { result } = renderUndo()
+
+      await act(() => result.current.handleUndo())
+
+      expect(showToast.error).toHaveBeenCalledWith('Failed to undo: request failed (502)')
+      expect(usernames(stacks().undoStack)).toEqual(['ada'])
+    })
+
+    it('can be retried after a failure', async () => {
+      useAdminUndoStore.getState().pushUserDisable([ada])
+      mockApiFetch.mockImplementationOnce(async () => failure(500, 'Internal server error'))
+      const { result } = renderUndo()
+
+      await act(() => result.current.handleUndo())
+      await act(() => result.current.handleUndo())
+
+      expect(mockApiFetch).toHaveBeenCalledTimes(2)
+      expect(showToast.success).toHaveBeenCalledTimes(1)
+      expect(stacks().undoStack).toHaveLength(0)
+      expect(usernames(stacks().redoStack)).toEqual(['ada'])
+    })
+
+    it('leaves older entries below the one that failed', async () => {
+      useAdminUndoStore.getState().pushUserDisable([bob])
+      useAdminUndoStore.getState().pushUserMakeAdmin([ada])
+      mockApiFetch.mockImplementation(async () => failure(404, 'User not found'))
+      const { result } = renderUndo()
+
+      await act(() => result.current.handleUndo())
+
+      expect(stacks().undoStack.map((action) => action.type)).toEqual([
+        'userDisable',
+        'userMakeAdmin',
+      ])
+      expect(stacks().redoStack).toHaveLength(0)
+    })
+
+    it('splits a bulk entry: applied users can be redone, failed users retried', async () => {
+      useAdminUndoStore.getState().pushUserDisable([ada, bob, cyd])
+      respondByUser({
+        ada: () => ok(),
+        bob: () => failure(404, 'User not found'),
+        cyd: () => ok(),
+      })
+      const { result } = renderUndo()
+
+      await act(() => result.current.handleUndo())
+
+      expect(showToast.success).not.toHaveBeenCalled()
+      expect(showToast.error).toHaveBeenCalledWith(
+        'Failed to undo for 1 of 3 users: User not found',
+      )
+      // Nothing lost, nothing duplicated
+      expect(stacks().undoStack).toHaveLength(1)
+      expect(stacks().redoStack).toHaveLength(1)
+      expect(usernames(stacks().undoStack)).toEqual(['bob'])
+      expect(usernames(stacks().redoStack)).toEqual(['ada', 'cyd'])
+      expect(stacks().undoStack[0].type).toBe('userDisable')
+      expect(stacks().redoStack[0].type).toBe('userDisable')
+      // The users that did change must be refetched
+      expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['admin', 'users'] })
+    })
+
+    it('keeps a bulk entry whole when every request fails', async () => {
+      useAdminUndoStore.getState().pushUserRemoveAdmin([ada, bob])
+      const entry = stacks().undoStack[0]
+      mockApiFetch.mockImplementation(async () => failure(500, 'Internal server error'))
+      const { result } = renderUndo()
+
+      await act(() => result.current.handleUndo())
+
+      expect(showToast.error).toHaveBeenCalledWith(
+        'Failed to undo for 2 of 2 users: Internal server error',
+      )
+      expect(stacks().undoStack).toEqual([entry])
+      expect(stacks().redoStack).toHaveLength(0)
+    })
+
+    it('sends the membership changes back when undoing "Make admin"', async () => {
+      const membershipChanges = { created: ['m1'], promoted: [] }
+      useAdminUndoStore.getState().pushUserMakeAdmin([{ ...ada, membershipChanges }])
+      const { result } = renderUndo()
+
+      await act(() => result.current.handleUndo())
+
+      expect(JSON.parse(mockApiFetch.mock.calls[0][1]?.body as string)).toEqual({
+        isSystemAdmin: false,
+        skipReauth: true,
+        revertMemberships: membershipChanges,
+      })
+    })
+  })
+
+  describe('undo of "Remove admin"', () => {
+    it('restores the admin flag without re-adding project memberships', async () => {
+      useAdminUndoStore.getState().pushUserRemoveAdmin([ada])
+      const { result } = renderUndo()
+
+      await act(() => result.current.handleUndo())
+
+      expect(JSON.parse(mockApiFetch.mock.calls[0][1]?.body as string)).toEqual({
+        isSystemAdmin: true,
+        skipReauth: true,
+        keepMemberships: true,
+      })
+      expect(showToast.success).toHaveBeenCalledWith('Restored admin to 1 user (Ctrl+Y to redo)')
+    })
+
+    it('redo removes admin again with a plain request', async () => {
+      useAdminUndoStore.getState().pushUserRemoveAdmin([ada])
+      const { result } = renderUndo()
+      await act(() => result.current.handleUndo())
+      mockApiFetch.mockClear()
+
+      await act(() => result.current.handleRedo())
+
+      expect(JSON.parse(mockApiFetch.mock.calls[0][1]?.body as string)).toEqual({
+        isSystemAdmin: false,
+        skipReauth: true,
+      })
+    })
+
+    it('redo of "Make admin" is a full promotion, not a flag-only change', async () => {
+      useAdminUndoStore.getState().pushUserMakeAdmin([ada])
+      const { result } = renderUndo()
+      await act(() => result.current.handleUndo())
+      mockApiFetch.mockClear()
+
+      await act(() => result.current.handleRedo())
+
+      expect(JSON.parse(mockApiFetch.mock.calls[0][1]?.body as string)).toEqual({
+        isSystemAdmin: true,
+        skipReauth: true,
+      })
+    })
+  })
+
+  describe('redo', () => {
+    /** Put an entry on the redo stack the way a successful undo does. */
+    async function undone(push: () => void) {
+      push()
+      const rendered = renderUndo()
+      await act(() => rendered.result.current.handleUndo())
+      vi.clearAllMocks()
+      return rendered
+    }
+
+    it('applies the change again and moves the entry back to the undo stack', async () => {
+      const { result } = await undone(() => useAdminUndoStore.getState().pushUserDisable([ada]))
+
+      await act(() => result.current.handleRedo())
+
+      expect(JSON.parse(mockApiFetch.mock.calls[0][1]?.body as string)).toEqual({
+        isActive: false,
+        skipReauth: true,
+      })
+      expect(showToast.success).toHaveBeenCalledWith('Re-disabled 1 user (Ctrl+Z to undo)')
+      expect(usernames(stacks().undoStack)).toEqual(['ada'])
+      expect(stacks().redoStack).toHaveLength(0)
+    })
+
+    it('reports a rejected request and keeps the entry on the redo stack', async () => {
+      const { result } = await undone(() => useAdminUndoStore.getState().pushUserDisable([ada]))
+      const entry = stacks().redoStack[0]
+      mockApiFetch.mockImplementation(async () =>
+        failure(403, 'Forbidden: System admin access required'),
+      )
+
+      await act(() => result.current.handleRedo())
+
+      expect(showToast.success).not.toHaveBeenCalled()
+      expect(showToast.error).toHaveBeenCalledWith(
+        'Failed to redo: Forbidden: System admin access required',
+      )
+      expect(stacks().redoStack).toEqual([entry])
+      expect(stacks().undoStack).toHaveLength(0)
+    })
+
+    it('reports a network error and keeps the entry on the redo stack', async () => {
+      const { result } = await undone(() => useAdminUndoStore.getState().pushUserEnable([ada]))
+      mockApiFetch.mockRejectedValue(new TypeError('Failed to fetch'))
+
+      await act(() => result.current.handleRedo())
+
+      expect(showToast.success).not.toHaveBeenCalled()
+      expect(showToast.error).toHaveBeenCalledWith('Failed to redo: could not reach the server')
+      expect(usernames(stacks().redoStack)).toEqual(['ada'])
+      expect(stacks().undoStack).toHaveLength(0)
+    })
+
+    it('splits a bulk "Make admin": only the users that were promoted can be undone', async () => {
+      const { result } = await undone(() =>
+        useAdminUndoStore.getState().pushUserMakeAdmin([
+          { ...ada, membershipChanges: { created: ['old-a'], promoted: [] } },
+          { ...bob, membershipChanges: { created: ['old-b'], promoted: [] } },
+          { ...cyd, membershipChanges: { created: ['old-c'], promoted: [] } },
+        ]),
+      )
+      respondByUser({
+        ada: () => ok({ membershipChanges: { created: ['new-a'], promoted: [] } }),
+        bob: () => failure(500, 'Internal server error'),
+        cyd: () => ok({ membershipChanges: { created: ['new-c'], promoted: [] } }),
+      })
+
+      await act(() => result.current.handleRedo())
+
+      expect(showToast.success).not.toHaveBeenCalled()
+      expect(showToast.error).toHaveBeenCalledWith(
+        'Failed to redo for 1 of 3 users: Internal server error',
+      )
+      const { undoStack, redoStack } = stacks()
+      expect(usernames(redoStack)).toEqual(['bob'])
+      expect(usernames(undoStack)).toEqual(['ada', 'cyd'])
+      // The next undo must revert what this redo created, not the first run
+      const reapplied = undoStack[0]
+      if (reapplied.type !== 'userMakeAdmin') throw new Error('expected a make-admin action')
+      expect(reapplied.users.map((u) => u.membershipChanges?.created)).toEqual([
+        ['new-a'],
+        ['new-c'],
+      ])
+    })
+
+    it('records the memberships a redone "Make admin" created', async () => {
+      const { result } = await undone(() =>
+        useAdminUndoStore
+          .getState()
+          .pushUserMakeAdmin([{ ...ada, membershipChanges: { created: ['old'], promoted: [] } }]),
+      )
+      mockApiFetch.mockImplementation(async () =>
+        ok({ membershipChanges: { created: ['new'], promoted: [] } }),
+      )
+
+      await act(() => result.current.handleRedo())
+
+      const reapplied = stacks().undoStack[0]
+      if (reapplied.type !== 'userMakeAdmin') throw new Error('expected a make-admin action')
+      expect(reapplied.users[0].membershipChanges).toEqual({ created: ['new'], promoted: [] })
+      expect(showToast.success).toHaveBeenCalledWith('Re-granted admin to 1 user (Ctrl+Z to undo)')
+    })
+  })
+})

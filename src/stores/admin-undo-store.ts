@@ -60,15 +60,22 @@ export interface UserUndoAction {
 }
 
 /**
- * Extra PATCH fields for undoing a user action for one of its users.
- * Undoing "Make admin" sends back the membership changes the promotion
- * reported, so the server removes the memberships it created and restores the
- * roles it replaced. Every other undo (including "Remove admin") sends none.
+ * Extra PATCH fields for undoing a user action for one of its users, so the
+ * undo leaves the project memberships as they were before the action:
+ *
+ * - Undoing "Make admin" sends back the membership changes the promotion
+ *   reported, so the server removes the memberships it created and restores
+ *   the roles it replaced.
+ * - Undoing "Remove admin" asks the server to keep the memberships as they
+ *   are. Removing admin did not touch them, so restoring the flag must not run
+ *   the add-to-every-project side effect of a promotion.
+ * - Every other undo sends none.
  */
-export function getUndoMembershipRevert(
+export function getUndoMembershipOptions(
   action: UserUndoAction,
   user: UserSnapshot,
-): { revertMemberships?: AdminMembershipChanges } {
+): { revertMemberships?: AdminMembershipChanges; keepMemberships?: true } {
+  if (action.type === 'userRemoveAdmin') return { keepMemberships: true }
   if (action.type !== 'userMakeAdmin' || !user.membershipChanges) return {}
   return { revertMemberships: user.membershipChanges }
 }
@@ -88,6 +95,28 @@ export function withRedoneMembershipChanges(
       ...user,
       membershipChanges: membershipChanges[index],
     })),
+  }
+}
+
+/**
+ * Split a user action by the outcome of its per-user requests, so an undo or
+ * redo that only partly succeeded neither loses nor repeats a user.
+ *
+ * @param action - The action that was being undone or redone
+ * @param failedUserIds - IDs of the users whose request failed
+ * @returns `applied` (users that succeeded) and `failed` (the rest); each is
+ *   null when it would hold no users, and the action itself when it holds all
+ */
+export function splitUserAction(
+  action: UserUndoAction,
+  failedUserIds: ReadonlySet<string>,
+): { applied: UserUndoAction | null; failed: UserUndoAction | null } {
+  const failedUsers = action.users.filter((user) => failedUserIds.has(user.id))
+  if (failedUsers.length === 0) return { applied: action, failed: null }
+  if (failedUsers.length === action.users.length) return { applied: null, failed: action }
+  return {
+    applied: { ...action, users: action.users.filter((user) => !failedUserIds.has(user.id)) },
+    failed: { ...action, users: failedUsers },
   }
 }
 
@@ -148,6 +177,24 @@ interface AdminUndoState {
   // Swap an action on the undo stack for an updated copy (e.g. after a redo
   // returned new server data that the next undo needs)
   replaceUndoAction: (current: AdminUndoAction, next: AdminUndoAction) => void
+
+  // Settle an undo() that could not be applied, or only partly. `action` is
+  // the entry undo() just moved to the redo stack: `failed` (the part that was
+  // not applied) goes back on the undo stack so it can be retried, and
+  // `applied` (null when nothing was) takes the entry's place on the redo stack.
+  restoreFailedUndo: (
+    action: AdminUndoAction,
+    applied: AdminUndoAction | null,
+    failed: AdminUndoAction,
+  ) => void
+
+  // The same for a redo(): `failed` goes back on the redo stack and `applied`
+  // takes the entry's place on the undo stack.
+  restoreFailedRedo: (
+    action: AdminUndoAction,
+    applied: AdminUndoAction | null,
+    failed: AdminUndoAction,
+  ) => void
 
   // Check if undo/redo is available
   canUndo: () => boolean
@@ -304,6 +351,32 @@ export const useAdminUndoStore = create<AdminUndoState>((set, get) => ({
     set((state) =>
       state.undoStack.includes(current)
         ? { undoStack: state.undoStack.map((action) => (action === current ? next : action)) }
+        : state,
+    )
+  },
+
+  restoreFailedUndo: (action, applied, failed) => {
+    set((state) =>
+      state.redoStack.includes(action)
+        ? {
+            redoStack: state.redoStack.flatMap((entry) =>
+              entry === action ? (applied ? [applied] : []) : [entry],
+            ),
+            undoStack: [...state.undoStack, failed],
+          }
+        : state,
+    )
+  },
+
+  restoreFailedRedo: (action, applied, failed) => {
+    set((state) =>
+      state.undoStack.includes(action)
+        ? {
+            undoStack: state.undoStack.flatMap((entry) =>
+              entry === action ? (applied ? [applied] : []) : [entry],
+            ),
+            redoStack: [...state.redoStack, failed],
+          }
         : state,
     )
   },

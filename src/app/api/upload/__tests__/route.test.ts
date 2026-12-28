@@ -14,9 +14,15 @@ vi.mock('@/lib/auth-helpers', () => ({
   getCurrentUser: vi.fn().mockResolvedValue({ id: 'test-user-id', name: 'Test User' }),
 }))
 
-// Mock file-type to allow all files in tests (magic byte validation tested separately)
-vi.mock('file-type', () => ({
-  fileTypeFromBuffer: vi.fn().mockResolvedValue(null),
+// Accept every file's content here: the mock files are a signature plus
+// padding, not real files. The content check is tested in content-check.test.ts
+// and src/lib/__tests__/upload-content.test.ts.
+vi.mock('@/lib/upload-content', () => ({
+  // Content matches the declared type, which is then the type it is stored as
+  checkUploadContent: vi.fn(async (_buffer: Buffer, declaredType: string) => ({
+    ok: true,
+    type: declaredType,
+  })),
 }))
 
 import { GET, POST } from '../route'

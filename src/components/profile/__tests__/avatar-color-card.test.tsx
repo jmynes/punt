@@ -4,6 +4,7 @@ import { render, screen, waitFor } from '@/__tests__/utils/test-utils'
 import { apiFetch } from '@/lib/base-path'
 import { LABEL_COLORS } from '@/lib/constants'
 import { showToast } from '@/lib/toast'
+import { useSettingsStore } from '@/stores/settings-store'
 import { AvatarColorCard } from '../avatar-color-card'
 
 vi.mock('@/lib/base-path', () => ({ apiFetch: vi.fn() }))
@@ -102,5 +103,31 @@ describe('AvatarColorCard', () => {
     await waitFor(() =>
       expect(showToast.success).toHaveBeenCalledWith('Avatar color reset to default'),
     )
+  })
+
+  describe("the picker's swatch button", () => {
+    beforeEach(() => {
+      useSettingsStore.setState({ customColors: [] })
+    })
+
+    it('is labelled "Add swatch", leaving "Save avatar color" as the only save action', () => {
+      renderCard()
+
+      expect(screen.getByRole('button', { name: 'Add swatch' })).toBeInTheDocument()
+      expect(screen.getAllByRole('button', { name: /save/i })).toEqual([saveButton()])
+    })
+
+    it('adds the current color to the swatches without saving the avatar color', async () => {
+      renderCard()
+
+      await userEvent.clear(screen.getByPlaceholderText('#000000'))
+      await userEvent.type(screen.getByPlaceholderText('#000000'), '#123abc')
+      await userEvent.click(screen.getByRole('button', { name: 'Add swatch' }))
+
+      expect(useSettingsStore.getState().customColors).toEqual(['#123abc'])
+      expect(mockApiFetch).not.toHaveBeenCalled()
+      // The avatar color is still pending: the real save button is now enabled
+      expect(saveButton()).toBeEnabled()
+    })
   })
 })

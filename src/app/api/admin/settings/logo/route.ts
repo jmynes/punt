@@ -6,7 +6,7 @@ import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { FilesystemStorage } from '@/lib/file-storage'
-import { processLogoImage } from '@/lib/image-processing'
+import { processLogoImage, sniffRasterImageType } from '@/lib/image-processing'
 import { logger } from '@/lib/logger'
 import { updateSystemSettingsRow } from '@/lib/system-settings'
 
@@ -52,6 +52,25 @@ export async function POST(request: Request) {
       )
     }
 
+    const isSvg = file.type === 'image/svg+xml'
+    const bytes = await file.arrayBuffer()
+    const rawBuffer = Buffer.from(bytes)
+
+    // Magic byte validation: the declared type comes from the client, and sharp
+    // decodes whatever the bytes are. Without this check an SVG labelled
+    // image/png is rasterised by librsvg (CPU-heavy filters make that costly),
+    // and other formats sharp knows (TIFF, HEIF, ...) get in. A logo declared
+    // as image/svg+xml never reaches sharp: it is stored as-is below.
+    if (!isSvg && !sniffRasterImageType(rawBuffer)) {
+      logger.warn('Logo content is not an allowed image type', { declared: file.type })
+      return NextResponse.json(
+        {
+          error: `File content is not a supported image. Allowed: ${ALLOWED_LOGO_TYPES.join(', ')}`,
+        },
+        { status: 400 },
+      )
+    }
+
     // Get current logo for cleanup
     const currentSettings = await db.systemSettings.findUnique({
       where: { id: 'system-settings' },
@@ -62,12 +81,8 @@ export async function POST(request: Request) {
     const logoDir = fileStorage.join(process.cwd(), 'public', 'uploads', 'branding')
     await fileStorage.ensureDirectoryExists(logoDir)
 
-    const isSvg = file.type === 'image/svg+xml'
     const filename = generateLogoFilename(isSvg)
     const filepath = fileStorage.join(logoDir, filename)
-
-    const bytes = await file.arrayBuffer()
-    const rawBuffer = Buffer.from(bytes)
 
     let finalBuffer: Buffer
     if (isSvg) {
