@@ -8,6 +8,7 @@ import type { StoryPointScale } from '@/lib/story-points'
 import type { RepoHostingProvider, SystemSettings } from '@/lib/system-settings'
 import { showToast } from '@/lib/toast'
 import { brandingKeys } from './use-branding'
+import { sprintKeys } from './use-sprints'
 
 // Combined settings type that includes both upload and email settings
 export type CombinedSystemSettings = SystemSettings & EmailSettings
@@ -220,6 +221,9 @@ export function useUpdateSystemSettings() {
         queryClient.invalidateQueries({ queryKey: systemSettingsKeys.all })
         // Also invalidate public branding cache
         queryClient.invalidateQueries({ queryKey: brandingKeys.all })
+        // Project sprint settings carry the system defaults (story point scale,
+        // sprint defaults), which boards and backlogs read
+        queryClient.invalidateQueries({ queryKey: sprintKeys.allSettings })
       }
     },
   })

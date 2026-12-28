@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { handleApiError } from '@/lib/api-utils'
+import { handleApiError, uniqueConflictToNull } from '@/lib/api-utils'
 import {
   requireAuth,
   requireMembership,
@@ -74,16 +74,7 @@ export async function GET(
 
     return NextResponse.json(membersWithRoles)
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message.startsWith('Forbidden:')) {
-        return NextResponse.json({ error: error.message }, { status: 403 })
-      }
-    }
-    console.error('Failed to fetch project members:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'fetch project members')
   }
 }
 
@@ -152,34 +143,44 @@ export async function POST(
     }
 
     // Create the membership
-    const member = await db.projectMember.create({
-      data: {
-        userId: targetUserId,
-        projectId,
-        roleId,
-      },
-      include: {
-        user: {
-          select: {
-            id: true,
-            username: true,
-            name: true,
-            email: true,
-            avatar: true,
+    const member = await uniqueConflictToNull(
+      db.projectMember.create({
+        data: {
+          userId: targetUserId,
+          projectId,
+          roleId,
+        },
+        include: {
+          user: {
+            select: {
+              id: true,
+              username: true,
+              name: true,
+              email: true,
+              avatar: true,
+            },
+          },
+          role: {
+            select: {
+              id: true,
+              name: true,
+              color: true,
+              description: true,
+              position: true,
+              isDefault: true,
+            },
           },
         },
-        role: {
-          select: {
-            id: true,
-            name: true,
-            color: true,
-            description: true,
-            position: true,
-            isDefault: true,
-          },
-        },
-      },
-    })
+      }),
+    )
+
+    if (!member) {
+      // A concurrent request added this user between the check above and this insert
+      return NextResponse.json(
+        { error: 'User is already a member of this project' },
+        { status: 400 },
+      )
+    }
 
     // Emit SSE event for member added
     const tabId = request.headers.get('X-Tab-Id') || undefined
