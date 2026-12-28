@@ -67,7 +67,10 @@ interface FormData {
 
 export function GeneralTab({ projectId, project }: GeneralTabProps) {
   const router = useRouter()
-  const updateProject = useUpdateProject()
+  // Not optimistic: this form shows the store's project, so a save that wrote
+  // to the store at once and took it back when the server refused would take
+  // what was typed with it
+  const updateProject = useUpdateProject({ optimistic: false })
   const deleteProject = useDeleteProject()
   const { data: projectDetail } = useProjectDetail(project.key)
 
@@ -163,6 +166,9 @@ export function GeneralTab({ projectId, project }: GeneralTabProps) {
     async (password: string, totpCode?: string, isRecoveryCode?: boolean) => {
       if (!canDeleteProject) return
 
+      // A refusal (wrong password) rejects this call: the password dialog
+      // shows it and stays open. No `onError` that throws it again: an error
+      // thrown from a mutation callback is caught by nobody.
       await deleteProject.mutateAsync(
         {
           id: project.id,
@@ -174,9 +180,6 @@ export function GeneralTab({ projectId, project }: GeneralTabProps) {
           onSuccess: () => {
             showToast.success('Project deleted', { description: project.name })
             router.push('/')
-          },
-          onError: (error) => {
-            throw error
           },
         },
       )

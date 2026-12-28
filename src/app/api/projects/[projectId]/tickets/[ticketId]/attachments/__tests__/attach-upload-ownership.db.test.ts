@@ -10,7 +10,7 @@
  * and not the one attachment the file can have.
  *
  * A file can be attached to a ticket of the project it belongs to, by any
- * member. A file without a project can be attached by the person who uploaded
+ * member who may edit the ticket. A file without a project can be attached by the person who uploaded
  * it, and then belongs to the ticket's project. Everything else gets the
  * answer a name that matches no file gets.
  */
@@ -46,7 +46,7 @@ vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 })
 
 /** The project of alice (Owner), bob (Admin) and mallory (Member) */
 const fixture = memberProject('att-own', 'ATTOW')
-const { alice, mallory, key: KEY, projectId: PROJECT } = fixture
+const { alice, bob, key: KEY, projectId: PROJECT } = fixture
 
 /** Another project, of which eve is the Owner and nobody above is a member */
 const OTHER_PROJECT = 'att-own-other'
@@ -214,7 +214,7 @@ describe("a file of a project the caller cannot see, named in the caller's own p
     expect(await canReadUpload(eve, FILES.theirs)).toBe(false)
     expect(await canReadUpload(eve, FILES.alicesLoose)).toBe(false)
     // Its project can still attach it: the refused request did not take it
-    expect((await attach(mallory, KEY, alicesTicket, [FILES.theirs])).status).toBe(201)
+    expect((await attach(bob, KEY, alicesTicket, [FILES.theirs])).status).toBe(201)
   })
 
   it('refuses the whole request when one of several files is not the caller’s', async () => {
@@ -247,9 +247,9 @@ describe("a file of a project the caller cannot see, named in the caller's own p
 })
 
 describe('a file the caller may attach', () => {
-  it('a file of the project can be attached by any of its members', async () => {
-    // Uploaded by alice for the project; mallory is an ordinary member
-    const attached = await attach(mallory, KEY, alicesTicket, [FILES.theirs])
+  it('a file of the project can be attached by any member who may edit the ticket', async () => {
+    // Uploaded by alice for the project; bob is another member who may edit the ticket
+    const attached = await attach(bob, KEY, alicesTicket, [FILES.theirs])
 
     expect(attached.status).toBe(201)
     expect(attached.body).toHaveLength(1)
@@ -257,7 +257,7 @@ describe('a file the caller may attach', () => {
       filename: FILES.theirs,
       url: `/uploads/${FILES.theirs}`,
       size: CONTENT.length,
-      uploaderId: mallory.id,
+      uploaderId: bob.id,
     })
     expect(await projectOf(FILES.theirs)).toBe(PROJECT)
   })

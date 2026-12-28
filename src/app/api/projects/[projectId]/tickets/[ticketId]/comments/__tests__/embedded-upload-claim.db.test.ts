@@ -36,6 +36,7 @@ vi.mock('@/lib/auth-helpers', async (importOriginal) => {
 })
 
 import { POST as createTicket } from '../../../route'
+import { PATCH as updateTicket } from '../../route'
 import { PATCH as updateComment } from '../[commentId]/route'
 import { POST as createComment } from '../route'
 
@@ -76,7 +77,8 @@ beforeEach(async () => {
       { path: NOBODYS, uploaderId: null, projectId: null },
     ],
   })
-  ticketId = await fixture.ticket('with-comments', 1, alice)
+  // mallory's own ticket: a Member may edit it
+  ticketId = await fixture.ticket('with-comments', 1, mallory)
   session.user = mallory
 })
 
@@ -190,6 +192,17 @@ describe('a description that embeds such a file', () => {
       { params: Promise.resolve({ projectId: KEY }) },
     )
     expect(response.status).toBe(201)
+
+    expect(await projectOf(MINE)).toBe(PROJECT)
+    expect(await projectOf(ALICES)).toBeNull()
+  })
+
+  it('gives it to the project when the description of a ticket is edited', async () => {
+    const response = await updateTicket(
+      jsonRequest({ description: `${embed(MINE)} ${embed(ALICES)}` }, 'PATCH'),
+      { params: Promise.resolve({ projectId: KEY, ticketId }) },
+    )
+    expect(response.status).toBe(200)
 
     expect(await projectOf(MINE)).toBe(PROJECT)
     expect(await projectOf(ALICES)).toBeNull()

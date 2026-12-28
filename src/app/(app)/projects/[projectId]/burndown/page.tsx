@@ -1,7 +1,7 @@
 'use client'
 
 import { Loader2, TrendingDown } from 'lucide-react'
-import { useParams, useRouter } from 'next/navigation'
+import { useParams } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
 import { BurndownChart } from '@/components/burndown/burndown-chart'
 import {
@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/select'
 import { useBurndownData } from '@/hooks/queries/use-burndown'
 import { useActiveSprint, useProjectSprints } from '@/hooks/queries/use-sprints'
+import { useProjectPageRedirect } from '@/hooks/use-project-page-redirect'
 import { getProjectViewTabs, useTabCycleShortcut } from '@/hooks/use-tab-cycle-shortcut'
 import type { BurndownUnit } from '@/lib/data-provider/types'
 import { cn } from '@/lib/utils'
@@ -21,7 +22,6 @@ import { useUIStore } from '@/stores/ui-store'
 
 export default function ChartsPage() {
   const params = useParams()
-  const router = useRouter()
   const projectKey = params.projectId as string
   const { getProjectByKey, isLoading: projectsLoading } = useProjectsStore()
   const project = getProjectByKey(projectKey)
@@ -66,12 +66,9 @@ export default function ChartsPage() {
     if (projectId) setActiveProjectId(projectId)
   }, [projectId, setActiveProjectId])
 
-  // Redirect if project doesn't exist
-  useEffect(() => {
-    if (!projectsLoading && !project) {
-      router.replace('/')
-    }
-  }, [projectsLoading, project, router])
+  // Follow the project to its new key when it is renamed; leave for the
+  // dashboard when it is gone or never existed
+  useProjectPageRedirect(project, 'burndown')
 
   if (!projectsLoading && !project) return null
 
