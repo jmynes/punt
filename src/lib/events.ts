@@ -37,6 +37,12 @@ export type SprintEventType =
   | 'sprint.reopened'
 
 /**
+ * Event types for board column operations
+ */
+export type ColumnEventType =
+  'column.created' | 'column.updated' | 'column.deleted' | 'column.reordered'
+
+/**
  * Event types for user profile operations
  */
 export type UserEventType = 'user.updated'
@@ -126,6 +132,18 @@ export interface SprintEvent {
 }
 
 /**
+ * Payload for board column events
+ */
+export interface ColumnEvent {
+  type: ColumnEventType
+  projectId: string
+  columnId: string // Empty for column.reordered (bulk operation)
+  userId: string
+  tabId?: string // Optional tab ID for self-skip
+  timestamp: number
+}
+
+/**
  * Payload for user profile events
  */
 export interface UserEvent {
@@ -189,6 +207,9 @@ export interface MemberEvent {
   userId: string // The user who made the change
   tabId?: string // Optional tab ID for self-skip
   timestamp: number
+  // Set on member.removed when the whole project was deleted (the membership
+  // went with it), so clients can tell that apart from being removed
+  projectDeleted?: boolean
   changes?: {
     roleId?: string
     roleName?: string
@@ -301,12 +322,19 @@ class ProjectEventEmitter extends EventEmitter {
   }
 
   /**
-   * Subscribe to events for a specific project (tickets, labels, roles, and sprints)
+   * Emit a column event to all subscribers of a project
+   */
+  emitColumnEvent(event: ColumnEvent) {
+    this.emit(`project:${event.projectId}`, event)
+  }
+
+  /**
+   * Subscribe to events for a specific project (tickets, labels, roles, sprints, and columns)
    * Returns an unsubscribe function
    */
   subscribeToProject(
     projectId: string,
-    callback: (event: TicketEvent | LabelEvent | RoleEvent | SprintEvent) => void,
+    callback: (event: TicketEvent | LabelEvent | RoleEvent | SprintEvent | ColumnEvent) => void,
   ): () => void {
     const eventName = `project:${projectId}`
     this.on(eventName, callback)

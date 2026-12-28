@@ -8,6 +8,7 @@ import {
   requireProjectByKey,
 } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
 
 const createColumnSchema = z.object({
@@ -148,6 +149,17 @@ export async function POST(
         order: true,
         projectId: true,
       },
+    })
+
+    // Emit real-time event for other clients
+    const tabId = request.headers.get('X-Tab-Id') || undefined
+    projectEvents.emitColumnEvent({
+      type: 'column.created',
+      projectId,
+      columnId: column.id,
+      userId: user.id,
+      tabId,
+      timestamp: Date.now(),
     })
 
     return NextResponse.json(column, { status: 201 })
