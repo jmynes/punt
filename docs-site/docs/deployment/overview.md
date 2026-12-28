@@ -244,9 +244,49 @@ Application logs are written to stdout. Use your platform's log aggregation:
 
 ## Scaling
 
-### Horizontal Scaling
+### Run a Single Process
 
-PUNT uses PostgreSQL, which supports concurrent connections natively. You can run multiple PUNT instances pointed at the same database for horizontal scaling.
+**PUNT must run as one server process: one replica, one container, no cluster
+mode.** Do not put several PUNT processes behind a load balancer, do not use
+`pm2 start -i <n>` (cluster mode), keep the replica count at 1 on Railway,
+Kubernetes and similar platforms, and do not deploy it to a serverless platform
+that starts a process per request.
+
+The data itself would be safe with several processes: every write goes through
+PostgreSQL, ticket numbers and positions are allocated there under a row lock,
+and rate limits are counted there. What does not work is everything that tells an open browser tab
+about a change, because that state lives in the memory of the process that
+handled the request:
+
+| In memory, per process | Where | With more than one process |
+|------------------------|-------|----------------------------|
+| Event emitter and the list of open event streams with their users | `src/lib/events.ts` | An event reaches only the tabs whose stream is held by the process that handled the change. Other tabs show stale boards, member lists, roles, projects and branding until they are reloaded. |
+| Stream registry used to end streams when access is revoked (`closeUserStreams`) | `src/lib/events.ts`, `src/lib/sse-stream.ts` | A removed member, a disabled account or a demoted admin keeps a stream that was opened on another process, and keeps receiving the events emitted there. The check is otherwise made only when a stream is opened. |
+| Sign-out and wipe notices (`user.updated` with `sessionInvalidated`, `database.wiped`) | `src/lib/events.ts` | Tabs on other processes are not told to sign out. The session is still rejected on their next request, but they keep showing the page until then. |
+| Delivery queue that keeps events in the order they were emitted | `src/lib/events.ts` | Order is only kept among the events of one process. |
+| Stream limits (10 project streams per user, 100 per project) | `src/lib/events.ts` | Counted per process, so the effective limit is multiplied by the number of processes. |
+| Database connection pool (10 connections) | `src/lib/prisma-client.ts` | Each process opens its own pool: PostgreSQL must allow 10 connections per process. |
+| Rate-limit clean-up timer | `src/lib/rate-limit.ts` | Harmless: the counters are in the database, each process only decides when to sweep expired ones. |
+| Session renewal scope (keeps the acting session when 2FA is switched on or off) | `src/lib/session-renewal.ts` | Harmless: it exists only inside the request that makes the change and never has to be seen by another process. |
+
+Two more things are tied to the machine rather than to the process: uploaded
+files are written to `public/uploads/` on local disk (several machines would
+need a shared volume), and the "update available" check is cached by Next.js
+for five minutes per instance.
+
+PUNT does not cache projects, permissions or settings in memory: those are read
+from the database on every request, so they are not on this list.
+
+#### What it would take to lift this
+
+Events would have to travel over a bus that every process shares, for example
+PostgreSQL `LISTEN`/`NOTIFY` on a dedicated connection or Redis pub/sub: each
+`emit*` call publishes the event there, and every process delivers what it
+receives to the streams it holds, working out the audience and closing revoked
+streams locally as it does today. Payloads must stay small (`NOTIFY` is limited
+to 8 kB, which the current events fit), the stream limits need a shared counter
+or have to be accepted as per-process, and uploads need shared storage. None of
+this exists today.
 
 ### Vertical Scaling
 

@@ -189,6 +189,9 @@ export async function POST(request: Request) {
             messages,
             context,
             userId: currentUser.id,
+            // Set when the request came through an agent's API key: the tools
+            // attribute what they write to that agent
+            agent: currentUser,
             systemPrompt,
             onEvent,
           })

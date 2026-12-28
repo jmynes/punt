@@ -1,10 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import {
-  isRecordNotFoundError,
-  recordNotFoundResponse,
-  uniqueConflictToNull,
-} from '@/lib/api-utils'
+import { handleApiError, uniqueConflictToNull } from '@/lib/api-utils'
 import {
   requireAuth,
   requireMembership,
@@ -93,19 +89,7 @@ export async function GET(
       effectiveShowAddColumnButton: effectiveShowAddColumn,
     })
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message === 'Project not found') {
-        return NextResponse.json({ error: 'Project not found' }, { status: 404 })
-      }
-      if (error.message.startsWith('Forbidden:')) {
-        return NextResponse.json({ error: error.message }, { status: 403 })
-      }
-    }
-    console.error('Failed to fetch project:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'fetch project')
   }
 }
 
@@ -216,21 +200,7 @@ export async function PATCH(
       effectiveShowAddColumnButton: effectiveShowAddColumn,
     })
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message === 'Project not found') {
-        return NextResponse.json({ error: 'Project not found' }, { status: 404 })
-      }
-      if (error.message.startsWith('Forbidden:')) {
-        return NextResponse.json({ error: error.message }, { status: 403 })
-      }
-    }
-    // The row was deleted by another request after it was looked up
-    if (isRecordNotFoundError(error)) return recordNotFoundResponse()
-    console.error('Failed to update project:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'update project')
   }
 }
 
@@ -374,20 +344,6 @@ export async function DELETE(
 
     return NextResponse.json({ success: true })
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message === 'Project not found') {
-        return NextResponse.json({ error: 'Project not found' }, { status: 404 })
-      }
-      if (error.message.startsWith('Forbidden:')) {
-        return NextResponse.json({ error: error.message }, { status: 403 })
-      }
-    }
-    // The row was deleted by another request after it was looked up
-    if (isRecordNotFoundError(error)) return recordNotFoundResponse()
-    console.error('Failed to delete project:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'delete project')
   }
 }

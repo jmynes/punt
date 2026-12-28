@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { handleApiError, validationError } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import { visibleProjectsWhere } from '@/lib/project-visibility'
 import type { ChatSessionSummary } from '@/types'
 
 const createSessionSchema = z.object({
@@ -70,18 +71,17 @@ export async function POST(request: Request) {
 
     const { name, projectId } = result.data
 
-    // If projectId provided, verify user has access
+    // If projectId provided, it must be a project the user can see: one they
+    // are a member of, or any project for a system admin (the rule of the
+    // project list and of POST /api/chat). A project that does not exist is
+    // answered the same way.
     if (projectId) {
-      const membership = await db.projectMember.findUnique({
-        where: {
-          userId_projectId: {
-            userId: user.id,
-            projectId,
-          },
-        },
+      const project = await db.project.findFirst({
+        where: { id: projectId, ...visibleProjectsWhere(user) },
+        select: { id: true },
       })
 
-      if (!membership) {
+      if (!project) {
         return NextResponse.json({ error: 'Not a member of this project' }, { status: 403 })
       }
     }
