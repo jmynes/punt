@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server'
+import { Prisma } from '@/generated/prisma/client'
 import { isRecordNotFoundError, recordNotFoundResponse } from '@/lib/api-utils'
+import { removeAvatarFile } from '@/lib/avatar-file'
 import { db } from '@/lib/db'
+import { isLastActiveSystemAdmin, lockActiveSystemAdmins } from '@/lib/system-admins'
 
 /**
  * Why a user could not be deleted. Nothing has been deleted when one of these
@@ -8,26 +11,32 @@ import { db } from '@/lib/db'
  */
 export type AccountDeletionRefusal =
   /** There is no such user. */
-  | 'not-found'
+  | { reason: 'not-found' }
   /**
    * The user was there when this deletion looked them up and was deleted by
    * another request before it could (the same request sent twice).
    */
-  | 'gone'
+  | { reason: 'gone' }
   /** The user is the only active system administrator. */
-  | 'last-admin'
+  | { reason: 'last-admin' }
+  /**
+   * The user is the only owner of these projects (their keys, sorted). The
+   * projects would be left with no owner; a project the user is alone in would
+   * be left with nobody at all.
+   */
+  | { reason: 'sole-owner'; projectKeys: string[] }
   /**
    * A row somewhere still refers to the user through a foreign key that neither
    * cascades nor sets null. Every relation in the schema has such a rule, so
    * this means the database is behind the schema (`pnpm db:push` not run).
    */
-  | 'still-referenced'
+  | { reason: 'still-referenced' }
 
 export type AccountDeletionResult =
-  { deleted: true } | { deleted: false; reason: AccountDeletionRefusal }
+  { deleted: true } | ({ deleted: false } & AccountDeletionRefusal)
 
 const REFUSALS: Record<
-  Exclude<AccountDeletionRefusal, 'gone'>,
+  Exclude<AccountDeletionRefusal['reason'], 'gone' | 'sole-owner'>,
   { status: number; error: string }
 > = {
   'not-found': { status: 404, error: 'User not found' },
@@ -39,16 +48,92 @@ const REFUSALS: Record<
   },
 }
 
-/** The response for a deletion that was refused. */
-export function accountDeletionRefused(reason: AccountDeletionRefusal): NextResponse {
+/**
+ * Why a deletion was refused, in words, with the status that goes with it.
+ *
+ * @param refusal - What `deleteUserAccount` returned
+ * @param whose - 'own' when users delete their own account, 'other' when an
+ *   administrator deletes somebody else's: only the wording differs
+ */
+export function describeAccountDeletionRefusal(
+  refusal: Exclude<AccountDeletionRefusal, { reason: 'gone' }>,
+  whose: 'own' | 'other' = 'own',
+): { status: number; error: string; projectKeys?: string[] } {
+  if (refusal.reason === 'sole-owner') {
+    const { projectKeys } = refusal
+    const noun = projectKeys.length === 1 ? 'project' : 'projects'
+    const projects = `${noun} ${projectKeys.join(', ')}`
+    const error =
+      whose === 'own'
+        ? `You are the only owner of ${projects}. Make another member an owner or delete the ${noun} first, then delete your account.`
+        : `This user is the only owner of ${projects}. Make another member an owner or delete the ${noun} first.`
+    return { status: 400, error, projectKeys }
+  }
+  return REFUSALS[refusal.reason]
+}
+
+/**
+ * The response for a deletion that was refused.
+ *
+ * @param refusal - What `deleteUserAccount` returned
+ * @param whose - 'own' when users delete their own account, 'other' when an
+ *   administrator deletes somebody else's: only the wording differs
+ */
+export function accountDeletionRefused(
+  refusal: AccountDeletionRefusal,
+  whose: 'own' | 'other' = 'own',
+): NextResponse {
   // The same answer as every other write to a row that was deleted meanwhile
-  if (reason === 'gone') return recordNotFoundResponse()
-  const { status, error } = REFUSALS[reason]
-  return NextResponse.json({ error }, { status })
+  if (refusal.reason === 'gone') return recordNotFoundResponse()
+  const { status, ...body } = describeAccountDeletionRefusal(refusal, whose)
+  return NextResponse.json(body, { status })
 }
 
 function isForeignKeyError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2003'
+}
+
+/** The role that owns a project (see requireProjectOwner in auth-helpers.ts). */
+const OWNER_ROLE = 'Owner'
+
+/**
+ * The keys of the projects that would have no owner without this user, sorted.
+ *
+ * The memberships of every project the user owns are locked for the rest of
+ * the transaction, always in the same order. So nobody can stop being an owner
+ * of those projects (removed, given another role, or deleted with their own
+ * account) between this check and the deletion: such a change waits until the
+ * deletion has committed, and one that was under way is waited for here and
+ * counted as it ended. Two owners who delete their accounts at the same moment
+ * take turns, and the second finds itself the only one left.
+ */
+async function projectsLeftWithoutOwner(
+  tx: Prisma.TransactionClient,
+  userId: string,
+): Promise<string[]> {
+  const owned = await tx.projectMember.findMany({
+    where: { userId, role: { name: OWNER_ROLE } },
+    select: { projectId: true },
+  })
+  if (owned.length === 0) return []
+  const projectIds = owned.map((membership) => membership.projectId)
+
+  await tx.$queryRaw`
+    SELECT "id" FROM "ProjectMember"
+    WHERE "projectId" IN (${Prisma.join(projectIds)})
+    ORDER BY "id"
+    FOR UPDATE`
+
+  // Read again, now that nothing can change under us
+  const projects = await tx.project.findMany({
+    where: {
+      members: { some: { userId, role: { name: OWNER_ROLE } } },
+      NOT: { members: { some: { userId: { not: userId }, role: { name: OWNER_ROLE } } } },
+    },
+    select: { key: true },
+    orderBy: { key: 'asc' },
+  })
+  return projects.map((project) => project.key)
 }
 
 /**
@@ -66,45 +151,59 @@ function isForeignKeyError(error: unknown): boolean {
  *   uploaded, sprints they completed, invitations they sent.
  *
  * Rate limit counters are not a relation: they are kept under the user's id or
- * username, and are removed here.
+ * username, and are removed here. The avatar file is removed once the
+ * transaction has committed.
  *
- * The last active system administrator cannot be deleted. Administrators who
- * are deleted at the same moment are taken one at a time, so each sees whether
- * the other is still there.
+ * Two things are refused, each decided under a lock so that requests arriving
+ * at the same moment are taken one at a time:
+ *
+ * - The last active system administrator cannot be deleted.
+ * - The only owner of a project cannot be deleted, whether or not the project
+ *   has other members: they make somebody else an owner, or delete the
+ *   project, first.
  */
 export async function deleteUserAccount(userId: string): Promise<AccountDeletionResult> {
+  let avatar: string | null = null
   try {
-    return await db.$transaction(async (tx): Promise<AccountDeletionResult> => {
+    const result = await db.$transaction(async (tx): Promise<AccountDeletionResult> => {
       let user = await tx.user.findUnique({
         where: { id: userId },
-        select: { username: true, isSystemAdmin: true, isActive: true },
+        select: { username: true, isSystemAdmin: true, avatar: true },
       })
       if (!user) return { deleted: false, reason: 'not-found' }
 
       if (user.isSystemAdmin) {
-        // Lock the active administrators, always in the same order. A second
-        // deletion waits here until this one commits, then counts who is left.
-        const activeAdmins = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT "id" FROM "User"
-          WHERE "isSystemAdmin" = true AND "isActive" = true
-          ORDER BY "id"
-          FOR UPDATE`
+        // A second deletion (or demotion: see the admin user routes) waits
+        // here until this one commits, then counts who is left.
+        const activeAdmins = await lockActiveSystemAdmins(tx)
         user = await tx.user.findUnique({
           where: { id: userId },
-          select: { username: true, isSystemAdmin: true, isActive: true },
+          select: { username: true, isSystemAdmin: true, avatar: true },
         })
         if (!user) return { deleted: false, reason: 'not-found' }
-        if (user.isSystemAdmin && user.isActive && activeAdmins.length <= 1) {
+        if (isLastActiveSystemAdmin(activeAdmins, userId)) {
           return { deleted: false, reason: 'last-admin' }
         }
+      }
+
+      const projectKeys = await projectsLeftWithoutOwner(tx, userId)
+      if (projectKeys.length > 0) {
+        return { deleted: false, reason: 'sole-owner', projectKeys }
       }
 
       await tx.rateLimit.deleteMany({
         where: { identifier: { in: [userId, user.username] } },
       })
       await tx.user.delete({ where: { id: userId } })
+      avatar = user.avatar
       return { deleted: true }
     })
+
+    if (result.deleted) {
+      // Only now: a file cannot be put back if the transaction rolls back
+      await removeAvatarFile(avatar)
+    }
+    return result
   } catch (error) {
     if (isForeignKeyError(error)) {
       console.error('Account deletion blocked by a foreign key:', error)

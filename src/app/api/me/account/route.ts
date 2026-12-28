@@ -1,14 +1,12 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { accountDeletionRefused, deleteUserAccount } from '@/lib/account-deletion'
-import { handleApiError } from '@/lib/api-utils'
+import { handleApiError, rateLimitExceeded, validationError } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
-import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
 import { projectEvents } from '@/lib/events'
-import { verifyPassword } from '@/lib/password'
-import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
-import { reauthSecondFactorError, verifyAndConsumeSecondFactor } from '@/lib/second-factor'
+import { consumeRateLimit } from '@/lib/rate-limit'
+import { requireReauth } from '@/lib/reauth'
 
 const deleteAccountSchema = z.object({
   password: z.string().min(1, 'Password is required for account deletion'),
@@ -16,51 +14,6 @@ const deleteAccountSchema = z.object({
   totpCode: z.string().optional(),
   isRecoveryCode: z.boolean().optional(),
 })
-
-async function verifyReauth(
-  userId: string,
-  password: string,
-  totpCode?: string,
-  isRecoveryCode?: boolean,
-): Promise<NextResponse | null> {
-  const user = await db.user.findUnique({
-    where: { id: userId },
-    select: {
-      passwordHash: true,
-      totpEnabled: true,
-      totpSecret: true,
-    },
-  })
-
-  if (!user?.passwordHash) {
-    return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
-  }
-
-  const isValidPassword = await verifyPassword(password, user.passwordHash)
-  if (!isValidPassword) {
-    return NextResponse.json({ error: 'Invalid password' }, { status: 401 })
-  }
-
-  // If 2FA is enabled, require TOTP code or recovery code
-  if (user.totpEnabled && user.totpSecret) {
-    if (!totpCode) {
-      return NextResponse.json({ error: '2FA code required', requires2fa: true }, { status: 401 })
-    }
-
-    // Verifying a code and using it up is one atomic step, shared by every
-    // route: one code authorises one request (see second-factor.ts)
-    const secondFactor = await verifyAndConsumeSecondFactor(
-      userId,
-      totpCode,
-      isRecoveryCode ? 'recovery' : 'totp',
-    )
-    if (!secondFactor.ok) {
-      return reauthSecondFactorError(secondFactor)
-    }
-  }
-
-  return null // Success
-}
 
 // DELETE /api/me/account - Delete account
 export async function DELETE(request: Request) {
@@ -75,35 +28,41 @@ export async function DELETE(request: Request) {
 
     const currentUser = await requireAuth()
 
-    // Rate limiting
-    const ip = getClientIp(request)
-    const rateLimit = await consumeRateLimit(ip, 'me/account/delete')
+    // Per user: the request headers are no identity. A slot is given back when
+    // the deletion is refused for something the user has to put right first
+    // (see below), so that doing so and trying again is not counted against them.
+    const rateLimit = await consumeRateLimit(currentUser.id, 'me/account/delete', {
+      countOnly: 'failures',
+    })
     if (!rateLimit.allowed) {
-      return NextResponse.json(
-        { error: 'Too many requests. Please try again later.' },
-        { status: 429 },
-      )
+      return rateLimitExceeded(rateLimit)
     }
 
-    const body = await request.json()
-    const parsed = deleteAccountSchema.safeParse(body)
-
+    const parsed = deleteAccountSchema.safeParse(await request.json().catch(() => null))
     if (!parsed.success) {
-      console.error('Account deletion validation error:', parsed.error.flatten())
-      return NextResponse.json({ error: 'Invalid request data' }, { status: 400 })
+      return validationError(parsed)
     }
 
     const { password, totpCode, isRecoveryCode } = parsed.data
 
-    // Verify password and 2FA
-    const authError = await verifyReauth(currentUser.id, password, totpCode, isRecoveryCode)
-    if (authError) return authError
+    // The password and, for an account with two-factor authentication, a code
+    const denied = await requireReauth(request, currentUser, { password, totpCode, isRecoveryCode })
+    if (denied) return denied
 
     // One transaction: the account and everything that goes with it are
     // deleted, or the deletion is refused with the reason and nothing changes
     const deletion = await deleteUserAccount(currentUser.id)
     if (!deletion.deleted) {
-      return accountDeletionRefused(deletion.reason)
+      if (deletion.reason === 'sole-owner' || deletion.reason === 'last-admin') {
+        await rateLimit.refund()
+      }
+      // The user was signed in a moment ago, so a row that is missing now was
+      // deleted by another request in the meantime (the same request sent
+      // twice): answered like any other write to a row that has gone
+      return accountDeletionRefused(
+        deletion.reason === 'not-found' ? { reason: 'gone' } : deletion,
+        'own',
+      )
     }
 
     // The tab that asked signs itself out. Tell the user's other tabs to do the
