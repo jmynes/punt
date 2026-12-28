@@ -1,9 +1,10 @@
 /**
  * Creating tickets on the server: the request schema, the validation rules
- * and the insert, shared by the two endpoints that create tickets so both
- * apply exactly the same rules.
+ * and the insert, shared by everything that creates tickets so all of it
+ * applies exactly the same rules.
  *
- * - POST /api/projects/[projectId]/tickets        one ticket
+ * - POST /api/projects/[projectId]/tickets        one ticket (`createTicket`)
+ * - the chat assistant's create_ticket tool        one ticket (`createTicket`)
  * - POST /api/projects/[projectId]/tickets/batch  several, all or nothing
  *
  * These endpoints only ever create new tickets: the server chooses the id, the
@@ -16,6 +17,9 @@
 
 import { z } from 'zod'
 import type { Prisma } from '@/generated/prisma/client'
+import { type AgentContext, logTicketCreated } from '@/lib/audit'
+import { db } from '@/lib/db'
+import { projectEvents } from '@/lib/events'
 import { TICKET_SELECT_FULL } from '@/lib/prisma-selects'
 import {
   validateColumnInProject,
@@ -26,7 +30,11 @@ import {
   validateSprintInProject,
   validateSprintNotCompletedUnresolved,
 } from '@/lib/ticket-mutations-server'
-import { allocateTicketNumbers, nextTicketOrder } from '@/lib/ticket-number'
+import {
+  allocateTicketNumbers,
+  nextTicketOrder,
+  TICKET_ALLOCATION_TRANSACTION_OPTIONS,
+} from '@/lib/ticket-number'
 import { type IssueType, type Priority, RESOLUTIONS } from '@/types'
 
 type Tx = Prisma.TransactionClient
@@ -72,10 +80,12 @@ export const batchCreateTicketsSchema = z.object({
   tickets: z.array(createTicketSchema).min(1).max(MAX_TICKETS_PER_BATCH),
 })
 
-/** The user creating the tickets: the result of `requireAuth()`. */
-export interface TicketCreator {
+/**
+ * The user creating the tickets: the result of `requireAuth()`. `agentId` and
+ * `agentName` are set when the request came through an agent's API key.
+ */
+export interface TicketCreator extends AgentContext {
   id: string
-  agentId?: string | null
 }
 
 export interface TicketCreateValidationContext {
@@ -288,4 +298,55 @@ export async function insertTickets(
   }
 
   return created
+}
+
+/** What `createTicket` answers: the new ticket, or why it was not created. */
+export type CreateTicketOutcome =
+  { ticket: CreatedTicket; activityId: string | null } | { invalid: string }
+
+/**
+ * Create one ticket in a project, with everything that goes with it:
+ *   - the checks of `validateTicketCreate` (answer 400 with `invalid`)
+ *   - the insert, with the next number and rank of the project
+ *   - the "created" entry of the ticket's activity timeline
+ *   - the `ticket.created` event for the project's open boards
+ *
+ * The one place a single ticket is created, for the ticket route and the chat
+ * tool alike, so neither can skip a step the other takes. The caller checks
+ * the `tickets.create` permission first (`requirePermission`).
+ *
+ * @param options.tabId the browser tab that made the request (`X-Tab-Id`); it
+ *   already shows the ticket and skips the event. Leave it out when no tab
+ *   created the ticket itself.
+ */
+export async function createTicket(
+  user: TicketCreator,
+  projectId: string,
+  data: CreateTicketData,
+  options: { tabId?: string } = {},
+): Promise<CreateTicketOutcome> {
+  // Column, reporter, parent, assignee, watchers, labels and sprint must fit the project
+  const invalid = await validateTicketCreate(data, projectId)
+  if (invalid) return { invalid }
+
+  // Create the ticket with the next number in the project
+  const ticket = await db.$transaction(async (tx) => {
+    const [newTicket] = await insertTickets(tx, user, projectId, [data])
+    return newTicket
+  }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
+
+  // Log ticket creation in audit trail
+  const activityId = await logTicketCreated(ticket.id, user.id, user)
+
+  // Emit real-time event for other clients
+  projectEvents.emitTicketEvent({
+    type: 'ticket.created',
+    projectId,
+    ticketId: ticket.id,
+    userId: user.id,
+    tabId: options.tabId,
+    timestamp: Date.now(),
+  })
+
+  return { ticket, activityId }
 }

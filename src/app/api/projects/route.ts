@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { rateLimitExceeded, uniqueConflictToNull } from '@/lib/api-utils'
+import { handleApiError, rateLimitExceeded, uniqueConflictToNull } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
@@ -82,16 +82,7 @@ export async function GET() {
 
     return NextResponse.json(projectsWithRole)
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message === 'Account disabled') {
-        return NextResponse.json({ error: 'Account disabled' }, { status: 403 })
-      }
-    }
-    console.error('Failed to fetch projects:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'fetch projects')
   }
 }
 
@@ -222,7 +213,11 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Project key already exists' }, { status: 400 })
     }
 
-    // Create sprint settings seeded from system defaults
+    // Create sprint settings seeded from system defaults. The story point
+    // scale is left NULL ("use the global default"): a copy of today's default
+    // would be the project's own scale, and later changes of the default
+    // would no longer reach the project. It gets a value only when someone
+    // picks a scale for the project (Project Settings > Sprints).
     await db.projectSprintSettings.create({
       data: {
         projectId: project.id,
@@ -230,7 +225,6 @@ export async function POST(request: Request) {
         autoCarryOverIncomplete: systemSettings.defaultAutoCarryOver,
         defaultStartTime: systemSettings.defaultSprintStartTime,
         defaultEndTime: systemSettings.defaultSprintEndTime,
-        storyPointScale: systemSettings.storyPointScale,
       },
     })
 
@@ -341,15 +335,6 @@ export async function POST(request: Request) {
       { status: 201 },
     )
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message === 'Account disabled') {
-        return NextResponse.json({ error: 'Account disabled' }, { status: 403 })
-      }
-    }
-    console.error('Failed to create project:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'create project')
   }
 }

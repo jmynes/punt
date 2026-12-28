@@ -14,6 +14,7 @@ import { PERMISSIONS } from '@/lib/permissions'
 import { TICKET_SELECT_FULL, transformTicket } from '@/lib/prisma-selects'
 import {
   allocateTicketNumberAndOrder,
+  lockProjects,
   retireTicketNumber,
   TICKET_ALLOCATION_TRANSACTION_OPTIONS,
 } from '@/lib/ticket-number'
@@ -155,13 +156,18 @@ export async function POST(
       validWatcherIds = validMembers.map((m) => m.userId)
     }
 
-    // The ticket's number in the project it leaves is never handed out again
-    await retireTicketNumber(db, sourceProjectId, ticket.number)
-
-    // Move the ticket in a transaction
+    // Move the ticket in a transaction: both projects change, or neither
     const movedTicket = await db.$transaction(async (tx) => {
+      // This transaction writes to two projects. Lock both first, in a fixed
+      // order: a move in the opposite direction at the same moment would
+      // otherwise hold the lock this one waits for, and wait for this one's.
+      await lockProjects(tx, [sourceProjectId, targetProjectId])
+
+      // The ticket's number in the project it leaves is never handed out again
+      await retireTicketNumber(tx, sourceProjectId, ticket.number)
+
       // Next number and next rank in the target project: the ticket goes to
-      // the bottom of its first column. Locks the target project so tickets
+      // the bottom of its first column. The target is locked, so tickets
       // arriving at the same moment (moved or created) do not get the same
       // ones. The rank it leaves in the source project stays free until that
       // project's next placement closes the gap.

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { handleApiError, rateLimitExceeded, validationError } from '@/lib/api-utils'
+import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import {
   generateToken,
@@ -36,8 +37,9 @@ export async function POST(request: Request) {
       return validationError(parsed)
     }
 
-    const { email } = parsed.data
-    const normalizedEmail = email.toLowerCase().trim()
+    const email = parsed.data.email.trim()
+    // The rate limit counts an address once, however it is spelled
+    const normalizedEmail = email.toLowerCase()
 
     // Check if password reset emails are enabled
     const isEnabled = await isEmailFeatureEnabled('passwordReset')
@@ -62,10 +64,11 @@ export async function POST(request: Request) {
       return rateLimitExceeded(rateLimit)
     }
 
-    // Find user by email (if exists)
+    // Find user by email (if exists). The address is stored as the user wrote
+    // it ("Bob@Example.com"), so it is matched in any case, as a username is
     const user = await db.user.findFirst({
       where: {
-        email: normalizedEmail,
+        email: equalsIgnoreCase(email),
         isActive: true,
       },
       select: {

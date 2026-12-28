@@ -166,10 +166,10 @@ afterEach(() => {
 })
 
 describe.each(['members', 'roles'] as const)('project %s tab', (page) => {
-  it('an undo the server refuses stays on the undo stack and is reported', async () => {
+  it('an undo that fails on the server stays on the undo stack and is reported', async () => {
     useAdminUndoStore.getState().pushMemberRemove(PROJECT, [snapshot()])
     const entry = stacks().undoStack[0]
-    answerWrite = () => json({ error: 'User is already a member of this project' }, 400)
+    answerWrite = () => json({ error: 'Internal server error' }, 500)
     renderPage(page)
     await pageReady(page)
 
@@ -183,27 +183,58 @@ describe.each(['members', 'roles'] as const)('project %s tab', (page) => {
       },
     ])
     expect(stacks()).toEqual({ undoStack: [entry], redoStack: [] })
-    expect(showToast.error).toHaveBeenCalledWith(
-      'Failed to undo: User is already a member of this project',
-    )
+    expect(showToast.error).toHaveBeenCalledWith('Failed to undo: Internal server error')
     expect(showToast.success).not.toHaveBeenCalled()
   })
 
-  it('a redo the server refuses stays on the redo stack', async () => {
+  it('an undo the server refuses is removed, and the next Ctrl+Z undoes the entry below', async () => {
+    const store = useAdminUndoStore.getState()
+    store.pushMemberRemove(PROJECT, [snapshot({ userId: BOB, userName: 'Bob' })])
+    store.pushMemberRemove(PROJECT, [snapshot()])
+    // Ada was added again by someone else in the meantime; Bob was not
+    answerWrite = (write) =>
+      (write.body as { userId: string }).userId === ADA
+        ? json({ error: 'User is already a member of this project' }, 400)
+        : json({ id: 'm-bob-2' })
+    renderPage(page)
+    await pageReady(page)
+
+    await press('z')
+
+    expect(showToast.error).toHaveBeenCalledWith(
+      'This action could not be undone and was removed from history: User is already a member of this project',
+    )
+    expect(showToast.success).not.toHaveBeenCalled()
+    expect(stacks()).toMatchObject({
+      undoStack: [{ type: 'memberRemove', members: [{ userId: BOB }] }],
+      redoStack: [],
+    })
+
+    await press('z')
+
+    expect(showToast.success).toHaveBeenCalledWith('Restored 1 member (Ctrl+Y to redo)')
+    expect(stacks()).toMatchObject({
+      undoStack: [],
+      redoStack: [{ type: 'memberRemove', members: [{ userId: BOB, membershipId: 'm-bob-2' }] }],
+    })
+  })
+
+  it('a redo the server refuses is removed from the redo stack', async () => {
     useAdminUndoStore.getState().pushMemberAdd(PROJECT, [snapshot()])
     renderPage(page)
     await pageReady(page)
     await press('z')
     expect(stacks().redoStack).toHaveLength(1)
-    const entry = stacks().redoStack[0]
     writes.length = 0
     answerWrite = () => json({ error: 'User not found' }, 404)
 
     await press('y')
 
     expect(writes).toHaveLength(1)
-    expect(stacks()).toEqual({ undoStack: [], redoStack: [entry] })
-    expect(showToast.error).toHaveBeenCalledWith('Failed to redo: User not found')
+    expect(stacks()).toEqual({ undoStack: [], redoStack: [] })
+    expect(showToast.error).toHaveBeenCalledWith(
+      'This action could not be redone and was removed from history: User not found',
+    )
   })
 
   it('undo, redo, undo of a removal: each removal targets the membership that exists', async () => {
@@ -309,7 +340,7 @@ describe.each(['members', 'roles'] as const)('project %s tab', (page) => {
 })
 
 describe("a user's page", () => {
-  it('an undo the server refuses stays on the undo stack and is reported', async () => {
+  it('an undo that fails on the server stays on the undo stack and is reported', async () => {
     useAdminUndoStore.getState().pushMemberRoleChange({
       membershipId: `m-bob-${PROJECT}`,
       projectId: PROJECT,
@@ -321,14 +352,14 @@ describe("a user's page", () => {
       newRoleName: 'Member',
     })
     const entry = stacks().undoStack[0]
-    answerWrite = () => json({ error: 'Invalid role for this project' }, 400)
+    answerWrite = () => json({ error: 'Internal server error' }, 500)
     renderPage('user')
     await pageReady('user')
 
     await press('z')
 
     expect(stacks()).toEqual({ undoStack: [entry], redoStack: [] })
-    expect(showToast.error).toHaveBeenCalledWith('Failed to undo: Invalid role for this project')
+    expect(showToast.error).toHaveBeenCalledWith('Failed to undo: Internal server error')
 
     // a retry sends the request again
     await press('z')
@@ -352,11 +383,19 @@ describe("a user's page", () => {
     await pageReady('user')
     await press('z') // role change undone
     expect(stacks().redoStack).toHaveLength(1)
-    answerWrite = () => json({ error: 'User is already a member of this project' }, 400)
+    answerWrite = () => json({ error: 'Internal server error' }, 500)
 
-    await press('z') // undo of the removal is refused
+    await press('z') // undo of the removal fails
 
     expect(stacks().undoStack).toHaveLength(1)
+    expect(stacks().redoStack).toHaveLength(1)
+    expect(stacks().redoStack[0].type).toBe('memberRoleChange')
+
+    answerWrite = () => json({ error: 'User is already a member of this project' }, 400)
+
+    await press('z') // and is then refused: the entry goes, the redo stack stays
+
+    expect(stacks().undoStack).toHaveLength(0)
     expect(stacks().redoStack).toHaveLength(1)
     expect(stacks().redoStack[0].type).toBe('memberRoleChange')
   })

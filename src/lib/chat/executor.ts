@@ -2,23 +2,43 @@
  * Tool executor for Claude Chat
  * Executes tool calls against PUNT's database for the user who is chatting.
  *
- * A tool must never do what that user could not do through the API. The read
- * tools require project membership, like the read routes; the tools that write
- * also require the permission of the route that does the same:
- *   create_ticket  tickets.create (POST tickets)
- *   update_ticket  tickets.manage_any, or tickets.manage_own for the user's own
- *                  ticket (PATCH tickets/[ticketId])
+ * A tool must do exactly what that user could do through the API, no more and
+ * no less:
+ *   - It sees the projects the user sees (`visibleProjectsWhere`): the ones
+ *     they are a member of, and every project for a system admin.
+ *   - The tools that write require the permission of the route that does the
+ *     same, checked with the route's own helper:
+ *       create_ticket  tickets.create (POST tickets)
+ *       update_ticket  tickets.manage_any, or tickets.manage_own for the user's
+ *                      own ticket (PATCH tickets/[ticketId])
+ *   - A write has the same side effects as the route's: the project's open
+ *     boards are told (`projectEvents.emitTicketEvent`) and the ticket's
+ *     activity timeline gets its entries (`src/lib/audit.ts`), attributed to
+ *     the agent when the chat request came through an agent's API key.
+ *
+ * create_ticket goes through `createTicket` (`src/lib/ticket-create.ts`), the
+ * function the ticket route uses, so the two cannot differ. The ticket route's
+ * update has no such function yet; update_ticket makes the same audit and
+ * event calls itself.
  */
 
 import type { Prisma } from '@/generated/prisma/client'
 import { isAllowed } from '@/lib/api-errors'
+import {
+  type AgentContext,
+  agentColumns,
+  computeTicketChanges,
+  createActivityGroupId,
+  type FieldChange,
+  logBatchChanges,
+} from '@/lib/audit'
 import { requirePermission, requireTicketPermission } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
-import {
-  allocateTicketNumberAndOrder,
-  TICKET_ALLOCATION_TRANSACTION_OPTIONS,
-} from '@/lib/ticket-number'
+import { type ProjectViewer, visibleProjectsWhere } from '@/lib/project-visibility'
+import { createTicket as createTicketInProject, createTicketSchema } from '@/lib/ticket-create'
+import { getTicketUpdateEventType } from '@/lib/ticket-mutations-server'
 import { moveTicketToColumn } from '@/lib/ticket-positions'
 import type { ChatToolName } from './tools'
 
@@ -31,31 +51,60 @@ interface ToolResult {
 }
 
 /**
+ * The user a tool acts for: what decides which projects they see, and the
+ * agent to attribute their writes to (null for a browser session).
+ */
+interface ToolActor extends ProjectViewer {
+  agentId: string | null
+  agentName: string | null
+}
+
+/**
  * Execute a tool call and return the result
+ *
+ * @param userId the user who is chatting (from `requireAuth()`, never from the model)
+ * @param agent the same `requireAuth()` user when the request was made with an
+ *   agent's API key: the tool's writes are attributed to that agent
  */
 export async function executeTool(
   toolName: ChatToolName,
   input: ToolInput,
   userId: string,
+  agent?: AgentContext | null,
 ): Promise<ToolResult> {
   try {
+    // Read now, not when the conversation started: a tool call can come
+    // minutes after the request was authenticated
+    const user = await db.user.findUnique({
+      where: { id: userId },
+      select: { id: true, isSystemAdmin: true, isActive: true },
+    })
+    if (!user?.isActive) {
+      return { success: false, result: 'Error: this account is disabled or no longer exists' }
+    }
+    const actor: ToolActor = {
+      id: user.id,
+      isSystemAdmin: user.isSystemAdmin,
+      ...agentColumns(agent),
+    }
+
     switch (toolName) {
       case 'list_tickets':
-        return await listTickets(input, userId)
+        return await listTickets(input, actor)
       case 'get_ticket':
-        return await getTicket(input, userId)
+        return await getTicket(input, actor)
       case 'create_ticket':
-        return await createTicket(input, userId)
+        return await createTicket(input, actor)
       case 'update_ticket':
-        return await updateTicket(input, userId)
+        return await updateTicket(input, actor)
       case 'list_projects':
-        return await listProjects(userId)
+        return await listProjects(actor)
       case 'get_project':
-        return await getProject(input, userId)
+        return await getProject(input, actor)
       case 'list_sprints':
-        return await listSprints(input, userId)
+        return await listSprints(input, actor)
       case 'list_labels':
-        return await listLabels(input, userId)
+        return await listLabels(input, actor)
       default:
         return { success: false, result: `Unknown tool: ${toolName}` }
     }
@@ -67,7 +116,7 @@ export async function executeTool(
   }
 }
 
-async function listTickets(input: ToolInput, userId: string): Promise<ToolResult> {
+async function listTickets(input: ToolInput, actor: ToolActor): Promise<ToolResult> {
   const {
     projectKey,
     column,
@@ -80,12 +129,9 @@ async function listTickets(input: ToolInput, userId: string): Promise<ToolResult
     limit = 20,
   } = input
 
-  // Verify user has access to project
+  // The project, if the user can see it
   const project = await db.project.findFirst({
-    where: {
-      key: projectKey.toUpperCase(),
-      members: { some: { userId } },
-    },
+    where: { key: projectKey.toUpperCase(), ...visibleProjectsWhere(actor) },
   })
 
   if (!project) {
@@ -158,7 +204,7 @@ async function listTickets(input: ToolInput, userId: string): Promise<ToolResult
   }
 }
 
-async function getTicket(input: ToolInput, userId: string): Promise<ToolResult> {
+async function getTicket(input: ToolInput, actor: ToolActor): Promise<ToolResult> {
   const { key } = input
   const match = key.match(/^([A-Z]+)-(\d+)$/i)
   if (!match) {
@@ -171,10 +217,7 @@ async function getTicket(input: ToolInput, userId: string): Promise<ToolResult> 
   const ticket = await db.ticket.findFirst({
     where: {
       number,
-      project: {
-        key: projectKey.toUpperCase(),
-        members: { some: { userId } },
-      },
+      project: { key: projectKey.toUpperCase(), ...visibleProjectsWhere(actor) },
     },
     include: {
       project: { select: { key: true } },
@@ -207,7 +250,7 @@ async function getTicket(input: ToolInput, userId: string): Promise<ToolResult> 
   return { success: true, result: lines.join('\n') }
 }
 
-async function createTicket(input: ToolInput, userId: string): Promise<ToolResult> {
+async function createTicket(input: ToolInput, actor: ToolActor): Promise<ToolResult> {
   const {
     projectKey,
     title,
@@ -221,12 +264,9 @@ async function createTicket(input: ToolInput, userId: string): Promise<ToolResul
     parent,
   } = input
 
-  // Get project and verify access
+  // The project, if the user can see it
   const project = await db.project.findFirst({
-    where: {
-      key: projectKey.toUpperCase(),
-      members: { some: { userId } },
-    },
+    where: { key: projectKey.toUpperCase(), ...visibleProjectsWhere(actor) },
     include: {
       columns: { orderBy: { order: 'asc' }, take: 1 },
     },
@@ -236,7 +276,7 @@ async function createTicket(input: ToolInput, userId: string): Promise<ToolResul
     return { success: false, result: `Project ${projectKey} not found or access denied` }
   }
 
-  if (!(await isAllowed(requirePermission(userId, project.id, PERMISSIONS.TICKETS_CREATE)))) {
+  if (!(await isAllowed(requirePermission(actor.id, project.id, PERMISSIONS.TICKETS_CREATE)))) {
     return {
       success: false,
       result: `You do not have permission to create tickets in ${project.key}`,
@@ -247,60 +287,38 @@ async function createTicket(input: ToolInput, userId: string): Promise<ToolResul
     return { success: false, result: 'Project has no columns configured' }
   }
 
-  // Build create data. The number and the rank (the bottom of the column)
-  // are allocated in the transaction that inserts the ticket (see below).
-  const data: Omit<Prisma.TicketCreateInput, 'number' | 'order'> = {
-    title,
-    description,
-    type,
-    priority,
-    project: { connect: { id: project.id } },
-    column: { connect: { id: project.columns[0].id } },
-    creator: { connect: { id: userId } },
-  }
-
-  if (storyPoints !== undefined) data.storyPoints = storyPoints
-
-  // Handle assignee
+  // The model names people, sprints, labels and the parent; the ticket API
+  // takes ids. A name that matches nothing is left out, as before.
+  let assigneeId: string | undefined
   if (assignee) {
     const projectMembers = await db.projectMember.findMany({
       where: { projectId: project.id },
       include: { user: { select: { id: true, name: true } } },
     })
     const assigneeLower = assignee.toLowerCase()
-    const assigneeUser = projectMembers.find((m) =>
-      m.user.name.toLowerCase().includes(assigneeLower),
-    )?.user
-    if (assigneeUser) {
-      data.assignee = { connect: { id: assigneeUser.id } }
-    }
+    assigneeId = projectMembers.find((m) => m.user.name.toLowerCase().includes(assigneeLower))?.user
+      .id
   }
 
-  // Handle sprint
+  let sprintId: string | undefined
   if (sprint) {
     const sprints = await db.sprint.findMany({
       where: { projectId: project.id },
     })
     const sprintLower = sprint.toLowerCase()
-    const sprintObj = sprints.find((s) => s.name.toLowerCase() === sprintLower)
-    if (sprintObj) {
-      data.sprint = { connect: { id: sprintObj.id } }
-    }
+    sprintId = sprints.find((s) => s.name.toLowerCase() === sprintLower)?.id
   }
 
-  // Handle labels
+  let labelIds: string[] = []
   if (labels && labels.length > 0) {
     const allLabels = await db.label.findMany({
       where: { projectId: project.id },
     })
     const labelsLower = labels.map((l: string) => l.toLowerCase())
-    const labelObjs = allLabels.filter((l) => labelsLower.includes(l.name.toLowerCase()))
-    if (labelObjs.length > 0) {
-      data.labels = { connect: labelObjs.map((l) => ({ id: l.id })) }
-    }
+    labelIds = allLabels.filter((l) => labelsLower.includes(l.name.toLowerCase())).map((l) => l.id)
   }
 
-  // Handle parent
+  let parentId: string | undefined
   if (parent) {
     const parentMatch = parent.match(/^([A-Z]+)-(\d+)$/i)
     if (parentMatch) {
@@ -312,22 +330,47 @@ async function createTicket(input: ToolInput, userId: string): Promise<ToolResul
           project: { key: parentMatch[1].toUpperCase() },
         },
       })
-      if (parentTicket) {
-        data.parent = { connect: { id: parentTicket.id } }
-      }
+      parentId = parentTicket?.id
     }
   }
 
-  const ticket = await db.$transaction(async (tx) => {
-    const { number, order } = await allocateTicketNumberAndOrder(tx, project.id)
-    return tx.ticket.create({ data: { ...data, number, order } })
-  }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
-  const key = `${project.key}-${ticket.number}`
+  // From here on this is POST /api/projects/<key>/tickets: the same schema,
+  // and the same function for the checks, the insert (number and rank
+  // allocated under the project lock), the activity entry and the event
+  const parsed = createTicketSchema.safeParse({
+    title,
+    description,
+    type,
+    priority,
+    columnId: project.columns[0].id,
+    assigneeId,
+    sprintId,
+    parentId,
+    storyPoints,
+    labelIds,
+  })
+  if (!parsed.success) {
+    const problems = parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+    return { success: false, result: `Invalid ticket: ${problems.join('; ')}` }
+  }
 
-  return { success: true, result: `Created ticket ${key}: ${title}` }
+  const created = await createTicketInProject(actor, project.id, parsed.data)
+  if ('invalid' in created) {
+    return { success: false, result: created.invalid }
+  }
+
+  return {
+    success: true,
+    result: `Created ticket ${project.key}-${created.ticket.number}: ${created.ticket.title}`,
+  }
 }
 
-async function updateTicket(input: ToolInput, userId: string): Promise<ToolResult> {
+/** A column as the activity timeline stores it, to draw its icon and colour. */
+function columnForActivity(column: { name: string; icon: string | null; color: string | null }) {
+  return JSON.stringify({ name: column.name, icon: column.icon, color: column.color })
+}
+
+async function updateTicket(input: ToolInput, actor: ToolActor): Promise<ToolResult> {
   const { key, ...updates } = input
   const match = key.match(/^([A-Z]+)-(\d+)$/i)
   if (!match) {
@@ -340,12 +383,14 @@ async function updateTicket(input: ToolInput, userId: string): Promise<ToolResul
   const ticket = await db.ticket.findFirst({
     where: {
       number,
-      project: {
-        key: projectKey.toUpperCase(),
-        members: { some: { userId } },
-      },
+      project: { key: projectKey.toUpperCase(), ...visibleProjectsWhere(actor) },
     },
-    include: { project: true },
+    include: {
+      project: { select: { key: true } },
+      column: { select: { name: true, icon: true, color: true } },
+      sprint: { select: { name: true } },
+      labels: { select: { id: true } },
+    },
   })
 
   if (!ticket) {
@@ -353,7 +398,9 @@ async function updateTicket(input: ToolInput, userId: string): Promise<ToolResul
   }
 
   if (
-    !(await isAllowed(requireTicketPermission(userId, ticket.projectId, ticket.creatorId, 'edit')))
+    !(await isAllowed(
+      requireTicketPermission(actor.id, ticket.projectId, ticket.creatorId, 'edit'),
+    ))
   ) {
     return {
       success: false,
@@ -366,24 +413,47 @@ async function updateTicket(input: ToolInput, userId: string): Promise<ToolResul
   // A status change goes through the position rule, not through `data`
   let moveToColumnId: string | null = null
 
+  // The ticket before and after, field by field as the activity timeline
+  // names them, to log what really changed (see PATCH tickets/[ticketId])
+  const before: Record<string, unknown> = {
+    title: ticket.title,
+    description: ticket.description,
+    type: ticket.type,
+    priority: ticket.priority,
+    storyPoints: ticket.storyPoints,
+    resolution: ticket.resolution,
+    columnId: ticket.columnId,
+    assigneeId: ticket.assigneeId,
+    sprintId: ticket.sprintId,
+    labels: ticket.labels.map((l) => l.id).sort(),
+  }
+  const after: Record<string, unknown> = {}
+  let newColumn: { name: string; icon: string | null; color: string | null } | null = null
+  let newSprintName: string | null = null
+
   if (updates.title) {
     data.title = updates.title
+    after.title = updates.title
     changes.push(`title → "${updates.title}"`)
   }
   if (updates.description !== undefined) {
     data.description = updates.description
+    after.description = updates.description
     changes.push('description updated')
   }
   if (updates.type) {
     data.type = updates.type
+    after.type = updates.type
     changes.push(`type → ${updates.type}`)
   }
   if (updates.priority) {
     data.priority = updates.priority
+    after.priority = updates.priority
     changes.push(`priority → ${updates.priority}`)
   }
   if (updates.storyPoints !== undefined) {
     data.storyPoints = updates.storyPoints
+    after.storyPoints = updates.storyPoints
     changes.push(`points → ${updates.storyPoints ?? 'none'}`)
   }
   if (updates.resolution !== undefined) {
@@ -393,6 +463,7 @@ async function updateTicket(input: ToolInput, userId: string): Promise<ToolResul
     } else {
       data.resolvedAt = null
     }
+    after.resolution = updates.resolution
     changes.push(`resolution → ${updates.resolution ?? 'none'}`)
   }
 
@@ -405,6 +476,8 @@ async function updateTicket(input: ToolInput, userId: string): Promise<ToolResul
     const column = columns.find((c) => c.name.toLowerCase() === columnLower)
     if (column) {
       if (column.id !== ticket.columnId) moveToColumnId = column.id
+      after.columnId = column.id
+      newColumn = column
       changes.push(`status → ${column.name}`)
     }
   }
@@ -413,6 +486,7 @@ async function updateTicket(input: ToolInput, userId: string): Promise<ToolResul
   if (updates.assignee !== undefined) {
     if (updates.assignee === null) {
       data.assignee = { disconnect: true }
+      after.assigneeId = null
       changes.push('assignee → none')
     } else {
       const projectMembers = await db.projectMember.findMany({
@@ -425,6 +499,7 @@ async function updateTicket(input: ToolInput, userId: string): Promise<ToolResul
       )?.user
       if (assigneeUser) {
         data.assignee = { connect: { id: assigneeUser.id } }
+        after.assigneeId = assigneeUser.id
         changes.push(`assignee → ${assigneeUser.name}`)
       }
     }
@@ -434,6 +509,7 @@ async function updateTicket(input: ToolInput, userId: string): Promise<ToolResul
   if (updates.sprint !== undefined) {
     if (updates.sprint === null) {
       data.sprint = { disconnect: true }
+      after.sprintId = null
       changes.push('sprint → backlog')
     } else {
       const sprints = await db.sprint.findMany({
@@ -443,6 +519,8 @@ async function updateTicket(input: ToolInput, userId: string): Promise<ToolResul
       const sprintObj = sprints.find((s) => s.name.toLowerCase() === sprintLower)
       if (sprintObj) {
         data.sprint = { connect: { id: sprintObj.id } }
+        after.sprintId = sprintObj.id
+        newSprintName = sprintObj.name
         changes.push(`sprint → ${sprintObj.name}`)
       }
     }
@@ -456,26 +534,69 @@ async function updateTicket(input: ToolInput, userId: string): Promise<ToolResul
     const labelsLower = updates.labels.map((l: string) => l.toLowerCase())
     const labelObjs = allLabels.filter((l) => labelsLower.includes(l.name.toLowerCase()))
     data.labels = { set: labelObjs.map((l) => ({ id: l.id })) }
+    after.labels = labelObjs.map((l) => l.id).sort()
     changes.push(`labels → ${labelObjs.map((l) => l.name).join(', ') || 'none'}`)
   }
 
-  if (Object.keys(data).length === 0 && moveToColumnId === null && changes.length === 0) {
+  // Only what differs from the ticket as it is. Nothing differs: nothing is
+  // written, logged or announced.
+  const fieldChanges = computeTicketChanges(before, after)
+  if (fieldChanges.length === 0) {
     return { success: true, result: 'No changes to apply' }
   }
 
   if (moveToColumnId !== null) {
     // To the bottom of the new column, with the other changes in one transaction
     await moveTicketToColumn(db, ticket.projectId, ticket.id, moveToColumnId, data)
-  } else if (Object.keys(data).length > 0) {
+  } else {
     await db.ticket.update({ where: { id: ticket.id }, data })
   }
+
+  // The activity timeline, in the shapes the ticket route stores: the column
+  // with its icon and colour, the assignee by id, the sprint by name
+  const activityChanges: FieldChange[] = fieldChanges.map((change) => {
+    if (change.field === 'columnId' && newColumn) {
+      return {
+        field: 'status',
+        oldValue: columnForActivity(ticket.column),
+        newValue: columnForActivity(newColumn),
+      }
+    }
+    if (change.field === 'assigneeId') {
+      return { field: 'assignee', oldValue: change.oldValue, newValue: change.newValue }
+    }
+    if (change.field === 'sprintId') {
+      return { field: 'sprint', oldValue: ticket.sprint?.name ?? null, newValue: newSprintName }
+    }
+    return change
+  })
+  await logBatchChanges(
+    ticket.id,
+    actor.id,
+    activityChanges,
+    activityChanges.length > 1 ? createActivityGroupId() : undefined,
+    actor,
+  )
+
+  // Tell the project's open boards. No tab id: no tab made this change itself,
+  // so every tab, the chatting one included, has to fetch the ticket.
+  projectEvents.emitTicketEvent({
+    type: getTicketUpdateEventType(
+      moveToColumnId !== null,
+      fieldChanges.some((change) => change.field === 'sprintId'),
+    ),
+    projectId: ticket.projectId,
+    ticketId: ticket.id,
+    userId: actor.id,
+    timestamp: Date.now(),
+  })
 
   return { success: true, result: `Updated ${key}: ${changes.join(', ')}` }
 }
 
-async function listProjects(userId: string): Promise<ToolResult> {
+async function listProjects(actor: ToolActor): Promise<ToolResult> {
   const projects = await db.project.findMany({
-    where: { members: { some: { userId } } },
+    where: visibleProjectsWhere(actor),
     include: {
       _count: { select: { tickets: true, members: true } },
     },
@@ -493,14 +614,11 @@ async function listProjects(userId: string): Promise<ToolResult> {
   return { success: true, result: `Found ${projects.length} project(s):\n${lines.join('\n')}` }
 }
 
-async function getProject(input: ToolInput, userId: string): Promise<ToolResult> {
+async function getProject(input: ToolInput, actor: ToolActor): Promise<ToolResult> {
   const { key } = input
 
   const project = await db.project.findFirst({
-    where: {
-      key: key.toUpperCase(),
-      members: { some: { userId } },
-    },
+    where: { key: key.toUpperCase(), ...visibleProjectsWhere(actor) },
     include: {
       columns: { orderBy: { order: 'asc' }, select: { name: true } },
       labels: { select: { name: true } },
@@ -529,14 +647,11 @@ async function getProject(input: ToolInput, userId: string): Promise<ToolResult>
   return { success: true, result: lines.join('\n') }
 }
 
-async function listSprints(input: ToolInput, userId: string): Promise<ToolResult> {
+async function listSprints(input: ToolInput, actor: ToolActor): Promise<ToolResult> {
   const { projectKey, status } = input
 
   const project = await db.project.findFirst({
-    where: {
-      key: projectKey.toUpperCase(),
-      members: { some: { userId } },
-    },
+    where: { key: projectKey.toUpperCase(), ...visibleProjectsWhere(actor) },
   })
 
   if (!project) {
@@ -567,14 +682,11 @@ async function listSprints(input: ToolInput, userId: string): Promise<ToolResult
   return { success: true, result: `Found ${sprints.length} sprint(s):\n${lines.join('\n')}` }
 }
 
-async function listLabels(input: ToolInput, userId: string): Promise<ToolResult> {
+async function listLabels(input: ToolInput, actor: ToolActor): Promise<ToolResult> {
   const { projectKey } = input
 
   const project = await db.project.findFirst({
-    where: {
-      key: projectKey.toUpperCase(),
-      members: { some: { userId } },
-    },
+    where: { key: projectKey.toUpperCase(), ...visibleProjectsWhere(actor) },
   })
 
   if (!project) {

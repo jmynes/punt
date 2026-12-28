@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { Prisma } from '@/generated/prisma/client'
-import { isRecordNotFoundError, recordNotFoundResponse } from '@/lib/api-utils'
+import { handleApiError } from '@/lib/api-utils'
 import {
   requireAuth,
   requireMembership,
@@ -129,19 +129,7 @@ export async function GET(
       },
     })
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message === 'Project not found') {
-        return NextResponse.json({ error: 'Project not found' }, { status: 404 })
-      }
-      if (error.message.startsWith('Forbidden:')) {
-        return NextResponse.json({ error: error.message }, { status: 403 })
-      }
-    }
-    console.error('Failed to fetch repository config:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'fetch repository config')
   }
 }
 
@@ -254,20 +242,6 @@ export async function PATCH(
       },
     })
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message === 'Project not found') {
-        return NextResponse.json({ error: 'Project not found' }, { status: 404 })
-      }
-      if (error.message.startsWith('Forbidden:')) {
-        return NextResponse.json({ error: error.message }, { status: 403 })
-      }
-    }
-    // The row was deleted by another request after it was looked up
-    if (isRecordNotFoundError(error)) return recordNotFoundResponse()
-    console.error('Failed to update repository config:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'update repository config')
   }
 }

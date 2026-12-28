@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ForbiddenError } from '@/lib/api-errors'
 import { PATCH } from '../password/route'
 
 // Mock dependencies
@@ -90,7 +91,8 @@ describe('Password Change API - Authentication', () => {
   })
 
   it('should reject disabled accounts', async () => {
-    mockRequireAuth.mockRejectedValue(new Error('Account disabled'))
+    // What requireAuth() throws for a disabled account
+    mockRequireAuth.mockRejectedValue(new ForbiddenError('Account disabled'))
 
     const response = await PATCH(
       createRequest({

@@ -3,8 +3,11 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeEventSource } from '@/__tests__/utils/fake-event-source'
+import { activityKeys } from '@/hooks/queries/use-activity'
+import { commentKeys } from '@/hooks/queries/use-comments'
 import { availableUserKeys, memberKeys } from '@/hooks/queries/use-members'
 import { projectKeys, useProjects } from '@/hooks/queries/use-projects'
+import { ticketKeys } from '@/hooks/queries/use-tickets'
 import { permissionKeys } from '@/hooks/use-permissions'
 import { getDataProvider } from '@/lib/data-provider'
 import {
@@ -450,31 +453,162 @@ describe('useRealtimeUsers', () => {
     })
   })
 
-  describe('events that already propagated', () => {
-    it('refreshes the session when a profile name or avatar changes', () => {
+  describe('a profile change (name, avatar) of somebody the user works with', () => {
+    const summary = (id: string, name: string) => ({
+      id,
+      username: id,
+      name,
+      email: null,
+      avatar: null,
+      avatarColor: null,
+    })
+    const member = (projectId: string, userId: string) => ({
+      id: `${projectId}-${userId}`,
+      userId,
+      projectId,
+      roleId: 'role-1',
+      user: summary(userId, userId),
+      role: { id: 'role-1', name: 'Member', position: 2 },
+    })
+    const ticket = (id: string, creatorId: string, assigneeId: string | null) => ({
+      id,
+      title: id,
+      creator: summary(creatorId, creatorId),
+      assignee: assigneeId ? summary(assigneeId, assigneeId) : null,
+      watchers: [],
+    })
+
+    /** Cache what a tab that has visited two projects holds. */
+    function seedCaches(client: QueryClient) {
+      // Project P: the renamed user is a member, an assignee and a commenter
+      client.setQueryData(memberKeys.byProject(P), [member(P, ME), member(P, SOMEONE_ELSE)])
+      client.setQueryData(['project', P, 'members'], [summary(ME, ME), summary(SOMEONE_ELSE, 'x')])
+      client.setQueryData(ticketKeys.byProject(P), [
+        ticket('t1', ME, SOMEONE_ELSE),
+        ticket('t2', ME, null),
+      ])
+      client.setQueryData(commentKeys.forTicket(P, 't2'), [
+        { id: 'c1', content: 'hello', author: summary(SOMEONE_ELSE, 'x') },
+      ])
+      client.setQueryData(activityKeys.forTicket(P, 't2'), {
+        pages: [{ entries: [{ id: 'a1', action: 'created', user: summary(SOMEONE_ELSE, 'x') }] }],
+        pageParams: [undefined],
+      })
+      // Project p2: the renamed user does not appear anywhere
+      client.setQueryData(memberKeys.byProject('p2'), [member('p2', ME), member('p2', 'u3')])
+      client.setQueryData(['project', 'p2', 'members'], [summary(ME, ME), summary('u3', 'u3')])
+      client.setQueryData(ticketKeys.byProject('p2'), [ticket('t9', ME, 'u3')])
+      client.setQueryData(commentKeys.forTicket(P, 't1'), [
+        { id: 'c2', content: 'hello', author: summary(ME, ME) },
+      ])
+      // Nothing about people
+      client.setQueryData(projectKeys.all, [project])
+    }
+
+    const SHOWING_THE_USER = [
+      memberKeys.byProject(P),
+      ['project', P, 'members'],
+      ticketKeys.byProject(P),
+      commentKeys.forTicket(P, 't2'),
+      activityKeys.forTicket(P, 't2'),
+    ]
+    const NOT_SHOWING_THE_USER = [
+      memberKeys.byProject('p2'),
+      ['project', 'p2', 'members'],
+      ticketKeys.byProject('p2'),
+      commentKeys.forTicket(P, 't1'),
+      projectKeys.all,
+    ]
+    const stale = (client: QueryClient, keys: ReadonlyArray<readonly unknown[]>) =>
+      keys.filter((queryKey) => client.getQueryState(queryKey)?.isInvalidated)
+
+    it.each<[string, Record<string, unknown>]>([
+      ['a new name', { name: 'New Name' }],
+      ['a new avatar', { avatar: '/uploads/avatars/new.webp' }],
+      ['a removed avatar', { avatar: null }],
+      ['a new avatar colour', { avatarColor: '#112233' }],
+    ])('%s refetches the queries that show that user, and only those', (_label, changes) => {
+      const { source, queryClient } = connect()
+      seedCaches(queryClient)
+
+      act(() => source.emit(userEvent(SOMEONE_ELSE, changes)))
+
+      expect(stale(queryClient, SHOWING_THE_USER)).toEqual(SHOWING_THE_USER)
+      expect(stale(queryClient, NOT_SHOWING_THE_USER)).toEqual([])
+    })
+
+    it('refetches nothing for a change that is not shown with the user', () => {
+      const { source, queryClient } = connect()
+      seedCaches(queryClient)
+
+      act(() => source.emit(userEvent(SOMEONE_ELSE, { totpEnabled: true })))
+      act(() => source.emit(userEvent(SOMEONE_ELSE, { isSystemAdmin: true })))
+
+      expect(stale(queryClient, [...SHOWING_THE_USER, ...NOT_SHOWING_THE_USER])).toEqual([])
+    })
+
+    it("does not refresh the session for another user's name or avatar", () => {
       const { source } = connect()
 
       act(() => source.emit(userEvent(SOMEONE_ELSE, { name: 'New Name' })))
+      act(() => source.emit(userEvent(SOMEONE_ELSE, { avatar: '/uploads/avatars/new.webp' })))
+      act(() => source.emit(userEvent(SOMEONE_ELSE, { avatarColor: '#112233' })))
 
-      expect(updateSession).toHaveBeenCalledTimes(1)
+      expect(updateSession).not.toHaveBeenCalled()
     })
 
-    it("patches the admin user list cache with another user's changes", () => {
+    it.each<[string, Record<string, unknown>]>([
+      ['name', { name: 'New Name' }],
+      ['avatar', { avatar: null }],
+      ['avatar colour', { avatarColor: '#112233' }],
+    ])(
+      "refreshes the session for the current user's own %s, changed in another tab",
+      (_label, changes) => {
+        const { source, queryClient } = connect()
+        seedCaches(queryClient)
+
+        act(() => source.emit(userEvent(ME, changes)))
+
+        expect(updateSession).toHaveBeenCalledTimes(1)
+        // ...and the lists that show the current user
+        expect(stale(queryClient, [memberKeys.byProject('p2')])).toEqual([
+          memberKeys.byProject('p2'),
+        ])
+      },
+    )
+
+    it('refetches the lists in the tab that made the change, which nothing else updates', () => {
+      const { source, queryClient } = connect()
+      seedCaches(queryClient)
+
+      act(() => source.emit({ ...userEvent(ME, { name: 'New Name' }), tabId: getTabId() }))
+
+      expect(stale(queryClient, [memberKeys.byProject(P)])).toEqual([memberKeys.byProject(P)])
+      // That tab already refreshed its own session
+      expect(updateSession).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('the admin user list', () => {
+    it("is patched in place with another user's changes", () => {
       const { source, queryClient } = connect()
       queryClient.setQueryData(
         ['admin', 'users', {}],
         [
-          { id: SOMEONE_ELSE, isActive: true },
-          { id: 'u3', isActive: true },
+          { id: SOMEONE_ELSE, isActive: true, name: 'Old', avatar: null },
+          { id: 'u3', isActive: true, name: 'Three', avatar: null },
         ],
       )
 
       act(() => source.emit(userEvent(SOMEONE_ELSE, { isActive: false })))
+      act(() => source.emit(userEvent(SOMEONE_ELSE, { name: 'New', avatar: '/a.webp' })))
 
       expect(queryClient.getQueryData(['admin', 'users', {}])).toEqual([
-        { id: SOMEONE_ELSE, isActive: false },
-        { id: 'u3', isActive: true },
+        { id: SOMEONE_ELSE, isActive: false, name: 'New', avatar: '/a.webp' },
+        { id: 'u3', isActive: true, name: 'Three', avatar: null },
       ])
+      // Patched, so it is not fetched again
+      expect(queryClient.getQueryState(['admin', 'users', {}])?.isInvalidated).toBe(false)
     })
   })
 })
