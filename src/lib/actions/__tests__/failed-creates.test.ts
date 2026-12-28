@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMockTicket } from '@/__tests__/utils/mocks'
+import { TicketBatchError } from '@/lib/data-provider'
 import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
 import { useSelectionStore } from '@/stores/selection-store'
 import { useUIStore } from '@/stores/ui-store'
-import type { TicketWithRelations } from '@/types'
 import { discardFailedCreates } from '../failed-creates'
 
 vi.mock('@/lib/toast', () => ({
@@ -21,22 +21,14 @@ function boardIds() {
     .flatMap((c) => c.tickets.map((t) => t.id))
 }
 
-/** The server's answer when only the given optimistic tickets were saved. */
-function savedOnly(...optimisticIds: string[]) {
-  const map = new Map<string, TicketWithRelations>()
-  for (const id of optimisticIds) {
-    map.set(id, createMockTicket({ id: `server-${id}`, columnId: 'col-1' }))
-  }
-  return map
-}
-
 describe('discardFailedCreates', () => {
+  const optimistic = OPTIMISTIC_IDS.map((id, i) =>
+    createMockTicket({ id, number: i + 2, columnId: 'col-1', title: `Copy ${i + 1}` }),
+  )
+
   beforeEach(() => {
     vi.clearAllMocks()
     const existing = createMockTicket({ id: 'existing', number: 1, columnId: 'col-1' })
-    const optimistic = OPTIMISTIC_IDS.map((id, i) =>
-      createMockTicket({ id, number: i + 2, columnId: 'col-1' }),
-    )
     useBoardStore.setState({
       projects: {
         [PROJECT_ID]: [
@@ -51,150 +43,99 @@ describe('discardFailedCreates', () => {
       },
       _hasHydrated: true,
     })
-    useSelectionStore.setState({ selectedTicketIds: new Set(OPTIMISTIC_IDS), copiedTicketIds: [] })
+    useSelectionStore.setState({
+      selectedTicketIds: new Set(['existing', ...OPTIMISTIC_IDS]),
+      copiedTicketIds: [],
+    })
     useUIStore.setState({ activeTicketId: null })
   })
 
-  it('does nothing when every ticket was saved', () => {
-    const failed = discardFailedCreates({
-      projectId: PROJECT_ID,
-      optimisticIds: OPTIMISTIC_IDS,
-      serverTickets: savedOnly(...OPTIMISTIC_IDS),
-      verb: 'pasted',
-      optimisticToastId: 'toast-1',
-    })
-
-    expect(failed).toBe(0)
-    expect(boardIds()).toEqual(['existing', ...OPTIMISTIC_IDS])
-    expect(showToast.error).not.toHaveBeenCalled()
-    expect(showToast.dismiss).not.toHaveBeenCalled()
-  })
-
-  it('removes the rows of the tickets that were not saved and keeps the others', () => {
-    const failed = discardFailedCreates({
-      projectId: PROJECT_ID,
-      optimisticIds: OPTIMISTIC_IDS,
-      serverTickets: savedOnly('temp-a', 'temp-c'),
-      verb: 'pasted',
-    })
-
-    expect(failed).toBe(2)
-    expect(boardIds()).toEqual(['existing', 'temp-a', 'temp-c'])
-  })
-
-  it('tells the user how many of the tickets failed', () => {
+  const discard = (overrides: Partial<Parameters<typeof discardFailedCreates>[0]> = {}) =>
     discardFailedCreates({
       projectId: PROJECT_ID,
-      optimisticIds: OPTIMISTIC_IDS,
-      serverTickets: savedOnly('temp-a', 'temp-c'),
+      tickets: optimistic,
       verb: 'pasted',
+      error: new Error('boom'),
+      ...overrides,
     })
+
+  it('removes every optimistic row, since a failed batch saved nothing', () => {
+    discard()
+
+    expect(boardIds()).toEqual(['existing'])
+  })
+
+  it('tells the user that none of the tickets were saved, with the reason', () => {
+    discard({ error: new Error('Internal server error') })
 
     expect(showToast.error).toHaveBeenCalledTimes(1)
-    expect(showToast.error).toHaveBeenCalledWith(
-      '2 of 4 tickets could not be pasted',
-      expect.objectContaining({ description: expect.stringContaining('removed') }),
-    )
+    const [title, options] = vi.mocked(showToast.error).mock.calls[0]
+    expect(title).toBe('4 tickets could not be pasted')
+    expect(options?.description).toContain('Internal server error')
+    expect(options?.description).toContain('None of them was saved')
   })
 
-  it('uses the given verb in the message', () => {
-    discardFailedCreates({
-      projectId: PROJECT_ID,
-      optimisticIds: OPTIMISTIC_IDS,
-      serverTickets: savedOnly('temp-a'),
-      verb: 'restored',
-    })
+  it('uses the given verb and the singular for a single ticket', () => {
+    discard({ tickets: [optimistic[0]], verb: 'restored' })
 
-    expect(showToast.error).toHaveBeenCalledWith(
-      '3 of 4 tickets could not be restored',
-      expect.anything(),
-    )
+    const [title, options] = vi.mocked(showToast.error).mock.calls[0]
+    expect(title).toBe('Ticket could not be restored')
+    expect(options?.description).toContain('It was not saved')
   })
 
-  it('says so when none of several tickets were saved', () => {
-    const failed = discardFailedCreates({
-      projectId: PROJECT_ID,
-      optimisticIds: OPTIMISTIC_IDS,
-      serverTickets: new Map(),
-      verb: 'pasted',
-    })
+  it('names the ticket the server refused', () => {
+    discard({ error: new TicketBatchError('Assignee must be a project member', 2) })
 
-    expect(failed).toBe(4)
-    expect(boardIds()).toEqual(['existing'])
-    expect(showToast.error).toHaveBeenCalledWith(
-      'None of the 4 tickets could be pasted',
-      expect.anything(),
-    )
+    const [, options] = vi.mocked(showToast.error).mock.calls[0]
+    expect(options?.description).toContain('"Copy 3"')
+    expect(options?.description).toContain('Assignee must be a project member')
   })
 
-  it('uses the singular for a single ticket', () => {
-    discardFailedCreates({
-      projectId: PROJECT_ID,
-      optimisticIds: ['temp-a'],
-      serverTickets: new Map(),
-      verb: 'pasted',
-    })
+  it('tells the user how to try again when given a hint', () => {
+    discard({ retryHint: 'Press Ctrl+Z to try again.' })
 
-    expect(showToast.error).toHaveBeenCalledWith('Ticket could not be pasted', expect.anything())
+    const [, options] = vi.mocked(showToast.error).mock.calls[0]
+    expect(options?.description).toContain('Press Ctrl+Z to try again.')
+  })
+
+  it('falls back to a generic reason when the error carries no message', () => {
+    discard({ error: undefined })
+
+    const [, options] = vi.mocked(showToast.error).mock.calls[0]
+    expect(options?.description).toContain('The request failed')
   })
 
   it('takes back the toast that announced success', () => {
-    discardFailedCreates({
-      projectId: PROJECT_ID,
-      optimisticIds: OPTIMISTIC_IDS,
-      serverTickets: savedOnly('temp-a'),
-      verb: 'pasted',
-      optimisticToastId: 'toast-1',
-    })
+    discard({ optimisticToastId: 'pasted-toast' })
 
-    expect(showToast.dismiss).toHaveBeenCalledWith('toast-1')
+    expect(showToast.dismiss).toHaveBeenCalledWith('pasted-toast')
   })
 
   it('never dismisses every toast when it was given no toast to take back', () => {
-    discardFailedCreates({
-      projectId: PROJECT_ID,
-      optimisticIds: OPTIMISTIC_IDS,
-      serverTickets: savedOnly('temp-a'),
-      verb: 'pasted',
-    })
+    discard()
 
     expect(showToast.dismiss).not.toHaveBeenCalled()
   })
 
-  it('deselects the removed tickets and leaves the saved ones selected', () => {
-    discardFailedCreates({
-      projectId: PROJECT_ID,
-      optimisticIds: OPTIMISTIC_IDS,
-      serverTickets: savedOnly('temp-a', 'temp-c'),
-      verb: 'pasted',
-    })
+  it('deselects the removed tickets and leaves other tickets selected', () => {
+    discard()
 
-    expect([...useSelectionStore.getState().selectedTicketIds].sort()).toEqual(['temp-a', 'temp-c'])
+    expect([...useSelectionStore.getState().selectedTicketIds]).toEqual(['existing'])
   })
 
   it('closes the drawer when it shows a removed ticket', () => {
     useUIStore.setState({ activeTicketId: 'temp-b' })
 
-    discardFailedCreates({
-      projectId: PROJECT_ID,
-      optimisticIds: OPTIMISTIC_IDS,
-      serverTickets: savedOnly('temp-a'),
-      verb: 'pasted',
-    })
+    discard()
 
     expect(useUIStore.getState().activeTicketId).toBeNull()
   })
 
-  it('leaves the drawer open when it shows a saved ticket', () => {
-    useUIStore.setState({ activeTicketId: 'temp-a' })
+  it('leaves the drawer open when it shows another ticket', () => {
+    useUIStore.setState({ activeTicketId: 'existing' })
 
-    discardFailedCreates({
-      projectId: PROJECT_ID,
-      optimisticIds: OPTIMISTIC_IDS,
-      serverTickets: savedOnly('temp-a'),
-      verb: 'pasted',
-    })
+    discard()
 
-    expect(useUIStore.getState().activeTicketId).toBe('temp-a')
+    expect(useUIStore.getState().activeTicketId).toBe('existing')
   })
 })

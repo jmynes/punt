@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { demoStorage } from '../demo-storage'
 
 // The shared test setup replaces global.localStorage with a non-persisting
@@ -100,6 +100,54 @@ describe('tickets', () => {
     expect(t2.number).toBe(t1.number + 1)
     expect(t2.order).toBe(t1.order + 1)
     expect(demoStorage.getTicket(PROJECT_ID, t1.id)?.title).toBe('A')
+  })
+
+  it('gives tickets created in the same millisecond distinct ids', () => {
+    const colId = demoStorage.getColumns(PROJECT_ID)[0].id
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_766_000_000_000)
+    try {
+      const created = ['A', 'B', 'C', 'D'].map((title) =>
+        demoStorage.createTicket(PROJECT_ID, colId, { title }),
+      )
+
+      expect(new Set(created.map((t) => t.id)).size).toBe(4)
+      // Each is stored and found under its own id
+      for (const ticket of created) {
+        expect(demoStorage.getTicket(PROJECT_ID, ticket.id)?.title).toBe(ticket.title)
+      }
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it('never reuses the number of a deleted ticket, even the highest one', () => {
+    const colId = demoStorage.getColumns(PROJECT_ID)[0].id
+    const a = demoStorage.createTicket(PROJECT_ID, colId, { title: 'A' })
+    demoStorage.deleteTicket(PROJECT_ID, a.id)
+
+    const b = demoStorage.createTicket(PROJECT_ID, colId, { title: 'B' })
+
+    expect(b.number).toBe(a.number + 1)
+  })
+
+  it('restores a deleted ticket under its own id and number', () => {
+    const colId = demoStorage.getColumns(PROJECT_ID)[0].id
+    const a = demoStorage.createTicket(PROJECT_ID, colId, { title: 'A' })
+    const b = demoStorage.createTicket(PROJECT_ID, colId, { title: 'B' })
+    demoStorage.deleteTicket(PROJECT_ID, a.id)
+
+    const restored = demoStorage.createTicket(
+      PROJECT_ID,
+      colId,
+      { title: 'A', createdAt: a.createdAt },
+      { id: a.id, number: a.number },
+    )
+
+    expect(restored.id).toBe(a.id)
+    expect(restored.number).toBe(a.number)
+    expect(restored.createdAt).toEqual(a.createdAt)
+    // The restore did not spend a number
+    expect(demoStorage.createTicket(PROJECT_ID, colId, { title: 'C' }).number).toBe(b.number + 1)
   })
 
   it('getTicket returns null for an unknown id and revives dates', () => {

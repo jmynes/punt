@@ -591,6 +591,59 @@ describe('Database Backup Comprehensiveness', () => {
       expect((await db.project.findUnique({ where: { id: project.id } }))?.nextSprintNumber).toBe(3)
     })
 
+    it('should preserve the next ticket number across export and import', async () => {
+      // Tickets 4..6 were deleted: the counter is past the highest number in use
+      const project = await db.project.create({
+        data: { ...createTestProject(), nextTicketNumber: 7 },
+      })
+      const column = await db.column.create({ data: createTestColumn(project.id) })
+      await db.ticket.create({ data: createTestTicket(project.id, column.id, { number: 3 }) })
+
+      const data = await exportDatabase()
+      expect(data.projects[0].nextTicketNumber).toBe(7)
+      await cleanupTestData()
+      // As the import routes do: only fields the backup schema knows survive
+      await importDatabase(ExportDataSchema.parse(data))
+
+      const importedProject = await db.project.findUnique({ where: { id: project.id } })
+      expect(importedProject?.nextTicketNumber).toBe(7)
+    })
+
+    it('should set the next ticket number when importing a backup made before it existed', async () => {
+      const project = await db.project.create({ data: createTestProject() })
+      const column = await db.column.create({ data: createTestColumn(project.id) })
+      await db.ticket.create({ data: createTestTicket(project.id, column.id, { number: 2 }) })
+      await db.ticket.create({ data: createTestTicket(project.id, column.id, { number: 9 }) })
+      const empty = await db.project.create({
+        data: createTestProject({ key: 'EMPTY', name: 'Empty' }),
+      })
+
+      const data = await exportDatabase()
+      // An older backup does not have the field
+      for (const p of data.projects) delete (p as { nextTicketNumber?: unknown }).nextTicketNumber
+      await cleanupTestData()
+      await importDatabase(data)
+
+      expect((await db.project.findUnique({ where: { id: project.id } }))?.nextTicketNumber).toBe(
+        10,
+      )
+      expect((await db.project.findUnique({ where: { id: empty.id } }))?.nextTicketNumber).toBe(1)
+    })
+
+    it('should raise a next ticket number that the backup has below a number in use', async () => {
+      const project = await db.project.create({
+        data: { ...createTestProject(), nextTicketNumber: 2 },
+      })
+      const column = await db.column.create({ data: createTestColumn(project.id) })
+      await db.ticket.create({ data: createTestTicket(project.id, column.id, { number: 5 }) })
+
+      const data = await exportDatabase()
+      await cleanupTestData()
+      await importDatabase(data)
+
+      expect((await db.project.findUnique({ where: { id: project.id } }))?.nextTicketNumber).toBe(6)
+    })
+
     it('should preserve parent-child ticket relationships (subtasks)', async () => {
       const project = await db.project.create({ data: createTestProject() })
       const column = await db.column.create({ data: createTestColumn(project.id) })

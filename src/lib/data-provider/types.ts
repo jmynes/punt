@@ -57,6 +57,36 @@ export interface CreateTicketInput {
   parentId?: string | null
   // For undo/restore operations - preserve original creation timestamp
   createdAt?: Date | string | null
+  watcherIds?: string[]
+}
+
+/**
+ * Identity of a deleted ticket that is being brought back. The ticket returns
+ * under the id and number it had, so its key stays the same.
+ */
+export interface RestoreTicketIdentity {
+  id: string
+  number: number
+}
+
+/** One ticket of a batch: a new ticket, or a deleted one to restore. */
+export interface CreateTicketsItem extends CreateTicketInput {
+  restore?: RestoreTicketIdentity
+}
+
+/**
+ * A batch of tickets was not created. Batches are all-or-nothing, so none of
+ * its tickets exist. The message comes from the server and can be shown.
+ */
+export class TicketBatchError extends Error {
+  /** Position in the batch of the ticket that was refused, when it was one ticket's fault */
+  readonly index?: number
+
+  constructor(message: string, index?: number) {
+    super(message)
+    this.name = 'TicketBatchError'
+    this.index = index
+  }
 }
 
 export interface UpdateTicketInput {
@@ -252,6 +282,11 @@ export interface DataProvider {
   getTicket(projectId: string, ticketId: string): Promise<TicketWithRelations | null>
   searchTickets(projectId: string, params: SearchTicketsParams): Promise<TicketWithRelations[]>
   createTicket(projectId: string, data: CreateTicketInput): Promise<TicketWithRelations>
+  /**
+   * Create several tickets together: all of them or none. They are numbered
+   * and returned in the order given. Throws `TicketBatchError` when refused.
+   */
+  createTickets(projectId: string, tickets: CreateTicketsItem[]): Promise<TicketWithRelations[]>
   updateTicket(
     projectId: string,
     ticketId: string,
