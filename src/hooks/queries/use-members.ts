@@ -94,10 +94,21 @@ interface UpdateMemberData {
   overrides?: Permission[] | null
 }
 
+interface UpdateMemberOptions {
+  /**
+   * Show the generic "Member updated" toast on success (default). Pass false
+   * when the caller announces the change itself, e.g. with an undo hint.
+   */
+  successToast?: boolean
+}
+
 /**
  * Update a member's role or overrides
  */
-export function useUpdateMember(projectId: string) {
+export function useUpdateMember(
+  projectId: string,
+  { successToast = true }: UpdateMemberOptions = {},
+) {
   const queryClient = useQueryClient()
 
   return useMutation({
@@ -121,7 +132,7 @@ export function useUpdateMember(projectId: string) {
       return res.json() as Promise<MemberDetails>
     },
     onSuccess: (_data, variables) => {
-      showToast.success('Member updated')
+      if (successToast) showToast.success('Member updated')
       queryClient.invalidateQueries({ queryKey: memberKeys.byProject(projectId) })
       queryClient.invalidateQueries({
         queryKey: memberKeys.single(projectId, variables.memberId),

@@ -549,7 +549,7 @@ export function ColorPickerBody({
       {/* Custom saved colors */}
       {customColors.length > 0 && (
         <div>
-          <div className="text-xs text-zinc-500 mb-1.5">Saved</div>
+          <div className="text-xs text-zinc-500 mb-1.5">Swatches</div>
           <div className="flex flex-wrap gap-2">
             {customColors.map((color) => (
               <div key={color} className="relative group/swatch">
@@ -590,7 +590,7 @@ export function ColorPickerBody({
         style={{ height: '160px' }}
       />
 
-      {/* Hex input with preview and save to swatches */}
+      {/* Hex input with preview and add to swatches */}
       <div className="flex items-center gap-2">
         <div
           className="h-8 w-8 rounded-md border border-zinc-700 shrink-0"
@@ -620,10 +620,11 @@ export function ColorPickerBody({
           className="border-zinc-700 hover:bg-zinc-800 shrink-0 gap-1.5"
           onClick={handleSaveColor}
           disabled={isDisabled || isCurrentColorSaved || !/^#[0-9A-Fa-f]{6}$/i.test(currentColor)}
-          title={isCurrentColorSaved ? 'Already in swatches' : 'Save to swatches'}
+          title={isCurrentColorSaved ? 'Already in swatches' : 'Add this color to your swatches'}
         >
           <Plus className="h-3.5 w-3.5" />
-          <span className="text-xs">Save</span>
+          {/* Not "Save": hosts put their own save action next to the picker */}
+          <span className="text-xs">Add swatch</span>
         </Button>
       </div>
 
