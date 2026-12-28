@@ -1,0 +1,184 @@
+/**
+ * Integration tests for the project memberships that "Make admin" creates,
+ * and for undoing them (real test database, auth mocked).
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { db } from '@/lib/db'
+
+const ACTOR_ID = 'admin-memberships-actor'
+const TARGET_ID = 'admin-memberships-target'
+const OTHER_ID = 'admin-memberships-other'
+const TARGET_USERNAME = 'admin-memberships-target'
+const PROJECT_IDS = ['admin-memberships-p1', 'admin-memberships-p2', 'admin-memberships-p3']
+
+vi.mock('@/lib/auth-helpers', () => ({
+  requireSystemAdmin: vi.fn().mockResolvedValue({ id: 'admin-memberships-actor' }),
+}))
+
+import { PATCH } from '../route'
+
+async function patchUser(body: Record<string, unknown>) {
+  const response = await PATCH(
+    new Request('http://localhost/api', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...body, skipReauth: true }),
+    }),
+    { params: Promise.resolve({ username: TARGET_USERNAME }) },
+  )
+  return { status: response.status, body: await response.json() }
+}
+
+/** The target's memberships in the test projects, as comparable rows. */
+async function targetMemberships() {
+  const rows = await db.projectMember.findMany({
+    where: { userId: TARGET_ID, projectId: { in: PROJECT_IDS } },
+    select: { id: true, projectId: true, roleId: true },
+    orderBy: { projectId: 'asc' },
+  })
+  return rows
+}
+
+async function cleanup() {
+  await db.project.deleteMany({ where: { id: { in: PROJECT_IDS } } })
+  await db.user.deleteMany({ where: { id: { in: [ACTOR_ID, TARGET_ID, OTHER_ID] } } })
+}
+
+// The shared test database can be slow when other suites run next to this one
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
+
+const ROLE_NAMES = ['Owner', 'Admin', 'Member'] as const
+type RoleName = (typeof ROLE_NAMES)[number]
+const roleId = (projectId: string, name: RoleName) => `${projectId}-${name.toLowerCase()}`
+
+describe('PATCH /api/admin/users/[username]: system admin memberships', () => {
+  beforeEach(async () => {
+    await cleanup()
+    await db.user.createMany({
+      data: [
+        {
+          id: ACTOR_ID,
+          username: 'admin-memberships-actor',
+          name: 'Actor',
+          passwordHash: 'x',
+          isSystemAdmin: true,
+        },
+        { id: TARGET_ID, username: TARGET_USERNAME, name: 'Target', passwordHash: 'x' },
+        { id: OTHER_ID, username: 'admin-memberships-other', name: 'Other', passwordHash: 'x' },
+      ],
+    })
+    await db.project.createMany({
+      data: PROJECT_IDS.map((id, index) => ({
+        id,
+        name: `Admin memberships ${index + 1}`,
+        key: `ADMM${index + 1}`,
+      })),
+    })
+    await db.role.createMany({
+      data: PROJECT_IDS.flatMap((projectId) =>
+        ROLE_NAMES.map((name, position) => ({
+          id: roleId(projectId, name),
+          name,
+          projectId,
+          isDefault: true,
+          position,
+        })),
+      ),
+    })
+    // p1: not a member. p2: Member. p3: Owner.
+    await db.projectMember.createMany({
+      data: [
+        { userId: TARGET_ID, projectId: PROJECT_IDS[1], roleId: roleId(PROJECT_IDS[1], 'Member') },
+        { userId: TARGET_ID, projectId: PROJECT_IDS[2], roleId: roleId(PROJECT_IDS[2], 'Owner') },
+      ],
+    })
+  })
+
+  afterEach(cleanup)
+
+  it('reports the memberships it created and the roles it changed', async () => {
+    const before = await targetMemberships()
+
+    const { status, body } = await patchUser({ isSystemAdmin: true })
+
+    expect(status).toBe(200)
+    const after = await targetMemberships()
+    const created = after.find((m) => m.projectId === PROJECT_IDS[0])
+    const promoted = after.find((m) => m.projectId === PROJECT_IDS[1])
+    expect(created?.roleId).toBe(roleId(PROJECT_IDS[0], 'Admin'))
+    expect(promoted?.roleId).toBe(roleId(PROJECT_IDS[1], 'Admin'))
+    expect(after.find((m) => m.projectId === PROJECT_IDS[2])).toEqual(before[1])
+
+    expect(body.membershipChanges.created).toContain(created?.id)
+    expect(body.membershipChanges.promoted).toContainEqual({
+      membershipId: promoted?.id,
+      previousRoleId: roleId(PROJECT_IDS[1], 'Member'),
+    })
+    // The Owner membership was not touched, so it is not reported
+    const reportedIds = [
+      ...body.membershipChanges.created,
+      ...body.membershipChanges.promoted.map((p: { membershipId: string }) => p.membershipId),
+    ]
+    expect(reportedIds).not.toContain(before[1].id)
+  })
+
+  it('undo restores the exact previous memberships', async () => {
+    const before = await targetMemberships()
+    const { body: promotedBody } = await patchUser({ isSystemAdmin: true })
+
+    const { status } = await patchUser({
+      isSystemAdmin: false,
+      revertMemberships: promotedBody.membershipChanges,
+    })
+
+    expect(status).toBe(200)
+    expect(await targetMemberships()).toEqual(before)
+    const user = await db.user.findUnique({ where: { id: TARGET_ID } })
+    expect(user?.isSystemAdmin).toBe(false)
+  })
+
+  it('a plain "Remove admin" keeps the memberships', async () => {
+    await patchUser({ isSystemAdmin: true })
+    const asAdmin = await targetMemberships()
+
+    const { status } = await patchUser({ isSystemAdmin: false })
+
+    expect(status).toBe(200)
+    expect(await targetMemberships()).toEqual(asAdmin)
+  })
+
+  it('never reverts memberships of another user or roles of another project', async () => {
+    const otherMembership = await db.projectMember.create({
+      data: {
+        userId: OTHER_ID,
+        projectId: PROJECT_IDS[0],
+        roleId: roleId(PROJECT_IDS[0], 'Admin'),
+      },
+    })
+    const { body: promotedBody } = await patchUser({ isSystemAdmin: true })
+    const asAdmin = await targetMemberships()
+    const promotedId = promotedBody.membershipChanges.promoted[0].membershipId
+
+    await patchUser({
+      isSystemAdmin: false,
+      revertMemberships: {
+        created: [otherMembership.id],
+        // A role from a different project than the membership
+        promoted: [{ membershipId: promotedId, previousRoleId: roleId(PROJECT_IDS[2], 'Member') }],
+      },
+    })
+
+    expect(await db.projectMember.findUnique({ where: { id: otherMembership.id } })).not.toBeNull()
+    expect(await targetMemberships()).toEqual(asAdmin)
+  })
+
+  it('ignores revertMemberships when the request does not remove admin', async () => {
+    const { body: promotedBody } = await patchUser({ isSystemAdmin: true })
+    const asAdmin = await targetMemberships()
+
+    await patchUser({ name: 'Renamed', revertMemberships: promotedBody.membershipChanges })
+
+    expect(await targetMemberships()).toEqual(asAdmin)
+  })
+})
