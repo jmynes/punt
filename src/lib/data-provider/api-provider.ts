@@ -24,6 +24,7 @@ import {
   type DeletedTicketReceipt,
   type ExtendSprintInput,
   type MoveTicketInput,
+  type ProjectDetail,
   type ProjectSummary,
   type ProjectWithDetails,
   type RestoredTickets,
@@ -75,6 +76,10 @@ export class APIDataProvider implements DataProvider {
     } catch {
       return null
     }
+  }
+
+  async getProjectDetail(projectKey: string): Promise<ProjectDetail> {
+    return this.fetchJson(`/api/projects/${projectKey}`)
   }
 
   async createProject(data: CreateProjectInput): Promise<ProjectSummary> {

@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from '@/lib/base-path'
 import { getDataProvider } from '@/lib/data-provider'
+import { HttpError } from '@/lib/http-error'
 import { showToast } from '@/lib/toast'
 import { useAdminUndoStore } from '@/stores/admin-undo-store'
 import { useBoardStore } from '@/stores/board-store'
@@ -29,6 +30,7 @@ const mockApiFetch = vi.mocked(apiFetch)
 
 type ProviderFake = {
   getProjects: ReturnType<typeof vi.fn>
+  getProjectDetail: ReturnType<typeof vi.fn>
   createProject: ReturnType<typeof vi.fn>
   updateProject: ReturnType<typeof vi.fn>
   deleteProject: ReturnType<typeof vi.fn>
@@ -46,6 +48,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   provider = {
     getProjects: vi.fn().mockResolvedValue([]),
+    getProjectDetail: vi.fn(),
     createProject: vi.fn(),
     updateProject: vi.fn(),
     deleteProject: vi.fn().mockResolvedValue(undefined),
@@ -55,20 +58,27 @@ beforeEach(() => {
 })
 
 describe('useProjectDetail', () => {
-  it('returns the project payload on success', async () => {
-    mockApiFetch.mockResolvedValue(
-      new Response(JSON.stringify({ id: 'p1', name: 'P' }), { status: 200 }),
-    )
-    const { result } = renderHook(() => useProjectDetail('p1'), { wrapper })
+  it('asks the data provider, which answers from the browser in demo mode: never the API itself', async () => {
+    provider.getProjectDetail.mockResolvedValue({ id: 'p1', name: 'P', key: 'PUNT' })
+
+    const { result } = renderHook(() => useProjectDetail('PUNT'), { wrapper })
+
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(result.current.data).toMatchObject({ id: 'p1' })
+    expect(provider.getProjectDetail).toHaveBeenCalledWith('PUNT')
+    // Demo mode has no server: a request here was a 401 in the console on
+    // every board and settings page
+    expect(mockApiFetch).not.toHaveBeenCalled()
   })
 
-  it('surfaces the server error message on failure', async () => {
-    mockApiFetch.mockResolvedValue(new Response(JSON.stringify({ error: 'Nope' }), { status: 403 }))
-    const { result } = renderHook(() => useProjectDetail('p1'), { wrapper })
+  it('surfaces the error the provider reports, with its status', async () => {
+    provider.getProjectDetail.mockRejectedValue(new HttpError(403, 'Nope'))
+
+    const { result } = renderHook(() => useProjectDetail('PUNT'), { wrapper })
+
     await waitFor(() => expect(result.current.isError).toBe(true))
     expect(result.current.error?.message).toBe('Nope')
+    expect((result.current.error as HttpError).status).toBe(403)
   })
 })
 

@@ -229,6 +229,26 @@ export interface ProjectWithDetails extends ProjectSummary {
   updatedAt: Date
 }
 
+/**
+ * One project as GET /api/projects/[key] answers: the project, the user's
+ * role in it, and its board settings.
+ */
+export interface ProjectDetail {
+  id: string
+  name: string
+  key: string
+  color: string
+  description: string | null
+  /** The project's own choice for the board's add-column button; null: follow the system setting */
+  showAddColumnButton: boolean | null
+  /** Whether the button is shown, the system setting taken into account */
+  effectiveShowAddColumnButton: boolean
+  createdAt: string
+  updatedAt: string
+  role: string
+  _count: { tickets: number; members: number }
+}
+
 export interface UserSummary {
   id: string
   username: string
@@ -318,6 +338,11 @@ export interface DataProvider {
   // Projects
   getProjects(): Promise<ProjectSummary[]>
   getProject(projectId: string): Promise<ProjectWithDetails | null>
+  /**
+   * One project with its board settings, by key (or id). Throws `HttpError`
+   * with the status when there is no such project or it may not be read.
+   */
+  getProjectDetail(projectKey: string): Promise<ProjectDetail>
   createProject(data: CreateProjectInput): Promise<ProjectSummary>
   updateProject(projectId: string, data: UpdateProjectInput): Promise<ProjectSummary>
   deleteProject(

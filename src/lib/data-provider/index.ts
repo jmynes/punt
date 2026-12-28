@@ -86,6 +86,7 @@ export type {
   ExtendSprintInput,
   MemberSummary,
   MoveTicketInput,
+  ProjectDetail,
   ProjectSummary,
   ProjectWithDetails,
   RestoredTickets,

@@ -5,6 +5,7 @@
  * Used in demo mode for a fully client-side experience.
  */
 
+import { HttpError } from '@/lib/http-error'
 import { applyPlacements } from '@/lib/ticket-order'
 import { rankAboveOf, restoredRankPlacements } from '@/lib/ticket-restore-rank'
 import type { ColumnWithTickets, LabelSummary, SprintSummary, TicketWithRelations } from '@/types'
@@ -25,6 +26,7 @@ import {
   type DeletedTicketReceipt,
   type ExtendSprintInput,
   type MoveTicketInput,
+  type ProjectDetail,
   type ProjectSummary,
   type ProjectWithDetails,
   type RestoredTickets,
@@ -66,6 +68,38 @@ export class DemoDataProvider implements DataProvider {
     return {
       ...project,
       role: 'owner',
+    }
+  }
+
+  async getProjectDetail(projectKey: string): Promise<ProjectDetail> {
+    // By key, as pages name a project (keys are uppercase), or by id
+    const key = projectKey.toUpperCase()
+    const stored: Array<ProjectSummary & { showAddColumnButton?: boolean | null }> =
+      demoStorage.getProjects()
+    const project =
+      stored.find((candidate) => candidate.key === key) ??
+      stored.find((candidate) => candidate.id === projectKey)
+    if (!project) throw new HttpError(404, 'Project not found')
+
+    // The project's own choice, as saved by the settings page; the demo's
+    // system setting shows the button
+    const showAddColumnButton = project.showAddColumnButton ?? null
+    const now = new Date().toISOString()
+    return {
+      id: project.id,
+      name: project.name,
+      key: project.key,
+      color: project.color,
+      description: project.description ?? null,
+      role: 'owner',
+      showAddColumnButton,
+      effectiveShowAddColumnButton: showAddColumnButton ?? true,
+      createdAt: now,
+      updatedAt: now,
+      _count: {
+        tickets: demoStorage.getTickets(project.id).length,
+        members: demoStorage.getMembers(project.id).length,
+      },
     }
   }
 

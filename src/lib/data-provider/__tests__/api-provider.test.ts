@@ -316,6 +316,18 @@ describe('APIDataProvider URL/method/body contract', () => {
   })
 })
 
+describe('APIDataProvider.getProjectDetail', () => {
+  it('reads the project by key and reports a refusal with its status', async () => {
+    fetchMock.mockImplementation(async () => jsonResponse({ id: 'p1', key: 'PUNT' }))
+    expect(await new APIDataProvider().getProjectDetail('PUNT')).toEqual({ id: 'p1', key: 'PUNT' })
+    expect(lastCall()[0]).toBe('/api/projects/PUNT')
+
+    fetchMock.mockImplementation(async () => jsonResponse({ error: 'Project not found' }, 404))
+    const error = await new APIDataProvider().getProjectDetail('GONE').catch((e) => e)
+    expect(error).toMatchObject({ status: 404, message: 'Project not found' })
+  })
+})
+
 describe('APIDataProvider.createTickets', () => {
   const tickets = [
     { title: 'A', columnId: 'c1' },
