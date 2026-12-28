@@ -12,6 +12,7 @@ import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { USER_SELECT_SUMMARY } from '@/lib/prisma-selects'
+import { equivalentLinkWhere, lockTicketPair } from '@/lib/ticket-link-pair'
 import { INVERSE_LINK_TYPES, LINK_TYPE_LABELS, LINK_TYPES, type LinkType } from '@/types'
 
 const LINKED_TICKET_SELECT = {
@@ -157,30 +158,16 @@ export async function POST(
 
     // A link and its inverse ("A blocks B", "B is blocked by A") are the same
     // link stored as different rows, so the unique key cannot stop two
-    // requests from creating one each. The check and the insert run under a
-    // transaction-scoped advisory lock on the pair of tickets (the same key
-    // in whichever direction the link is requested), so one request sees the
-    // other's row.
-    const [firstId, secondId] = [ticketId, targetTicketId].sort()
-    const pairKey = `ticket-link:${firstId}:${secondId}`
-
+    // requests from creating one each. The check and the insert run under the
+    // lock on the pair of tickets (see `ticket-link-pair.ts`), so one request
+    // sees the other's row.
     const link = await uniqueConflictToNull(
       db.$transaction(async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${pairKey}, 0))`
+        await lockTicketPair(tx, ticketId, targetTicketId)
 
-        // Check if this exact link already exists
+        // Check if this link, or its inverse, already exists
         const existingLink = await tx.ticketLink.findFirst({
-          where: {
-            OR: [
-              { fromTicketId: ticketId, toTicketId: targetTicketId, linkType },
-              // Also check for inverse link (e.g., if A blocks B, B is_blocked_by A)
-              {
-                fromTicketId: targetTicketId,
-                toTicketId: ticketId,
-                linkType: INVERSE_LINK_TYPES[linkType],
-              },
-            ],
-          },
+          where: equivalentLinkWhere(ticketId, targetTicketId, linkType),
           select: { id: true },
         })
         if (existingLink) return null
