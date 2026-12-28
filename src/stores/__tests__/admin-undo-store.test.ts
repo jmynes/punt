@@ -233,3 +233,108 @@ describe('splitUserAction', () => {
     })
   })
 })
+
+describe('entries shared between pages', () => {
+  const member = (userId: string, projectId: string) => ({
+    membershipId: `m-${userId}`,
+    projectId,
+    userId,
+    userName: userId,
+    roleId: 'r1',
+    roleName: 'Member',
+  })
+  const isUserEntry = (action: { type: string }) => action.type.startsWith('user')
+  const types = () => {
+    const { undoStack, redoStack } = useAdminUndoStore.getState()
+    return { undo: undoStack.map((a) => a.type), redo: redoStack.map((a) => a.type) }
+  }
+
+  beforeEach(() => {
+    useAdminUndoStore.getState().clear()
+    const store = useAdminUndoStore.getState()
+    store.pushUserDisable([user])
+    store.pushUserMakeAdmin([user])
+    store.pushMemberRemove('p1', [member('u1', 'p1')])
+  })
+
+  it('takeUndo moves the most recent matching entry and leaves the others in place', () => {
+    const taken = useAdminUndoStore.getState().takeUndo(isUserEntry)
+
+    expect(taken?.type).toBe('userMakeAdmin')
+    expect(types()).toEqual({ undo: ['userDisable', 'memberRemove'], redo: ['userMakeAdmin'] })
+  })
+
+  it('takeUndo returns nothing, and changes nothing, when no entry matches', () => {
+    const before = useAdminUndoStore.getState().undoStack
+
+    expect(useAdminUndoStore.getState().takeUndo(() => false)).toBeUndefined()
+
+    expect(useAdminUndoStore.getState().undoStack).toBe(before)
+    expect(useAdminUndoStore.getState().redoStack).toEqual([])
+  })
+
+  it('takeRedo is the same in the other direction', () => {
+    const store = useAdminUndoStore.getState()
+    store.undo() // memberRemove
+    store.undo() // userMakeAdmin
+
+    const taken = useAdminUndoStore.getState().takeRedo((action) => action.type === 'memberRemove')
+
+    expect(taken?.type).toBe('memberRemove')
+    expect(types()).toEqual({ undo: ['userDisable', 'memberRemove'], redo: ['userMakeAdmin'] })
+    expect(useAdminUndoStore.getState().takeRedo(() => false)).toBeUndefined()
+  })
+
+  it('undo and redo still take the top entry, whatever it is', () => {
+    expect(useAdminUndoStore.getState().undo()?.type).toBe('memberRemove')
+    expect(useAdminUndoStore.getState().redo()?.type).toBe('memberRemove')
+    expect(types()).toEqual({ undo: ['userDisable', 'userMakeAdmin', 'memberRemove'], redo: [] })
+  })
+
+  it('replaceAction swaps an entry on whichever stack holds it', () => {
+    const store = useAdminUndoStore.getState()
+    const undone = store.undo()
+    if (undone?.type !== 'memberRemove') throw new Error('expected the member entry')
+    const withNewId = { ...undone, members: [{ ...undone.members[0], membershipId: 'm-new' }] }
+
+    useAdminUndoStore.getState().replaceAction(undone, withNewId)
+    expect(useAdminUndoStore.getState().redoStack).toEqual([withNewId])
+
+    const onUndoStack = useAdminUndoStore.getState().undoStack[0]
+    const renamed = { ...onUndoStack, timestamp: 1 }
+    useAdminUndoStore.getState().replaceAction(onUndoStack, renamed)
+    expect(useAdminUndoStore.getState().undoStack[0]).toBe(renamed)
+
+    // An entry that is on neither stack is ignored
+    const before = useAdminUndoStore.getState()
+    useAdminUndoStore.getState().replaceAction(undone, renamed)
+    expect(useAdminUndoStore.getState().undoStack).toBe(before.undoStack)
+    expect(useAdminUndoStore.getState().redoStack).toBe(before.redoStack)
+  })
+
+  it('removeProjectActions drops the member entries of a project from both stacks', () => {
+    const store = useAdminUndoStore.getState()
+    store.pushMemberAdd('p2', [member('u1', 'p2')])
+    store.pushBulkMemberRoleChange('p1', [])
+    store.pushMemberRoleChange({
+      membershipId: 'm1',
+      projectId: 'p1',
+      targetUserId: 'u1',
+      userName: 'Ada',
+      previousRoleId: 'r1',
+      previousRoleName: 'Member',
+      newRoleId: 'r2',
+      newRoleName: 'Admin',
+    })
+    useAdminUndoStore.getState().undo() // the p1 role change goes to the redo stack
+
+    useAdminUndoStore.getState().removeProjectActions((projectId) => projectId === 'p1')
+
+    expect(types()).toEqual({ undo: ['userDisable', 'userMakeAdmin', 'memberAdd'], redo: [] })
+
+    // Nothing to remove: the stacks are not replaced
+    const before = useAdminUndoStore.getState().undoStack
+    useAdminUndoStore.getState().removeProjectActions((projectId) => projectId === 'p9')
+    expect(useAdminUndoStore.getState().undoStack).toBe(before)
+  })
+})

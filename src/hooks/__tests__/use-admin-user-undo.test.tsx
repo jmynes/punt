@@ -382,4 +382,58 @@ describe('useAdminUserUndo', () => {
       expect(showToast.success).toHaveBeenCalledWith('Re-granted admin to 1 user (Ctrl+Z to undo)')
     })
   })
+
+  // The stacks are shared with the project Members and Roles tabs and with the
+  // user page. The Users page cannot apply their entries, so it must not take them.
+  describe('entries of other pages', () => {
+    const memberEntry = () =>
+      useAdminUndoStore.getState().pushMemberRemove('p1', [
+        {
+          membershipId: 'm1',
+          projectId: 'p1',
+          userId: 'u9',
+          userName: 'Zed',
+          roleId: 'r1',
+          roleName: 'Member',
+        },
+      ])
+
+    it('undo leaves a member entry alone and applies the user entry under it', async () => {
+      useAdminUndoStore.getState().pushUserDisable([ada])
+      memberEntry()
+      const member = stacks().undoStack[1]
+      const { result } = renderUndo()
+
+      await act(() => result.current.handleUndo())
+
+      expect(mockApiFetch).toHaveBeenCalledTimes(1)
+      expect(mockApiFetch.mock.calls[0][0]).toBe('/api/admin/users/ada')
+      expect(stacks().undoStack).toEqual([member])
+      expect(usernames(stacks().redoStack)).toEqual(['ada'])
+    })
+
+    it('undo does nothing when only member entries are left', async () => {
+      memberEntry()
+      const before = stacks()
+      const { result } = renderUndo()
+
+      await act(() => result.current.handleUndo())
+
+      expect(mockApiFetch).not.toHaveBeenCalled()
+      expect(showToast.success).not.toHaveBeenCalled()
+      expect(stacks()).toEqual(before)
+    })
+
+    it('redo leaves a member entry alone', async () => {
+      memberEntry()
+      useAdminUndoStore.getState().undo()
+      const before = stacks()
+      const { result } = renderUndo()
+
+      await act(() => result.current.handleRedo())
+
+      expect(mockApiFetch).not.toHaveBeenCalled()
+      expect(stacks()).toEqual(before)
+    })
+  })
 })

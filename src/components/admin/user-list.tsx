@@ -70,13 +70,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { useAdminUndoShortcuts } from '@/hooks/use-admin-undo'
 import { useAdminUserUndo } from '@/hooks/use-admin-user-undo'
 import { useCurrentUser } from '@/hooks/use-current-user'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch, withBasePath } from '@/lib/base-path'
 import { demoStorage, isDemoMode } from '@/lib/demo'
 import { HttpError } from '@/lib/http-error'
-import { isEditableTarget } from '@/lib/keyboard-utils'
 import { showToast } from '@/lib/toast'
 import { getAvatarColor, getInitials } from '@/lib/utils'
 import { type AdminMembershipChanges, useAdminUndoStore } from '@/stores/admin-undo-store'
@@ -167,8 +167,6 @@ export function UserList() {
     pushUserEnable,
     pushUserMakeAdmin,
     pushUserRemoveAdmin,
-    canUndo,
-    canRedo,
     clear: clearUndoHistory,
   } = useAdminUndoStore()
 
@@ -805,27 +803,7 @@ export function UserList() {
 
   // Undo / redo of the user actions above (Ctrl+Z / Ctrl+Y)
   const { handleUndo, handleRedo } = useAdminUserUndo(tabId)
-
-  // Keyboard shortcuts for undo/redo
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't handle shortcuts when typing in inputs
-      if (isEditableTarget(e)) {
-        return
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === 'z' && !e.shiftKey) {
-        e.preventDefault()
-        if (canUndo()) handleUndo()
-      }
-      if ((e.metaKey || e.ctrlKey) && (e.key === 'y' || (e.key === 'z' && e.shiftKey))) {
-        e.preventDefault()
-        if (canRedo()) handleRedo()
-      }
-    }
-
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [handleUndo, handleRedo, canUndo, canRedo])
+  useAdminUndoShortcuts(handleUndo, handleRedo)
 
   const userToDelete = deleteUsername ? users?.find((u) => u.username === deleteUsername) : null
   const userToToggleAdmin = adminToggleUsername
