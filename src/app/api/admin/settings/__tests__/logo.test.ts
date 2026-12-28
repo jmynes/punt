@@ -1,0 +1,157 @@
+import sharp from 'sharp'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const storage = vi.hoisted(() => ({ files: new Map<string, Buffer>() }))
+
+vi.mock('@/lib/db', () => ({
+  db: { systemSettings: { findUnique: vi.fn() } },
+}))
+
+vi.mock('@/lib/auth-helpers', () => ({
+  requireSystemAdmin: vi.fn().mockResolvedValue({ id: 'admin-1', isSystemAdmin: true }),
+}))
+
+vi.mock('@/lib/system-settings', () => ({
+  updateSystemSettingsRow: vi.fn().mockResolvedValue({}),
+}))
+
+vi.mock('@/lib/events', () => ({
+  projectEvents: { emitBrandingEvent: vi.fn() },
+}))
+
+// Keep uploads in memory: the route must never write to public/uploads in tests
+vi.mock('@/lib/file-storage', () => ({
+  FilesystemStorage: class {
+    async ensureDirectoryExists() {}
+    async writeFile(filepath: string, buffer: Buffer) {
+      storage.files.set(filepath, buffer)
+    }
+    join(...paths: string[]) {
+      return paths.join('/')
+    }
+  },
+}))
+
+import { db } from '@/lib/db'
+import { updateSystemSettingsRow } from '@/lib/system-settings'
+import { POST } from '../logo/route'
+
+// biome-ignore lint/suspicious/noExplicitAny: partial mock for testing
+const mockDb = vi.mocked(db) as any
+const mockUpdateSettings = vi.mocked(updateSystemSettingsRow)
+
+const SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#ff0000"/></svg>`
+
+function rasterImage() {
+  return sharp({
+    create: { width: 32, height: 32, channels: 3, background: { r: 10, g: 120, b: 200 } },
+  })
+}
+
+/**
+ * Build an upload request. jsdom mangles File metadata during the
+ * Request -> formData() round trip, so the parsed form is supplied directly.
+ */
+function logoRequest(content: Buffer, declaredType: string) {
+  const file = {
+    name: 'logo',
+    type: declaredType,
+    size: content.length,
+    arrayBuffer: async () =>
+      content.buffer.slice(content.byteOffset, content.byteOffset + content.byteLength),
+  }
+  const request = new Request('http://localhost/api/admin/settings/logo', { method: 'POST' })
+  vi.spyOn(request, 'formData').mockResolvedValue({
+    get: (field: string) => (field === 'logo' ? file : null),
+  } as unknown as FormData)
+  return request
+}
+
+async function upload(content: Buffer, declaredType: string) {
+  const response = await POST(logoRequest(content, declaredType))
+  return { status: response.status, body: await response.json() }
+}
+
+describe('POST /api/admin/settings/logo', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    storage.files.clear()
+    mockDb.systemSettings.findUnique.mockResolvedValue({ logoUrl: null })
+  })
+
+  describe('real raster images', () => {
+    it.each([
+      ['PNG', 'image/png', () => rasterImage().png().toBuffer()],
+      ['JPEG', 'image/jpeg', () => rasterImage().jpeg().toBuffer()],
+      ['WebP', 'image/webp', () => rasterImage().webp().toBuffer()],
+      ['GIF', 'image/gif', () => rasterImage().gif().toBuffer()],
+    ])('accepts a %s and stores it re-encoded as WebP', async (_name, type, build) => {
+      const { status, body } = await upload(await build(), type)
+
+      expect(status).toBe(200)
+      expect(body.logoUrl).toMatch(/^\/uploads\/branding\/logo-\d+\.webp$/)
+      expect(storage.files.size).toBe(1)
+      const [stored] = [...storage.files.values()]
+      expect((await sharp(stored).metadata()).format).toBe('webp')
+      expect(mockUpdateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ logoUrl: body.logoUrl }),
+      )
+    })
+  })
+
+  describe('content that does not match an allowed raster format', () => {
+    it.each([
+      ['SVG labelled image/png', SVG, 'image/png'],
+      ['SVG with an XML prolog labelled image/png', `<?xml version="1.0"?>${SVG}`, 'image/png'],
+      ['SVG labelled image/jpeg', SVG, 'image/jpeg'],
+      ['SVG labelled image/webp', SVG, 'image/webp'],
+      ['SVG labelled image/gif', SVG, 'image/gif'],
+      ['garbage labelled image/png', 'this is not an image at all', 'image/png'],
+      ['empty content labelled image/png', '', 'image/png'],
+      // Polyglots: a valid signature followed by SVG must reach that format's
+      // own decoder (which fails), never the SVG rasteriser
+      ['a GIF signature followed by SVG', `GIF89a${SVG}`, 'image/gif'],
+      ['a WebP signature followed by SVG', `RIFF\0\0\0\0WEBP${SVG}`, 'image/webp'],
+    ])('rejects %s with 400 and stores nothing', async (_name, content, type) => {
+      const { status, body } = await upload(Buffer.from(content), type)
+
+      expect(status).toBe(400)
+      expect(body.error).toBeTruthy()
+      expect(storage.files.size).toBe(0)
+      expect(mockUpdateSettings).not.toHaveBeenCalled()
+    })
+
+    it('rejects a TIFF labelled image/png (a format sharp can decode but logos do not allow)', async () => {
+      const { status } = await upload(await rasterImage().tiff().toBuffer(), 'image/png')
+
+      expect(status).toBe(400)
+      expect(storage.files.size).toBe(0)
+      expect(mockUpdateSettings).not.toHaveBeenCalled()
+    })
+
+    it('answers before the settings are read or the upload directory is touched', async () => {
+      await upload(Buffer.from(SVG), 'image/png')
+
+      expect(mockDb.systemSettings.findUnique).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('declared SVG (stored as-is by design, PUNT-400)', () => {
+    it('stores an SVG declared as image/svg+xml unchanged', async () => {
+      const { status, body } = await upload(Buffer.from(SVG), 'image/svg+xml')
+
+      expect(status).toBe(200)
+      expect(body.logoUrl).toMatch(/^\/uploads\/branding\/logo-\d+\.svg$/)
+      const [stored] = [...storage.files.values()]
+      expect(stored.toString()).toBe(SVG)
+    })
+  })
+
+  it('rejects a declared type that is not allowed', async () => {
+    const { status, body } = await upload(Buffer.from('BM....'), 'image/bmp')
+
+    expect(status).toBe(400)
+    expect(body.error).toContain('Invalid file type')
+    expect(storage.files.size).toBe(0)
+  })
+})

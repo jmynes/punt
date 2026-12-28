@@ -181,4 +181,87 @@ describe('PATCH /api/admin/users/[username]: system admin memberships', () => {
 
     expect(await targetMemberships()).toEqual(asAdmin)
   })
+
+  describe('undo of "Remove admin" (keepMemberships)', () => {
+    /** Promote, remove two memberships by hand, then "Remove admin". */
+    async function demotedWithManualChanges() {
+      await patchUser({ isSystemAdmin: true })
+      // An admin of the projects takes the user out of p1 and lowers p2 by hand
+      await db.projectMember.deleteMany({ where: { userId: TARGET_ID, projectId: PROJECT_IDS[0] } })
+      await db.projectMember.updateMany({
+        where: { userId: TARGET_ID, projectId: PROJECT_IDS[1] },
+        data: { roleId: roleId(PROJECT_IDS[1], 'Member') },
+      })
+      await patchUser({ isSystemAdmin: false })
+      return targetMemberships()
+    }
+
+    it('restores the admin flag and leaves the memberships exactly as they are', async () => {
+      const afterDemotion = await demotedWithManualChanges()
+      expect(afterDemotion.map((m) => m.projectId)).toEqual([PROJECT_IDS[1], PROJECT_IDS[2]])
+
+      const { status, body } = await patchUser({ isSystemAdmin: true, keepMemberships: true })
+
+      expect(status).toBe(200)
+      expect(body.isSystemAdmin).toBe(true)
+      expect((await db.user.findUnique({ where: { id: TARGET_ID } }))?.isSystemAdmin).toBe(true)
+      expect(await targetMemberships()).toEqual(afterDemotion)
+      // Nothing was created or changed, so there is nothing to report for an undo
+      expect(body.membershipChanges).toBeUndefined()
+    })
+
+    it('a promotion without the flag still adds the user to every project', async () => {
+      await demotedWithManualChanges()
+
+      const { status, body } = await patchUser({ isSystemAdmin: true })
+
+      expect(status).toBe(200)
+      const after = await targetMemberships()
+      expect(after.map((m) => m.projectId)).toEqual(PROJECT_IDS)
+      expect(after[0].roleId).toBe(roleId(PROJECT_IDS[0], 'Admin'))
+      expect(after[1].roleId).toBe(roleId(PROJECT_IDS[1], 'Admin'))
+      expect(body.membershipChanges.created).toHaveLength(1)
+      expect(body.membershipChanges.promoted).toHaveLength(1)
+    })
+
+    it('keepMemberships: false behaves like a plain promotion', async () => {
+      const { status, body } = await patchUser({ isSystemAdmin: true, keepMemberships: false })
+
+      expect(status).toBe(200)
+      expect((await targetMemberships()).map((m) => m.projectId)).toEqual(PROJECT_IDS)
+      expect(body.membershipChanges.created).toHaveLength(1)
+    })
+
+    it.each([
+      ['a string', 'true'],
+      ['a number', 1],
+      ['null', null],
+      ['an object', { yes: true }],
+    ])('rejects keepMemberships given as %s', async (_name, value) => {
+      const before = await targetMemberships()
+
+      const { status, body } = await patchUser({ isSystemAdmin: true, keepMemberships: value })
+
+      expect(status).toBe(400)
+      expect(body.error).toBe('Invalid request data')
+      expect((await db.user.findUnique({ where: { id: TARGET_ID } }))?.isSystemAdmin).toBe(false)
+      expect(await targetMemberships()).toEqual(before)
+    })
+
+    it.each([
+      ['removing admin', { isSystemAdmin: false, keepMemberships: true }],
+      ['another change', { name: 'Renamed', keepMemberships: true }],
+    ])('rejects keepMemberships sent with %s', async (_name, body) => {
+      await patchUser({ isSystemAdmin: true })
+      const asAdmin = await targetMemberships()
+
+      const { status } = await patchUser(body)
+
+      expect(status).toBe(400)
+      const user = await db.user.findUnique({ where: { id: TARGET_ID } })
+      expect(user?.isSystemAdmin).toBe(true)
+      expect(user?.name).toBe('Target')
+      expect(await targetMemberships()).toEqual(asAdmin)
+    })
+  })
 })

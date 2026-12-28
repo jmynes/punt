@@ -280,6 +280,8 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 **File Upload:**
 - SVG blocked (XSS via embedded scripts)
 - File type whitelist + size limits per type (configurable via SystemSettings)
+- Content must match the declared type (`checkUploadContent`): image, video, PDF and Office uploads need that type's magic bytes; TXT/CSV are refused when identified as another format or when they begin like an HTML, SVG or XML document. A real file with the wrong label (a WebP named `.jpg`) is stored and served as the allowed type its content is identified as
+- Avatars and non-SVG logos must be JPEG, PNG, GIF or WebP by magic bytes (`sniffRasterImageType`) before they reach sharp
 - Unique filenames generated server-side (timestamp + random)
 - Avatar images: resize, metadata stripping, WebP conversion
 - Max 20 attachments per ticket (configurable)
@@ -298,6 +300,7 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 | `src/lib/session-expiry.ts` | `handleUnauthorizedResponse()`, `signOutToLogin()`: send a tab whose session was rejected to the login page |
 | `src/lib/prisma-selects.ts` | Shared select clauses, `transformTicket()` |
 | `src/lib/project-visibility.ts` | `visibleProjectsWhere(user)`: Prisma filter for the projects a user can see (members; system admins see all). Use it for any query that reads across projects |
+| `src/lib/upload-content.ts` | `checkUploadContent()`: attachment content must match its declared MIME type; returns the type to store the file as |
 | `src/lib/serve-upload.ts` | Request-time serving of `public/uploads` (used by `src/app/uploads/[...path]/route.ts`; `next start` only serves files present at startup) |
 | `src/lib/agent-attribution.ts` | `toAgentSummary()`, `withAgentSummary()`, `loadLiveAgentNames()` for activity/comment responses |
 | `src/lib/sprint-utils.ts` | `resolveSprintName()`, `getSprintNumberLabel()`, `alignSprintWindow()`, `isCompletedColumn()` |

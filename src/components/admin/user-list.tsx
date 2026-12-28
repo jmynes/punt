@@ -25,7 +25,7 @@ import {
 } from 'lucide-react'
 import Link from 'next/link'
 import { signOut } from 'next-auth/react'
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { PageHeader } from '@/components/common'
 import { ReauthDialog } from '@/components/profile/reauth-dialog'
 import {
@@ -70,6 +70,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { useAdminUserUndo } from '@/hooks/use-admin-user-undo'
 import { useCurrentUser } from '@/hooks/use-current-user'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch, withBasePath } from '@/lib/base-path'
@@ -77,12 +78,7 @@ import { demoStorage, isDemoMode } from '@/lib/demo'
 import { isEditableTarget } from '@/lib/keyboard-utils'
 import { showToast } from '@/lib/toast'
 import { getAvatarColor, getInitials } from '@/lib/utils'
-import {
-  type AdminMembershipChanges,
-  getUndoMembershipRevert,
-  useAdminUndoStore,
-  withRedoneMembershipChanges,
-} from '@/stores/admin-undo-store'
+import { type AdminMembershipChanges, useAdminUndoStore } from '@/stores/admin-undo-store'
 import { CreateUserDialog } from './create-user-dialog'
 
 interface User {
@@ -170,9 +166,6 @@ export function UserList() {
     pushUserEnable,
     pushUserMakeAdmin,
     pushUserRemoveAdmin,
-    undo,
-    redo,
-    replaceUndoAction,
     canUndo,
     canRedo,
     clear: clearUndoHistory,
@@ -371,7 +364,7 @@ export function UserList() {
       const url = permanent
         ? `/api/admin/users/${username}?permanent=true`
         : `/api/admin/users/${username}`
-      const res = await fetch(url, {
+      const res = await apiFetch(url, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ confirmPassword, totpCode, isRecoveryCode }),
@@ -809,137 +802,8 @@ export function UserList() {
     }
   }
 
-  // Handle undo - reverse the last action
-  const handleUndo = useCallback(async () => {
-    const action = undo()
-    if (!action) return
-
-    // Skip member-related actions - those are handled elsewhere
-    if (
-      action.type === 'memberRoleChange' ||
-      action.type === 'memberAdd' ||
-      action.type === 'memberRemove' ||
-      action.type === 'bulkMemberRoleChange'
-    ) {
-      return
-    }
-
-    try {
-      let updates: Partial<User>
-      let verb: string
-
-      switch (action.type) {
-        case 'userDisable':
-          updates = { isActive: true }
-          verb = 'Re-enabled'
-          break
-        case 'userEnable':
-          updates = { isActive: false }
-          verb = 'Re-disabled'
-          break
-        case 'userMakeAdmin':
-          updates = { isSystemAdmin: false }
-          verb = 'Removed admin from'
-          break
-        case 'userRemoveAdmin':
-          updates = { isSystemAdmin: true }
-          verb = 'Restored admin to'
-          break
-      }
-
-      await Promise.all(
-        action.users.map((user) =>
-          apiFetch(`/api/admin/users/${user.username}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
-            body: JSON.stringify({
-              ...updates,
-              skipReauth: true,
-              // Undoing "Make admin" also restores the project memberships the
-              // promotion created or changed
-              ...getUndoMembershipRevert(action, user),
-            }),
-          }),
-        ),
-      )
-      queryClient.invalidateQueries({ queryKey: ['admin', 'users'] })
-
-      showToast.success(
-        `${verb} ${action.users.length} user${action.users.length !== 1 ? 's' : ''} (Ctrl+Y to redo)`,
-      )
-    } catch {
-      showToast.error('Failed to undo')
-    }
-  }, [undo, queryClient, tabId])
-
-  // Handle redo - repeat the action
-  const handleRedo = useCallback(async () => {
-    const action = redo()
-    if (!action) return
-
-    // Skip member-related actions - those are handled elsewhere
-    if (
-      action.type === 'memberRoleChange' ||
-      action.type === 'memberAdd' ||
-      action.type === 'memberRemove' ||
-      action.type === 'bulkMemberRoleChange'
-    ) {
-      return
-    }
-
-    try {
-      let updates: Partial<User>
-      let verb: string
-
-      switch (action.type) {
-        case 'userDisable':
-          updates = { isActive: false }
-          verb = 'Re-disabled'
-          break
-        case 'userEnable':
-          updates = { isActive: true }
-          verb = 'Re-enabled'
-          break
-        case 'userMakeAdmin':
-          updates = { isSystemAdmin: true }
-          verb = 'Re-granted admin to'
-          break
-        case 'userRemoveAdmin':
-          updates = { isSystemAdmin: false }
-          verb = 'Re-removed admin from'
-          break
-      }
-
-      const responses = await Promise.all(
-        action.users.map((user) =>
-          apiFetch(`/api/admin/users/${user.username}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
-            body: JSON.stringify({ ...updates, skipReauth: true }),
-          }),
-        ),
-      )
-
-      // Redoing "Make admin" creates new memberships: record them on the
-      // action so the next undo removes these, not the ones from the first run
-      if (action.type === 'userMakeAdmin') {
-        const membershipChanges = await Promise.all(
-          responses.map(async (response): Promise<AdminMembershipChanges | undefined> => {
-            const data = response.ok ? await response.json().catch(() => null) : null
-            return data?.membershipChanges
-          }),
-        )
-        replaceUndoAction(action, withRedoneMembershipChanges(action, membershipChanges))
-      }
-      queryClient.invalidateQueries({ queryKey: ['admin', 'users'] })
-
-      showToast.success(
-        `${verb} ${action.users.length} user${action.users.length !== 1 ? 's' : ''} (Ctrl+Z to undo)`,
-      )
-    } catch {
-      showToast.error('Failed to redo')
-    }
-  }, [redo, replaceUndoAction, queryClient, tabId])
+  // Undo / redo of the user actions above (Ctrl+Z / Ctrl+Y)
+  const { handleUndo, handleRedo } = useAdminUserUndo(tabId)
 
   // Keyboard shortcuts for undo/redo
   useEffect(() => {

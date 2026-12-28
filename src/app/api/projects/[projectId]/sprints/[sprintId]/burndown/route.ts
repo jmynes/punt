@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { handleApiError, notFoundError } from '@/lib/api-utils'
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import { getBurndownSeriesEnd } from '@/lib/sprint-utils'
 
 type RouteParams = { params: Promise<{ projectId: string; sprintId: string }> }
 
@@ -150,19 +151,10 @@ export async function GET(request: Request, { params }: RouteParams) {
     const startDate = new Date(sprint.startDate)
     startDate.setHours(0, 0, 0, 0)
 
-    const now = new Date()
-    now.setHours(23, 59, 59, 999)
-
-    let endDate: Date
-    if (sprint.endDate) {
-      endDate = new Date(sprint.endDate)
-      endDate.setHours(23, 59, 59, 999)
-      if (sprint.status !== 'completed' && endDate > now) {
-        endDate = now
-      }
-    } else {
-      endDate = now
-    }
+    // The series ends when the sprint did: on the completion date of a
+    // completed sprint (before or after the planned end) and today for an
+    // active one. Only the guideline below is tied to the planned end date.
+    const endDate = getBurndownSeriesEnd({ ...sprint, startDate: sprint.startDate })
 
     const plannedEnd = sprint.endDate ? new Date(sprint.endDate) : endDate
     plannedEnd.setHours(23, 59, 59, 999)
