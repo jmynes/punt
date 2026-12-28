@@ -12,9 +12,11 @@ import { useBoardStore } from '@/stores/board-store'
 import { useProjectsStore } from '@/stores/projects-store'
 import { ProjectSettingsShell } from '../project-settings-shell'
 
+const { replace } = vi.hoisted(() => ({ replace: vi.fn() }))
+
 vi.mock('next/navigation', () => ({
   useParams: () => ({ projectId: 'PUNT' }),
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn(), back: vi.fn() }),
+  useRouter: () => ({ push: vi.fn(), replace, prefetch: vi.fn(), back: vi.fn() }),
   usePathname: () => '/projects/PUNT/settings/general',
   useSearchParams: () => new URLSearchParams(),
 }))
@@ -82,5 +84,53 @@ describe('ProjectSettingsShell', () => {
     )
 
     expect(streamRequests()).toEqual([['project-id-1', true]])
+  })
+
+  describe('when the project of the page is no longer in the list under its key', () => {
+    const shell = (tab: string) => (
+      <ProjectSettingsShell tab={tab}>
+        <div>content</div>
+      </ProjectSettingsShell>
+    )
+
+    it('follows a project that was renamed to its new key, on the same tab', () => {
+      useProjectsStore.setState({ projects: [project as never], isLoading: false })
+      render(shell('labels'))
+      expect(replace).not.toHaveBeenCalled()
+
+      act(() => {
+        useProjectsStore.setState({ projects: [{ ...project, key: 'NEWKEY' } as never] })
+      })
+
+      expect(replace).toHaveBeenCalledWith('/projects/NEWKEY/settings/labels')
+      expect(replace).not.toHaveBeenCalledWith('/')
+    })
+
+    it('leaves for the dashboard when the project is gone', () => {
+      useProjectsStore.setState({ projects: [project as never], isLoading: false })
+      render(shell('general'))
+
+      act(() => {
+        useProjectsStore.setState({ projects: [] })
+      })
+
+      expect(replace).toHaveBeenCalledWith('/')
+    })
+
+    it('leaves for the dashboard when the URL names no project of the list', () => {
+      useProjectsStore.setState({
+        projects: [{ ...project, key: 'OTHER' } as never],
+        isLoading: false,
+      })
+      render(shell('general'))
+
+      expect(replace).toHaveBeenCalledWith('/')
+    })
+
+    it('stays while the project list is still loading', () => {
+      render(shell('general'))
+
+      expect(replace).not.toHaveBeenCalled()
+    })
   })
 })

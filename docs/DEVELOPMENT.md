@@ -119,6 +119,24 @@ pnpm start
 
 Set `AUTH_TRUST_HOST=true` when running with `pnpm start` or behind a reverse proxy.
 
+### One process only
+
+Run PUNT as a single server process (one replica, no PM2 cluster mode, no
+serverless). Real-time events are delivered from memory (`src/lib/events.ts`):
+the event emitter, the list of open event streams and their users, the registry
+that closes a user's streams when their access is revoked, the delivery queue
+and the per-user and per-project stream limits all live in the process that
+handled the request. With a second process, a change reaches only the tabs
+connected to the process that made it, sign-out and removal notices do not reach
+the others, and a revoked stream opened elsewhere stays open. The data is not at
+risk: writes, ticket numbers, positions and rate limits go through PostgreSQL.
+
+Lifting this needs a shared bus (PostgreSQL `LISTEN`/`NOTIFY` or Redis pub/sub)
+that every `emit*` call publishes to and every process delivers from, plus
+shared storage for `public/uploads/`. The full list of per-process state is in
+the deployment guide (`docs-site/docs/deployment/overview.md`, "Run a Single
+Process").
+
 ### Railway Deployment
 
 A `railway.toml` is included for easy deployment to [Railway](https://railway.app):

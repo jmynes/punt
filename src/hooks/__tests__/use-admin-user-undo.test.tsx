@@ -92,9 +92,8 @@ describe('useAdminUserUndo', () => {
       expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ['admin', 'users'] })
     })
 
-    it('reports a rejected request and keeps the entry on the undo stack', async () => {
+    it('reports a refused request and removes the entry: it can never be undone', async () => {
       useAdminUndoStore.getState().pushUserMakeAdmin([ada])
-      const entry = stacks().undoStack[0]
       mockApiFetch.mockImplementation(async () =>
         failure(400, 'Cannot remove or disable the last system administrator'),
       )
@@ -104,16 +103,17 @@ describe('useAdminUserUndo', () => {
 
       expect(showToast.success).not.toHaveBeenCalled()
       expect(showToast.error).toHaveBeenCalledWith(
-        'Failed to undo: Cannot remove or disable the last system administrator',
+        'This action could not be undone and was removed from history: Cannot remove or disable the last system administrator',
       )
-      expect(stacks().undoStack).toEqual([entry])
+      expect(stacks().undoStack).toHaveLength(0)
       expect(stacks().redoStack).toHaveLength(0)
     })
 
     it.each([
-      [403, 'Forbidden: System admin access required'],
+      [401, 'Unauthorized'],
+      [429, 'Too many requests. Please try again in 5 minutes.'],
       [500, 'Internal server error'],
-    ])('treats a %i answer as a failure', async (status, error) => {
+    ])('treats a %i answer as a failure that can be retried', async (status, error) => {
       useAdminUndoStore.getState().pushUserEnable([ada])
       mockApiFetch.mockImplementation(async () => failure(status, error))
       const { result } = renderUndo()
@@ -167,7 +167,7 @@ describe('useAdminUserUndo', () => {
     it('leaves older entries below the one that failed', async () => {
       useAdminUndoStore.getState().pushUserDisable([bob])
       useAdminUndoStore.getState().pushUserMakeAdmin([ada])
-      mockApiFetch.mockImplementation(async () => failure(404, 'User not found'))
+      mockApiFetch.mockImplementation(async () => failure(500, 'Internal server error'))
       const { result } = renderUndo()
 
       await act(() => result.current.handleUndo())
@@ -179,11 +179,32 @@ describe('useAdminUserUndo', () => {
       expect(stacks().redoStack).toHaveLength(0)
     })
 
+    it('an entry whose user is gone does not block the older entries', async () => {
+      useAdminUndoStore.getState().pushUserDisable([bob])
+      useAdminUndoStore.getState().pushUserMakeAdmin([ada])
+      respondByUser({ ada: () => failure(404, 'User not found'), bob: () => ok() })
+      const { result } = renderUndo()
+
+      await act(() => result.current.handleUndo())
+
+      expect(showToast.error).toHaveBeenCalledWith(
+        'This action could not be undone and was removed from history: User not found',
+      )
+      expect(stacks().undoStack.map((action) => action.type)).toEqual(['userDisable'])
+      expect(stacks().redoStack).toHaveLength(0)
+
+      await act(() => result.current.handleUndo())
+
+      expect(showToast.success).toHaveBeenCalledWith('Re-enabled 1 user (Ctrl+Y to redo)')
+      expect(stacks().undoStack).toHaveLength(0)
+      expect(usernames(stacks().redoStack)).toEqual(['bob'])
+    })
+
     it('splits a bulk entry: applied users can be redone, failed users retried', async () => {
       useAdminUndoStore.getState().pushUserDisable([ada, bob, cyd])
       respondByUser({
         ada: () => ok(),
-        bob: () => failure(404, 'User not found'),
+        bob: () => failure(500, 'Internal server error'),
         cyd: () => ok(),
       })
       const { result } = renderUndo()
@@ -192,7 +213,7 @@ describe('useAdminUserUndo', () => {
 
       expect(showToast.success).not.toHaveBeenCalled()
       expect(showToast.error).toHaveBeenCalledWith(
-        'Failed to undo for 1 of 3 users: User not found',
+        'Failed to undo for 1 of 3 users: Internal server error',
       )
       // Nothing lost, nothing duplicated
       expect(stacks().undoStack).toHaveLength(1)
@@ -303,9 +324,21 @@ describe('useAdminUserUndo', () => {
       expect(stacks().redoStack).toHaveLength(0)
     })
 
-    it('reports a rejected request and keeps the entry on the redo stack', async () => {
+    it('reports a failed request and keeps the entry on the redo stack', async () => {
       const { result } = await undone(() => useAdminUndoStore.getState().pushUserDisable([ada]))
       const entry = stacks().redoStack[0]
+      mockApiFetch.mockImplementation(async () => failure(500, 'Internal server error'))
+
+      await act(() => result.current.handleRedo())
+
+      expect(showToast.success).not.toHaveBeenCalled()
+      expect(showToast.error).toHaveBeenCalledWith('Failed to redo: Internal server error')
+      expect(stacks().redoStack).toEqual([entry])
+      expect(stacks().undoStack).toHaveLength(0)
+    })
+
+    it('reports a refused request and removes the entry: it can never be redone', async () => {
+      const { result } = await undone(() => useAdminUndoStore.getState().pushUserDisable([ada]))
       mockApiFetch.mockImplementation(async () =>
         failure(403, 'Forbidden: System admin access required'),
       )
@@ -314,9 +347,9 @@ describe('useAdminUserUndo', () => {
 
       expect(showToast.success).not.toHaveBeenCalled()
       expect(showToast.error).toHaveBeenCalledWith(
-        'Failed to redo: Forbidden: System admin access required',
+        'This action could not be redone and was removed from history: Forbidden: System admin access required',
       )
-      expect(stacks().redoStack).toEqual([entry])
+      expect(stacks().redoStack).toHaveLength(0)
       expect(stacks().undoStack).toHaveLength(0)
     })
 

@@ -10,7 +10,9 @@
  *
  * Applying never throws. A request that fails is reported in the outcome and
  * its part of the entry stays undone (or not redone), so nothing is shown as
- * done that was not.
+ * done that was not. A failure is one of two kinds (see `isFinalFailure`):
+ * one that may pass on a retry, whose part of the entry is kept (`failed`),
+ * and one that will not, whose part is dropped from the history (`removed`).
  */
 
 import { apiFetch } from '@/lib/base-path'
@@ -58,8 +60,13 @@ export function isActionInScope(action: AdminUndoAction, scope: AdminUndoScope):
 export interface AdminUndoOutcome {
   /** The part of the action that was applied, with what the server returned; null when nothing was */
   applied: AdminUndoAction | null
-  /** The part that was not applied; null when everything was */
+  /** The part that was not applied and is kept for a retry; null when there is none */
   failed: AdminUndoAction | null
+  /**
+   * The part that can no longer be applied (the server refused it) and must
+   * leave the history; null when there is none
+   */
+  removed: AdminUndoAction | null
   /** Toast for the result: a success message, or the first error with how much failed */
   message: string
   /** Project ids whose member lists changed */
@@ -67,7 +74,28 @@ export interface AdminUndoOutcome {
 }
 
 type RequestResult =
-  { ok: true; data: Record<string, unknown> | null } | { ok: false; error: string }
+  | { ok: true; data: Record<string, unknown> | null }
+  | {
+      ok: false
+      error: string
+      /** True when sending the same request again would be refused again */
+      final: boolean
+    }
+
+/**
+ * True when a response status means the action is no longer applicable: the
+ * server understood the request and refused it, because the target is gone
+ * (404), is already in that state or cannot take it (400, 409), or the
+ * change is not allowed (403). It will answer the same next time, so the
+ * entry is dropped: kept on top of its stack, it would block every older
+ * entry of its scope until the page is reloaded.
+ *
+ * Not final, and kept for a retry: no answer at all (network error), a server
+ * fault (5xx), a session that has to be renewed (401) and a rate limit (429).
+ */
+export function isFinalFailure(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 401 && status !== 429
+}
 
 /**
  * Send one request and report the outcome instead of throwing: a rejected
@@ -90,33 +118,59 @@ async function send(
       ...(body !== undefined && { body: JSON.stringify(body) }),
     })
   } catch {
-    return { ok: false, error: 'could not reach the server' }
+    return { ok: false, error: 'could not reach the server', final: false }
   }
 
   const data = await response.json().catch(() => null)
   if (!response.ok) {
     const error = typeof data?.error === 'string' ? data.error : null
-    return { ok: false, error: error ?? `request failed (${response.status})` }
+    return {
+      ok: false,
+      error: error ?? `request failed (${response.status})`,
+      final: isFinalFailure(response.status),
+    }
   }
   return { ok: true, data }
 }
+
+/** How one request of an action ended: its part was applied, is kept for a retry, or is dropped. */
+type Fate = 'applied' | 'retry' | 'removed'
+
+const fateOf = (result: RequestResult): Fate =>
+  result.ok ? 'applied' : result.final ? 'removed' : 'retry'
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count !== 1 ? 's' : ''}`
 
 const hint = (direction: AdminUndoDirection) =>
   direction === 'undo' ? 'Ctrl+Y to redo' : 'Ctrl+Z to undo'
 
-/** The error toast: the first failure, and how many of the action's requests failed. */
+/**
+ * The error toast; null when every request succeeded.
+ *
+ * When part of the action was dropped from the history, the toast says so,
+ * with the server's reason: "This action could not be undone and was removed
+ * from history: User not found". Otherwise it names the first failure and how
+ * many of the action's requests failed.
+ */
 function failureMessage(
   direction: AdminUndoDirection,
   results: RequestResult[],
   noun: string,
 ): string | null {
-  const failures = results.filter((result) => !result.ok)
-  const first = failures[0]
-  if (!first || first.ok) return null
+  const failures = results.flatMap((result) => (result.ok ? [] : [result]))
+  if (failures.length === 0) return null
+
+  const final = failures.filter((failure) => failure.final)
+  if (final.length > 0) {
+    const subject =
+      results.length === 1 ? 'This action' : `${final.length} of ${results.length} ${noun}s`
+    const done = direction === 'undo' ? 'undone' : 'redone'
+    const was = results.length > 1 && final.length > 1 ? 'were' : 'was'
+    return `${subject} could not be ${done} and ${was} removed from history: ${final[0].error}`
+  }
+
   const scope = results.length === 1 ? '' : ` for ${failures.length} of ${results.length} ${noun}s`
-  return `Failed to ${direction}${scope}: ${first.error}`
+  return `Failed to ${direction}${scope}: ${failures[0].error}`
 }
 
 // ============================================================================
@@ -169,8 +223,14 @@ async function applyUserAction(
     ),
   )
 
-  const failedUserIds = new Set(action.users.filter((_, i) => !results[i].ok).map((u) => u.id))
-  const split = splitUserAction(action, failedUserIds)
+  const userIdsWith = (...fates: Fate[]) =>
+    new Set(action.users.filter((_, i) => fates.includes(fateOf(results[i]))).map((u) => u.id))
+  const split = splitUserAction(action, userIdsWith('retry', 'removed'))
+  // Of the users that were not applied: `failed` are kept for a retry, the
+  // others (`applied` of this second split) are dropped
+  const rest = split.failed
+    ? splitUserAction(split.failed, userIdsWith('retry'))
+    : { applied: null, failed: null }
 
   // Redoing "Make admin" creates new memberships: record them on the
   // action so the next undo removes these, not the ones from the first run
@@ -186,7 +246,8 @@ async function applyUserAction(
 
   return {
     applied,
-    failed: split.failed,
+    failed: rest.failed,
+    removed: rest.applied,
     message:
       failureMessage(direction, results, 'user') ??
       `${verb} ${plural(action.users.length, 'user')} (${hint(direction)})`,
@@ -229,9 +290,11 @@ async function applyMemberAction(
     const result = await send(memberUrl(projectId, member.membershipId), 'PATCH', tabId, {
       roleId,
     })
+    const fate = fateOf(result)
     return {
-      applied: result.ok ? action : null,
-      failed: result.ok ? null : action,
+      applied: fate === 'applied' ? action : null,
+      failed: fate === 'retry' ? action : null,
+      removed: fate === 'removed' ? action : null,
       message:
         failureMessage(direction, [result], 'member') ??
         `${direction === 'undo' ? 'Role reverted to' : 'Role updated to'} ${roleName} (${hint(direction)})`,
@@ -248,9 +311,11 @@ async function applyMemberAction(
       ),
     )
     const verb = direction === 'undo' ? 'Restored roles for' : 'Updated roles for'
+    const fates = results.map(fateOf)
     return {
-      applied: pickMembers(action, action.members, (i) => results[i].ok),
-      failed: pickMembers(action, action.members, (i) => !results[i].ok),
+      applied: pickMembers(action, action.members, (i) => fates[i] === 'applied'),
+      failed: pickMembers(action, action.members, (i) => fates[i] === 'retry'),
+      removed: pickMembers(action, action.members, (i) => fates[i] === 'removed'),
       message:
         failureMessage(direction, results, 'member') ??
         `${verb} ${plural(action.members.length, 'member')} (${hint(direction)})`,
@@ -279,9 +344,11 @@ async function applyMemberAction(
     return typeof id === 'string' ? { ...member, membershipId: id } : member
   })
   const verb = adds ? (direction === 'undo' ? 'Restored' : 'Added') : 'Removed'
+  const fates = results.map(fateOf)
   return {
-    applied: pickMembers(action, members, (i) => results[i].ok),
-    failed: pickMembers(action, members, (i) => !results[i].ok),
+    applied: pickMembers(action, members, (i) => fates[i] === 'applied'),
+    failed: pickMembers(action, members, (i) => fates[i] === 'retry'),
+    removed: pickMembers(action, members, (i) => fates[i] === 'removed'),
     message:
       failureMessage(direction, results, 'member') ??
       `${verb} ${plural(action.members.length, 'member')} (${hint(direction)})`,

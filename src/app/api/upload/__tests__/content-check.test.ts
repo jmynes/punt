@@ -421,4 +421,25 @@ describe('POST /api/upload: content must match the declared type', () => {
       expect(storedFiles()).toHaveLength(1)
     })
   })
+
+  // Some allowed formats have a signature short enough for a text to begin
+  // with: such a text was "recognised" as that format and stored under its
+  // extension, to be served as an image or a video
+  describe('text that begins like the signature of an allowed format', () => {
+    it.each([
+      ['text/plain', 'GIF89a is a format that dates from 1989.\n', 'txt'],
+      ['text/csv', 'GIFT ideas,price\nmug,9\n', 'csv'],
+      ['text/plain', '%PDF-1.7 is the last version Adobe published itself.\n', 'txt'],
+      ['text/plain', 'Get free shipping on all orders this week\n', 'txt'],
+      ['text/plain', 'BM is short for bitmap\n', 'txt'],
+    ])('stores %s content "%s" as .%s', async (type, text, extension) => {
+      const { status, body } = await upload(type, text)
+
+      expect(status).toBe(200)
+      expect(body.files[0].mimetype).toBe(type)
+      expect(body.files[0].filename).toMatch(new RegExp(`\\.${extension}$`))
+      expect(storedFiles()).toHaveLength(1)
+      expect(storedFiles()[0][0].endsWith(`.${extension}`)).toBe(true)
+    })
+  })
 })

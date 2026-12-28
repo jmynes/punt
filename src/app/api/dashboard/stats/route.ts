@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { handleApiError } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { visibleProjectsWhere } from '@/lib/project-visibility'
@@ -47,15 +48,6 @@ export async function GET() {
       completed,
     })
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message === 'Account disabled') {
-        return NextResponse.json({ error: 'Account disabled' }, { status: 403 })
-      }
-    }
-    console.error('Failed to fetch dashboard stats:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'fetch dashboard stats')
   }
 }

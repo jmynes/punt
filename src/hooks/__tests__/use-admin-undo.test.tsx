@@ -67,7 +67,7 @@ describe('useAdminUndo', () => {
     useAdminUndoStore.getState().pushMemberRemove('p1', [member('ada'), member('bob')])
     mockApiFetch.mockImplementation(async (_, init) =>
       JSON.parse(String(init?.body)).userId === 'bob'
-        ? json({ error: 'Cannot add disabled user to project' }, 400)
+        ? json({ error: 'Internal server error' }, 500)
         : json({ id: 'm-ada-2' }),
     )
     const { result } = renderUndo(P1)
@@ -77,7 +77,7 @@ describe('useAdminUndo', () => {
     expect(userIds(stacks().undoStack)).toEqual([['bob']])
     expect(userIds(stacks().redoStack)).toEqual([['ada']])
     expect(showToast.error).toHaveBeenCalledWith(
-      'Failed to undo for 1 of 2 members: Cannot add disabled user to project',
+      'Failed to undo for 1 of 2 members: Internal server error',
     )
     expect(showToast.success).not.toHaveBeenCalled()
 
@@ -95,7 +95,7 @@ describe('useAdminUndo', () => {
     await act(() => result.current.handleUndo())
     mockApiFetch.mockImplementation(async (_, init) =>
       JSON.parse(String(init?.body)).userId === 'ada'
-        ? json({ error: 'User not found' }, 404)
+        ? json({ error: 'Service unavailable' }, 503)
         : json({ id: 'm-bob-2' }),
     )
 
@@ -104,8 +104,145 @@ describe('useAdminUndo', () => {
     expect(userIds(stacks().redoStack)).toEqual([['ada']])
     expect(userIds(stacks().undoStack)).toEqual([['bob']])
     expect(showToast.error).toHaveBeenCalledWith(
-      'Failed to redo for 1 of 2 members: User not found',
+      'Failed to redo for 1 of 2 members: Service unavailable',
     )
+  })
+
+  describe('an entry that can never be applied', () => {
+    /** Two removals on the stack; restoring bob (the newer one) is answered with `status` */
+    function removedAdaThenBob(status: number, error: string) {
+      useAdminUndoStore.getState().pushMemberRemove('p1', [member('ada')])
+      useAdminUndoStore.getState().pushMemberRemove('p1', [member('bob')])
+      mockApiFetch.mockImplementation(async (_, init) =>
+        JSON.parse(String(init?.body)).userId === 'bob'
+          ? json({ error }, status)
+          : json({ id: 'm-ada-2' }),
+      )
+    }
+
+    it.each([
+      [400, 'Cannot add disabled user to project'],
+      [403, 'Forbidden: Missing permission'],
+      [404, 'User not found'],
+      [409, 'Conflict'],
+    ])(
+      '%i: is removed, says so, and the next undo reaches the older entry',
+      async (status, error) => {
+        removedAdaThenBob(status, error)
+        const { result } = renderUndo(P1)
+
+        await act(() => result.current.handleUndo())
+
+        expect(showToast.error).toHaveBeenCalledWith(
+          `This action could not be undone and was removed from history: ${error}`,
+        )
+        expect(showToast.success).not.toHaveBeenCalled()
+        expect(userIds(stacks().undoStack)).toEqual([['ada']])
+        expect(stacks().redoStack).toEqual([])
+        expect(invalidated).toEqual([])
+
+        await act(() => result.current.handleUndo())
+
+        expect(showToast.success).toHaveBeenCalledWith('Restored 1 member (Ctrl+Y to redo)')
+        expect(stacks().undoStack).toEqual([])
+        expect(userIds(stacks().redoStack)).toEqual([['ada']])
+      },
+    )
+
+    it.each([
+      [401, 'Unauthorized'],
+      [429, 'Too many requests. Please try again in 1 minute.'],
+      [500, 'Internal server error'],
+      [502, 'Bad gateway'],
+    ])('%i is not that: the entry stays on top for a retry', async (status, error) => {
+      removedAdaThenBob(status, error)
+      const { result } = renderUndo(P1)
+
+      await act(() => result.current.handleUndo())
+
+      expect(showToast.error).toHaveBeenCalledWith(`Failed to undo: ${error}`)
+      expect(userIds(stacks().undoStack)).toEqual([['ada'], ['bob']])
+      expect(stacks().redoStack).toEqual([])
+    })
+
+    it('a network error is not that either', async () => {
+      useAdminUndoStore.getState().pushMemberRemove('p1', [member('ada')])
+      useAdminUndoStore.getState().pushMemberRemove('p1', [member('bob')])
+      mockApiFetch.mockRejectedValue(new TypeError('Failed to fetch'))
+      const { result } = renderUndo(P1)
+
+      await act(() => result.current.handleUndo())
+
+      expect(showToast.error).toHaveBeenCalledWith('Failed to undo: could not reach the server')
+      expect(userIds(stacks().undoStack)).toEqual([['ada'], ['bob']])
+    })
+
+    it('is removed from the redo stack by a redo', async () => {
+      useAdminUndoStore.getState().pushMemberAdd('p1', [member('ada')])
+      useAdminUndoStore.getState().pushMemberAdd('p1', [member('bob')])
+      const { result } = renderUndo(P1)
+      await act(() => result.current.handleUndo())
+      await act(() => result.current.handleUndo())
+      expect(userIds(stacks().redoStack)).toEqual([['bob'], ['ada']])
+      mockApiFetch.mockImplementation(async (_, init) =>
+        JSON.parse(String(init?.body)).userId === 'ada'
+          ? json({ error: 'User not found' }, 404)
+          : json({ id: 'm-bob-2' }),
+      )
+
+      await act(() => result.current.handleRedo())
+
+      expect(showToast.error).toHaveBeenCalledWith(
+        'This action could not be redone and was removed from history: User not found',
+      )
+      expect(userIds(stacks().redoStack)).toEqual([['bob']])
+      expect(stacks().undoStack).toEqual([])
+
+      await act(() => result.current.handleRedo())
+      expect(userIds(stacks().undoStack)).toEqual([['bob']])
+    })
+
+    it('keeps the parts of a bulk entry that were applied or can be retried', async () => {
+      useAdminUndoStore
+        .getState()
+        .pushMemberRemove('p1', [member('ada'), member('bob'), member('cyd')])
+      mockApiFetch.mockImplementation(async (_, init) => {
+        const { userId } = JSON.parse(String(init?.body))
+        if (userId === 'bob') return json({ error: 'User not found' }, 404)
+        if (userId === 'cyd') return json({ error: 'Internal server error' }, 500)
+        return json({ id: 'm-ada-2' })
+      })
+      const { result } = renderUndo(P1)
+
+      await act(() => result.current.handleUndo())
+
+      expect(userIds(stacks().undoStack)).toEqual([['cyd']])
+      expect(userIds(stacks().redoStack)).toEqual([['ada']])
+      expect(showToast.error).toHaveBeenCalledWith(
+        '1 of 3 members could not be undone and was removed from history: User not found',
+      )
+    })
+
+    it('keeps the applied part of a bulk entry when the rest is removed', async () => {
+      useAdminUndoStore.getState().pushMemberRemove('p1', [member('ada'), member('bob')])
+      mockApiFetch.mockImplementation(async (_, init) =>
+        JSON.parse(String(init?.body)).userId === 'bob'
+          ? json({ error: 'Cannot add disabled user to project' }, 400)
+          : json({ id: 'm-ada-2' }),
+      )
+      const { result } = renderUndo(P1)
+
+      await act(() => result.current.handleUndo())
+
+      expect(stacks().undoStack).toEqual([])
+      expect(userIds(stacks().redoStack)).toEqual([['ada']])
+      // Not a success toast: part of the entry is gone
+      expect(showToast.success).not.toHaveBeenCalled()
+      expect(showToast.error).toHaveBeenCalledWith(
+        '1 of 2 members could not be undone and was removed from history: Cannot add disabled user to project',
+      )
+      expect(invalidated).toContain('members/project/p1')
+    })
   })
 
   it('refreshes the member lists of the project and the user pages after a change', async () => {

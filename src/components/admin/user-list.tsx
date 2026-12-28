@@ -73,6 +73,7 @@ import {
 import { useAdminUndoShortcuts } from '@/hooks/use-admin-undo'
 import { useAdminUserUndo } from '@/hooks/use-admin-user-undo'
 import { useCurrentUser } from '@/hooks/use-current-user'
+import { useDeleteUser } from '@/hooks/use-delete-user'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch, withBasePath } from '@/lib/base-path'
 import { demoStorage, isDemoMode } from '@/lib/demo'
@@ -162,13 +163,8 @@ export function UserList() {
   const [resetPwLoading, setResetPwLoading] = useState(false)
 
   // Undo store
-  const {
-    pushUserDisable,
-    pushUserEnable,
-    pushUserMakeAdmin,
-    pushUserRemoveAdmin,
-    clear: clearUndoHistory,
-  } = useAdminUndoStore()
+  const { pushUserDisable, pushUserEnable, pushUserMakeAdmin, pushUserRemoveAdmin } =
+    useAdminUndoStore()
 
   // Filter and sort state
   const [search, setSearch] = useState('')
@@ -342,55 +338,11 @@ export function UserList() {
     },
   })
 
-  const deleteUser = useMutation({
-    mutationFn: async ({
-      username,
-      permanent,
-      confirmPassword,
-      totpCode,
-      isRecoveryCode,
-    }: {
-      username: string
-      permanent: boolean
-      confirmPassword: string
-      totpCode?: string
-      isRecoveryCode?: boolean
-    }) => {
-      if (isDemoMode()) {
-        showToast.info('User management is read-only in demo mode')
-        return { action: 'demo' }
-      }
-      const url = permanent
-        ? `/api/admin/users/${username}?permanent=true`
-        : `/api/admin/users/${username}`
-      const res = await apiFetch(url, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirmPassword, totpCode, isRecoveryCode }),
-      })
-      if (!res.ok) {
-        const error = await res.json()
-        throw new Error(error.error || 'Failed to delete user')
-      }
-      return res.json()
-    },
-    onSuccess: (data) => {
-      if (data.action === 'demo') return
-      // If the user deleted/disabled themselves, sign them out
-      if (deleteUsername === currentUser?.username) {
-        signOut({ redirect: false }).then(() => {
-          window.location.href = withBasePath('/login')
-        })
-        return
-      }
-      queryClient.invalidateQueries({ queryKey: ['admin', 'users'] })
-      clearUndoHistory()
-      showToast.success(data.action === 'deleted' ? 'User permanently deleted' : 'User disabled')
+  const deleteUser = useDeleteUser({
+    currentUsername: currentUser?.username,
+    onDeleted: () => {
       setDeleteUsername(null)
       setShowDeleteReauthDialog(false)
-    },
-    onError: (error) => {
-      showToast.error(error.message)
     },
   })
 
@@ -1638,9 +1590,9 @@ export function UserList() {
           actionLabel="Delete Permanently"
           actionVariant="destructive"
           onConfirm={async (password, totpCode, isRecoveryCode) => {
-            if (!deleteUsername) return
+            if (!userToDelete) return
             await deleteUser.mutateAsync({
-              username: deleteUsername,
+              user: userToDelete,
               permanent: true,
               confirmPassword: password,
               totpCode,

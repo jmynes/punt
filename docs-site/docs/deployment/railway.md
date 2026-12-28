@@ -148,6 +148,15 @@ Railway provides built-in metrics:
 
 ## Scaling
 
+### Keep One Replica
+
+Leave the service at **one replica**. PUNT keeps its real-time event streams in
+the memory of the server process, so with more replicas each browser tab only
+hears about the changes handled by the replica it is connected to, and a
+removed member's event stream is not closed on the other replicas. Scale up
+(more memory and CPU), not out. See
+[Run a Single Process](/deployment/overview#run-a-single-process).
+
 ### Upgrade Plan
 
 Railway's free tier includes:

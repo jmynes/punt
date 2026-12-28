@@ -6,10 +6,18 @@
  *   update_ticket needs `tickets.manage_any`, or `tickets.manage_own` for a
  *     ticket the user created (PATCH /api/projects/<key>/tickets/<id>)
  * The read tools need project membership, as the read routes do.
+ * A system admin sees and may change every project, member or not
+ * (`visibleProjectsWhere`, `requireMembership`), through the tools as through
+ * the API.
+ *
+ * A tool that writes also does what the route does besides the write: the
+ * project's open boards are told (`ticket.created`, `ticket.updated`,
+ * `ticket.moved`) and the ticket's activity timeline gets its entries.
  */
 
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db } from '@/lib/db'
+import { projectEvents, type TicketEvent } from '@/lib/events'
 import type { Permission } from '@/lib/permissions'
 
 vi.mock('@/lib/auth', () => ({ auth: vi.fn(async () => null) }))
@@ -27,7 +35,9 @@ const DONE = 'chatperm-col-done'
 const CHATTER = 'chatperm-chatter'
 const SOMEONE = 'chatperm-someone'
 const OUTSIDER = 'chatperm-outsider'
-const USERS = [CHATTER, SOMEONE, OUTSIDER]
+/** A system admin who is not a member of the project. */
+const ADMIN = 'chatperm-admin'
+const USERS = [CHATTER, SOMEONE, OUTSIDER, ADMIN]
 
 /** Ticket 1 was created by somebody else, ticket 2 by the chatting user. */
 const THEIRS = 'chatperm-ticket-1'
@@ -48,7 +58,13 @@ async function grant(userId: string, permissions: Permission[]) {
 async function seed() {
   await cleanup()
   await db.user.createMany({
-    data: USERS.map((id) => ({ id, username: id, name: id, passwordHash: 'x' })),
+    data: USERS.map((id) => ({
+      id,
+      username: id,
+      name: id,
+      passwordHash: 'x',
+      isSystemAdmin: id === ADMIN,
+    })),
   })
   await db.project.create({
     data: { id: PROJECT.id, name: 'Chat tools', key: PROJECT.key, nextTicketNumber: 3 },
@@ -75,9 +91,27 @@ async function seed() {
 
 const ticket = (id: string) => db.ticket.findUniqueOrThrow({ where: { id } })
 const ticketCount = () => db.ticket.count({ where: { projectId: PROJECT.id } })
+const ticketByNumber = (number: number) =>
+  db.ticket.findUniqueOrThrow({
+    where: { projectId_number: { projectId: PROJECT.id, number } },
+  })
+const activity = (ticketId: string) =>
+  db.ticketActivity.findMany({ where: { ticketId }, orderBy: { field: 'asc' } })
+
+/** What a board that has the project open would receive. */
+let events: TicketEvent[] = []
+let stopListening = () => {}
 
 beforeEach(async () => {
   await seed()
+  events = []
+  stopListening = projectEvents.subscribeToProject(PROJECT.id, (event) => {
+    events.push(event as TicketEvent)
+  })
+})
+
+afterEach(() => {
+  stopListening()
 })
 
 afterAll(async () => {
@@ -167,6 +201,258 @@ describe('update_ticket', () => {
       result: 'Ticket CHATPERM-1 not found or access denied',
     })
     expect(await ticket(THEIRS)).toMatchObject({ title: 'Ticket 1' })
+  })
+})
+
+describe('create_ticket does what POST /tickets does', () => {
+  const input = { projectKey: PROJECT.key, title: 'Made by the chat tool' }
+
+  it('tells the open boards and writes the "created" activity entry', async () => {
+    await grant(CHATTER, ['tickets.create'])
+
+    const result = await executeTool('create_ticket', input, CHATTER)
+
+    expect(result.success).toBe(true)
+    const created = await ticketByNumber(3)
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: 'ticket.created',
+        projectId: PROJECT.id,
+        ticketId: created.id,
+        userId: CHATTER,
+      }),
+    ])
+    // No tab made this change itself: every tab, the chatting one too, must fetch the ticket
+    expect(events[0].tabId).toBeUndefined()
+    expect(await activity(created.id)).toEqual([
+      expect.objectContaining({ action: 'created', userId: CHATTER, agentId: null }),
+    ])
+  })
+
+  it('attributes the ticket and its activity to the agent whose API key made the request', async () => {
+    await grant(CHATTER, ['tickets.create'])
+    const agent = await db.agent.create({
+      data: { name: 'Chat agent', apiKeyHash: 'chatperm-agent-key-hash', ownerId: CHATTER },
+    })
+
+    await executeTool('create_ticket', input, CHATTER, { agentId: agent.id, agentName: agent.name })
+
+    const created = await ticketByNumber(3)
+    expect(created).toMatchObject({
+      creatorId: CHATTER,
+      createdByAgentId: agent.id,
+      createdByAgentName: 'Chat agent',
+    })
+    expect(await activity(created.id)).toEqual([
+      expect.objectContaining({ action: 'created', agentId: agent.id, agentName: 'Chat agent' }),
+    ])
+  })
+
+  it('records the sprint the ticket starts in, as the ticket API does', async () => {
+    await grant(CHATTER, ['tickets.create'])
+    const sprint = await db.sprint.create({
+      data: { name: 'Sprint 1', number: 1, projectId: PROJECT.id, status: 'active' },
+    })
+
+    await executeTool('create_ticket', { ...input, sprint: 'sprint 1' }, CHATTER)
+
+    const created = await ticketByNumber(3)
+    expect(created.sprintId).toBe(sprint.id)
+    expect(await db.ticketSprintHistory.findMany({ where: { ticketId: created.id } })).toEqual([
+      expect.objectContaining({ sprintId: sprint.id, entryType: 'added' }),
+    ])
+  })
+
+  it('refuses what the ticket API refuses: a subtask under a subtask', async () => {
+    await grant(CHATTER, ['tickets.create'])
+    await db.ticket.update({ where: { id: THEIRS }, data: { type: 'subtask' } })
+
+    const result = await executeTool('create_ticket', { ...input, parent: 'CHATPERM-1' }, CHATTER)
+
+    expect(result).toEqual({ success: false, result: 'Subtasks cannot have subtasks' })
+    expect(await ticketCount()).toBe(2)
+    expect(events).toEqual([])
+  })
+
+  it('announces nothing when the ticket is refused', async () => {
+    await grant(CHATTER, ['tickets.manage_any'])
+
+    await executeTool('create_ticket', input, CHATTER)
+
+    expect(events).toEqual([])
+  })
+})
+
+describe('update_ticket does what PATCH /tickets/<id> does', () => {
+  it('a status change: tells the open boards the ticket moved, and logs both changes as one group', async () => {
+    await grant(CHATTER, ['tickets.manage_any'])
+
+    const result = await executeTool(
+      'update_ticket',
+      { key: 'CHATPERM-1', title: 'Edited by the chat tool', column: 'Done' },
+      CHATTER,
+    )
+
+    expect(result.success).toBe(true)
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: 'ticket.moved',
+        projectId: PROJECT.id,
+        ticketId: THEIRS,
+        userId: CHATTER,
+      }),
+    ])
+    const entries = await activity(THEIRS)
+    expect(entries).toEqual([
+      expect.objectContaining({ action: 'moved', field: 'status', userId: CHATTER }),
+      expect.objectContaining({
+        action: 'updated',
+        field: 'title',
+        oldValue: 'Ticket 1',
+        newValue: 'Edited by the chat tool',
+      }),
+    ])
+    // The column is stored the way the timeline renders it
+    expect(JSON.parse(entries[0].oldValue ?? '')).toMatchObject({ name: 'To Do' })
+    expect(JSON.parse(entries[0].newValue ?? '')).toMatchObject({ name: 'Done' })
+    expect(entries[0].groupId).toBeTruthy()
+    expect(entries[1].groupId).toBe(entries[0].groupId)
+  })
+
+  it('an edit that moves nothing: ticket.updated and one activity entry', async () => {
+    await grant(CHATTER, ['tickets.manage_any'])
+
+    await executeTool('update_ticket', { key: 'CHATPERM-1', priority: 'high' }, CHATTER)
+
+    expect(events.map((event) => event.type)).toEqual(['ticket.updated'])
+    expect(await activity(THEIRS)).toEqual([
+      expect.objectContaining({
+        action: 'priority_changed',
+        field: 'priority',
+        oldValue: 'medium',
+        newValue: 'high',
+        groupId: null,
+      }),
+    ])
+  })
+
+  it('logs an assignment and a sprint change the way the ticket API does', async () => {
+    await grant(CHATTER, ['tickets.manage_any'])
+    await grant(SOMEONE, [])
+    await db.sprint.create({
+      data: { name: 'Sprint 1', number: 1, projectId: PROJECT.id, status: 'active' },
+    })
+
+    await executeTool(
+      'update_ticket',
+      { key: 'CHATPERM-2', assignee: SOMEONE, sprint: 'Sprint 1' },
+      CHATTER,
+    )
+
+    expect(events.map((event) => event.type)).toEqual(['ticket.sprint_changed'])
+    expect(await activity(MINE)).toEqual([
+      // The assignee by id (the timeline looks the user up), the sprint by name
+      expect.objectContaining({
+        action: 'assigned',
+        field: 'assignee',
+        oldValue: null,
+        newValue: SOMEONE,
+      }),
+      expect.objectContaining({
+        action: 'sprint_changed',
+        field: 'sprint',
+        oldValue: null,
+        newValue: 'Sprint 1',
+      }),
+    ])
+  })
+
+  it('attributes the activity to the agent whose API key made the request', async () => {
+    await grant(CHATTER, ['tickets.manage_any'])
+
+    await executeTool('update_ticket', { key: 'CHATPERM-1', priority: 'low' }, CHATTER, {
+      agentId: 'agent-7',
+      agentName: 'Chat agent',
+    })
+
+    expect(await activity(THEIRS)).toEqual([
+      expect.objectContaining({ userId: CHATTER, agentId: 'agent-7', agentName: 'Chat agent' }),
+    ])
+  })
+
+  it('writes and announces nothing when nothing changes or the edit is refused', async () => {
+    await grant(CHATTER, ['tickets.create', 'tickets.manage_own'])
+
+    // Somebody else's ticket, and the user's own ticket with the values it already has
+    await executeTool('update_ticket', { key: 'CHATPERM-1', priority: 'high' }, CHATTER)
+    await executeTool('update_ticket', { key: 'CHATPERM-2', title: 'Ticket 2' }, CHATTER)
+
+    expect(events).toEqual([])
+    expect(await activity(THEIRS)).toEqual([])
+    expect(await activity(MINE)).toEqual([])
+  })
+})
+
+describe('a system admin who is not a member of the project', () => {
+  it('reads the project through every read tool', async () => {
+    const key = { projectKey: PROJECT.key }
+
+    expect((await executeTool('list_projects', {}, ADMIN)).result).toContain('CHATPERM')
+    expect((await executeTool('get_project', { key: PROJECT.key }, ADMIN)).result).toContain(
+      'Chat tools',
+    )
+    expect((await executeTool('list_tickets', key, ADMIN)).result).toContain('CHATPERM-1')
+    expect((await executeTool('get_ticket', { key: 'CHATPERM-1' }, ADMIN)).result).toContain(
+      'Ticket 1',
+    )
+    expect((await executeTool('list_sprints', key, ADMIN)).success).toBe(true)
+    expect((await executeTool('list_labels', key, ADMIN)).success).toBe(true)
+  })
+
+  it('creates and edits tickets, as through the API', async () => {
+    const created = await executeTool(
+      'create_ticket',
+      { projectKey: PROJECT.key, title: 'Made by an admin' },
+      ADMIN,
+    )
+    const edited = await executeTool(
+      'update_ticket',
+      { key: 'CHATPERM-1', title: 'Edited by an admin' },
+      ADMIN,
+    )
+
+    expect(created).toEqual({
+      success: true,
+      result: 'Created ticket CHATPERM-3: Made by an admin',
+    })
+    expect(edited.success).toBe(true)
+    expect(await ticket(THEIRS)).toMatchObject({ title: 'Edited by an admin' })
+    expect(events.map((event) => event.type)).toEqual(['ticket.created', 'ticket.updated'])
+  })
+
+  it('still sees nothing as an ordinary user who is not a member', async () => {
+    expect((await executeTool('list_projects', {}, OUTSIDER)).result).toBe('No projects found')
+    expect((await executeTool('get_project', { key: PROJECT.key }, OUTSIDER)).success).toBe(false)
+    expect((await executeTool('list_sprints', { projectKey: PROJECT.key }, OUTSIDER)).success).toBe(
+      false,
+    )
+    expect((await executeTool('list_labels', { projectKey: PROJECT.key }, OUTSIDER)).success).toBe(
+      false,
+    )
+  })
+
+  it('refuses a user whose account was disabled while the conversation was running', async () => {
+    await grant(CHATTER, ['tickets.create'])
+    await db.user.update({ where: { id: CHATTER }, data: { isActive: false } })
+
+    const result = await executeTool(
+      'create_ticket',
+      { projectKey: PROJECT.key, title: 'Too late' },
+      CHATTER,
+    )
+
+    expect(result.success).toBe(false)
+    expect(await ticketCount()).toBe(2)
   })
 })
 

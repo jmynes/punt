@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { badRequestError, handleApiError, validationError } from '@/lib/api-utils'
-import { createActivityGroupId, logBatchChanges, logTicketCreated } from '@/lib/audit'
+import { createActivityGroupId, logBatchChanges } from '@/lib/audit'
 import {
   requireAuth,
   requireMembership,
@@ -12,7 +12,7 @@ import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
 import { TICKET_SELECT_FULL, transformTicket } from '@/lib/prisma-selects'
-import { createTicketSchema, insertTickets, validateTicketCreate } from '@/lib/ticket-create'
+import { createTicket, createTicketSchema } from '@/lib/ticket-create'
 import { resolveResolutionColumnCoupling } from '@/lib/ticket-mutations-server'
 import { TICKET_ALLOCATION_TRANSACTION_OPTIONS } from '@/lib/ticket-number'
 import type { TicketPlacement } from '@/lib/ticket-order'
@@ -88,32 +88,15 @@ export async function POST(
       return validationError(parsed)
     }
 
-    // Column, reporter, parent, assignee, watchers, labels and sprint must fit the project
-    const invalid = await validateTicketCreate(parsed.data, projectId)
-    if (invalid) {
-      return badRequestError(invalid)
-    }
-
-    // Create the ticket with the next number in the project
-    const ticket = await db.$transaction(async (tx) => {
-      const [newTicket] = await insertTickets(tx, user, projectId, [parsed.data])
-      return newTicket
-    }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
-
-    // Log ticket creation in audit trail
-    const activityId = await logTicketCreated(ticket.id, user.id, user)
-
-    // Emit real-time event for other clients
-    // Include tabId from header so the originating tab can skip the event
+    // Validate against the project, insert, log the activity entry and tell
+    // the other clients: one function, shared with the chat tool. The tab id
+    // lets the originating tab skip the event.
     const tabId = request.headers.get('X-Tab-Id') || undefined
-    projectEvents.emitTicketEvent({
-      type: 'ticket.created',
-      projectId,
-      ticketId: ticket.id,
-      userId: user.id,
-      tabId,
-      timestamp: Date.now(),
-    })
+    const created = await createTicket(user, projectId, parsed.data, { tabId })
+    if ('invalid' in created) {
+      return badRequestError(created.invalid)
+    }
+    const { ticket, activityId } = created
 
     return NextResponse.json(
       {

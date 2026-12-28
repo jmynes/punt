@@ -1171,6 +1171,7 @@ async function createAdminUser(prompt: ReturnType<typeof createPrompter>) {
     const { config: loadEnv } = await import('dotenv')
     loadEnv({ path: `${ROOT}.env`, quiet: true })
     const { createPrismaClient } = await import('../src/lib/prisma-client')
+    const { equalsIgnoreCase } = await import('../src/lib/case-insensitive')
     const prisma = createPrismaClient()
 
     try {
@@ -1186,10 +1187,10 @@ async function createAdminUser(prompt: ReturnType<typeof createPrompter>) {
         return
       }
 
-      // Check if email already exists
+      // Check if email already exists (addresses are unique regardless of case)
       if (email) {
-        const existingEmail = await prisma.user.findUnique({
-          where: { email },
+        const existingEmail = await prisma.user.findFirst({
+          where: { email: equalsIgnoreCase(email) },
         })
         if (existingEmail) {
           warn(`Email "${email}" is already in use. Creating user without email.`)

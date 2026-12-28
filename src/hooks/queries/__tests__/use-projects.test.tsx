@@ -201,10 +201,69 @@ describe('useUpdateProject', () => {
     await waitFor(() => expect(result.current.list.isFetching).toBe(false))
     expect(useProjectsStore.getState().projects).toEqual([saved])
   })
+
+  // Pages find their project by the key in the URL. A key that changes in the
+  // store before the server accepted it makes Project Settings (and the
+  // board, backlog, ...) see "no such project" and leave for the dashboard,
+  // where a refused change then left the user.
+  describe('a change of the project key', () => {
+    const saved = { id: 'p1', name: 'Old', key: 'OLD', color: '#000', role: 'owner' }
+
+    function pendingUpdate() {
+      let accept: (project: unknown) => void = () => {}
+      let refuse: (error: Error) => void = () => {}
+      provider.updateProject.mockReturnValue(
+        new Promise((resolve, reject) => {
+          accept = resolve
+          refuse = reject
+        }),
+      )
+      return { accept: (project: unknown) => accept(project), refuse: (e: Error) => refuse(e) }
+    }
+
+    it('is not shown before the server has accepted it, and nothing else of the request is', async () => {
+      useProjectsStore.setState({ projects: [saved] })
+      const request = pendingUpdate()
+      const { result } = renderHook(() => useUpdateProject(), { wrapper })
+
+      result.current.mutate({ id: 'p1', name: 'New', key: 'NEW' })
+      await waitFor(() => expect(provider.updateProject).toHaveBeenCalled())
+
+      expect(useProjectsStore.getState().projects).toEqual([saved])
+      expect(useProjectsStore.getState().getProjectByKey('OLD')?.id).toBe('p1')
+
+      request.accept({ ...saved, name: 'New', key: 'NEW' })
+      await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+      expect(useProjectsStore.getState().projects[0]).toMatchObject({ name: 'New', key: 'NEW' })
+      expect(showToast.success).toHaveBeenCalledWith('Project updated')
+    })
+
+    it('leaves the project where it is when the server refuses it', async () => {
+      useProjectsStore.setState({ projects: [saved] })
+      const request = pendingUpdate()
+      const seen: Array<string | undefined> = []
+      const unsubscribe = useProjectsStore.subscribe((state) => {
+        seen.push(state.getProjectByKey('OLD')?.id)
+      })
+      const { result } = renderHook(() => useUpdateProject(), { wrapper })
+
+      result.current.mutate({ id: 'p1', name: 'New', key: 'TAKEN' })
+      await waitFor(() => expect(provider.updateProject).toHaveBeenCalled())
+      request.refuse(new Error('Project key already exists'))
+      await waitFor(() => expect(result.current.isError).toBe(true))
+      unsubscribe()
+
+      // At no point was the project missing under its key
+      expect(seen.every((id) => id === 'p1')).toBe(true)
+      expect(useProjectsStore.getState().projects).toEqual([saved])
+      expect(showToast.error).toHaveBeenCalledWith('Project key already exists')
+    })
+  })
 })
 
 describe('useDeleteProject', () => {
-  it('optimistically removes the project and toasts on success', async () => {
+  it('removes the project and toasts on success', async () => {
     useProjectsStore.setState({
       projects: [{ id: 'p1', name: 'P', key: 'P', color: '#000', role: 'owner' }],
     })
@@ -250,7 +309,9 @@ describe('useDeleteProject', () => {
     expect(showToast.error).toHaveBeenCalledWith('cannot delete')
   })
 
-  it('puts the project back in the store, in its place, when deletion fails', async () => {
+  // A project that leaves the store sends the page showing it to the
+  // dashboard: it must not leave before the server has deleted it
+  it('keeps the project in the store until the server confirms, and when it refuses', async () => {
     const list = [
       { id: 'p1', name: 'One', key: 'ONE', color: '#000', role: 'owner' },
       { id: 'p2', name: 'Two', key: 'TWO', color: '#000', role: 'owner' },
@@ -267,14 +328,20 @@ describe('useDeleteProject', () => {
       wrapper,
     })
     await waitFor(() => expect(useProjectsStore.getState().projects).toHaveLength(3))
+    const counts: number[] = []
+    const unsubscribe = useProjectsStore.subscribe((state) => counts.push(state.projects.length))
 
     result.current.remove.mutate({ id: 'p2', confirmPassword: 'wrong' })
-    await waitFor(() => expect(useProjectsStore.getState().projects).toHaveLength(2))
+    await waitFor(() => expect(provider.deleteProject).toHaveBeenCalled())
+    expect(useProjectsStore.getState().projects).toEqual(list)
     refuse(new Error('Incorrect password'))
 
     await waitFor(() => expect(result.current.remove.isError).toBe(true))
     await waitFor(() => expect(result.current.list.isFetching).toBe(false))
+    unsubscribe()
+    expect(counts.every((count) => count === 3)).toBe(true)
     expect(useProjectsStore.getState().projects).toEqual(list)
+    expect(showToast.error).toHaveBeenCalledWith('Incorrect password')
   })
 
   it('forgets what the tab holds about a deleted project', async () => {

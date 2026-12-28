@@ -23,7 +23,7 @@ export class AnthropicProvider implements ChatProvider {
   }
 
   async sendMessage(params: ChatProviderParams): Promise<void> {
-    const { messages, userId, systemPrompt, onEvent } = params
+    const { messages, userId, agent, systemPrompt, onEvent } = params
 
     // Get user's API key
     const user = await db.user.findUnique({
@@ -96,6 +96,7 @@ export class AnthropicProvider implements ChatProvider {
               block.name as ChatToolName,
               block.input as Record<string, unknown>,
               userId,
+              agent,
             )
 
             // Notify about tool result

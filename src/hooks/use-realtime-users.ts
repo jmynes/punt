@@ -7,6 +7,7 @@ import { brandingKeys } from '@/hooks/queries/use-branding'
 import { availableUserKeys, memberKeys } from '@/hooks/queries/use-members'
 import { projectKeys } from '@/hooks/queries/use-projects'
 import { ticketKeys } from '@/hooks/queries/use-tickets'
+import { invalidateQueriesShowingUser } from '@/hooks/queries/user-references'
 import { permissionKeys } from '@/hooks/use-permissions'
 import { getTabId } from '@/hooks/use-realtime'
 import { withBasePath } from '@/lib/base-path'
@@ -46,6 +47,17 @@ interface ConnectedEvent {
 
 type SSEEvent =
   UserEvent | BrandingEvent | SettingsEvent | MemberEvent | RoleEvent | AgentEvent | ConnectedEvent
+
+/** A user as the admin pages cache it: the fields a user event can change. */
+interface AdminUserRow {
+  id: string
+  isSystemAdmin?: boolean
+  isActive?: boolean
+  name?: string
+  avatar?: string | null
+  avatarColor?: string | null
+  totpEnabled?: boolean
+}
 
 /**
  * Refetch what the current user may do in a project. Views key that query by
@@ -149,6 +161,21 @@ export function useRealtimeUsers(enabled = true): RealtimeStatus {
           return
         }
 
+        // What is shown with a user wherever they appear: name and avatar
+        const profileChanged =
+          data.type === 'user.updated' &&
+          (data.changes?.name !== undefined ||
+            data.changes?.avatar !== undefined ||
+            data.changes?.avatarColor !== undefined)
+
+        // Member lists, assignee pickers, tickets, comments and activity embed
+        // a copy of the user: refetch the queries that show this one, and only
+        // those. This also runs for the tab that made the change: saving a
+        // profile refreshes that tab's session, not the lists it has cached.
+        if (data.type === 'user.updated' && profileChanged) {
+          invalidateQueriesShowingUser(queryClient, data.userId)
+        }
+
         // Skip events from this tab (already handled optimistically)
         if (data.tabId && data.tabId === tabId) return
 
@@ -156,17 +183,14 @@ export function useRealtimeUsers(enabled = true): RealtimeStatus {
 
         // Handle user profile updates
         if (data.type === 'user.updated') {
+          const isOwn = currentUserId === data.userId
           // The current user's own system admin flag changed. The session carries
           // it (admin navigation, useIsSystemAdmin), so the session is refreshed.
-          const ownAdminFlagChanged =
-            currentUserId === data.userId && data.changes?.isSystemAdmin !== undefined
+          const ownAdminFlagChanged = isOwn && data.changes?.isSystemAdmin !== undefined
 
-          // Profile changes (name, avatar) are refreshed for any user's event
-          if (
-            data.changes?.name !== undefined ||
-            data.changes?.avatar !== undefined ||
-            ownAdminFlagChanged
-          ) {
+          // The session holds the current user's own name and avatar (changed
+          // in another tab or by an admin). Somebody else's are not in it.
+          if ((isOwn && profileChanged) || ownAdminFlagChanged) {
             updateSession()
           }
 
@@ -205,55 +229,31 @@ export function useRealtimeUsers(enabled = true): RealtimeStatus {
 
           // Update the admin users list cache directly instead of refetching
           // Don't use exact: true since the query key has filter parameters
-          queryClient.setQueriesData<
-            Array<{
-              id: string
-              isSystemAdmin?: boolean
-              isActive?: boolean
-              name?: string
-              totpEnabled?: boolean
-            }>
-          >({ queryKey: ['admin', 'users'] }, (oldData) => {
-            if (!oldData || !Array.isArray(oldData)) return oldData
-            return oldData.map((user) => {
-              if (user.id === data.userId && data.changes) {
-                return {
-                  ...user,
-                  ...(data.changes.isSystemAdmin !== undefined && {
-                    isSystemAdmin: data.changes.isSystemAdmin,
-                  }),
-                  ...(data.changes.isActive !== undefined && { isActive: data.changes.isActive }),
-                  ...(data.changes.name !== undefined && { name: data.changes.name }),
-                  ...(data.changes.totpEnabled !== undefined && {
-                    totpEnabled: data.changes.totpEnabled,
-                  }),
-                }
-              }
-              return user
+          const changes = data.changes
+          if (changes) {
+            const patched = <T extends AdminUserRow>(user: T): T => ({
+              ...user,
+              ...(changes.isSystemAdmin !== undefined && { isSystemAdmin: changes.isSystemAdmin }),
+              ...(changes.isActive !== undefined && { isActive: changes.isActive }),
+              ...(changes.name !== undefined && { name: changes.name }),
+              ...(changes.avatar !== undefined && { avatar: changes.avatar }),
+              ...(changes.avatarColor !== undefined && { avatarColor: changes.avatarColor }),
+              ...(changes.totpEnabled !== undefined && { totpEnabled: changes.totpEnabled }),
             })
-          })
 
-          // Update individual user profile cache
-          queryClient.setQueryData<{
-            id: string
-            isSystemAdmin?: boolean
-            isActive?: boolean
-            name?: string
-            totpEnabled?: boolean
-          }>(['admin', 'users', data.userId], (oldData) => {
-            if (!oldData || !data.changes) return oldData
-            return {
-              ...oldData,
-              ...(data.changes.isSystemAdmin !== undefined && {
-                isSystemAdmin: data.changes.isSystemAdmin,
-              }),
-              ...(data.changes.isActive !== undefined && { isActive: data.changes.isActive }),
-              ...(data.changes.name !== undefined && { name: data.changes.name }),
-              ...(data.changes.totpEnabled !== undefined && {
-                totpEnabled: data.changes.totpEnabled,
-              }),
-            }
-          })
+            queryClient.setQueriesData<AdminUserRow[]>(
+              { queryKey: ['admin', 'users'] },
+              (oldData) => {
+                if (!oldData || !Array.isArray(oldData)) return oldData
+                return oldData.map((user) => (user.id === data.userId ? patched(user) : user))
+              },
+            )
+
+            // Update individual user profile cache
+            queryClient.setQueryData<AdminUserRow>(['admin', 'users', data.userId], (oldData) =>
+              oldData ? patched(oldData) : oldData,
+            )
+          }
         }
 
         // Handle branding updates

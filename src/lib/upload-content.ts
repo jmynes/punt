@@ -135,6 +135,37 @@ function isTextDespiteSignature(buffer: Buffer): boolean {
   return looksLikeText(buffer)
 }
 
+/** How much of the end of a file is searched for the trailer of a PDF. */
+const PDF_TRAILER_BYTES = 2048
+
+/**
+ * Whether content is laid out as a PDF file: the version header at the start
+ * and, at the end, the `startxref` offset followed by `%%EOF` that a reader
+ * starts from. The four bytes "%PDF" alone also begin a text about PDF.
+ */
+function hasPdfStructure(buffer: Buffer): boolean {
+  if (!/^%PDF-\d\.\d/.test(buffer.subarray(0, 8).toString('latin1'))) return false
+  const tail = buffer.subarray(Math.max(0, buffer.length - PDF_TRAILER_BYTES)).toString('latin1')
+  return /startxref\s+\d+\s+%%EOF/.test(tail)
+}
+
+/**
+ * Whether identified content is a real file of the identified format, and
+ * not text that merely begins like one. Several signatures are short enough
+ * for ordinary text to start with them: `file-type` reports "GIFT ideas" as a
+ * GIF image, "Get free shipping" as a QuickTime video (bytes 4 to 7 are
+ * "free") and "%PDF is ..." as a PDF.
+ *
+ * A real image, video or Office file is not text (see `looksLikeText`). A
+ * PDF can be text from the first byte to the last, so text identified as a
+ * PDF counts as one when it also has the structure of a PDF file.
+ */
+function isRealFile(buffer: Buffer, detected: string | null): boolean {
+  if (detected === null) return false
+  if (!looksLikeText(buffer)) return true
+  return detected === 'application/pdf' && hasPdfStructure(buffer)
+}
+
 export type UploadContentCheck =
   | {
       ok: true
@@ -185,10 +216,10 @@ function relabel(detected: string | null, allowedTypes: readonly string[]): stri
  * - Built-in image, video, PDF and Office types: the signature must be the
  *   one of the declared type.
  * - `text/plain` and `text/csv` (no signature): accepted unless the content
- *   begins like an HTML, SVG or XML document, or is identified as another
- *   format. Content identified as a format that is not accepted is still
- *   taken as text when it is text: a short signature such as "BM" also
- *   matches the start of ordinary text.
+ *   begins like an HTML, SVG or XML document, or is a file of another
+ *   format. Content identified as another format is still taken as text
+ *   when it is text: a short signature such as "BM" or "GIF" also matches
+ *   the start of ordinary text.
  * - Any other type an administrator has allowed: identified content must be
  *   the declared type or another allowed type; unidentified content is accepted.
  *
@@ -196,6 +227,9 @@ function relabel(detected: string | null, allowedTypes: readonly string[]): stri
  * the extension, and a WebP saved as `.jpg` is common) is not refused when its
  * content is identified as another allowed built-in type: the result names
  * that type, and the caller stores and serves the file as what it really is.
+ * Only a real file (see `isRealFile`): text that begins like a signature
+ * ("GIF89a is a format...") stays the text it was declared as, and is refused
+ * when it was declared as anything else.
  *
  * @param buffer - The uploaded bytes
  * @param declaredType - The MIME type the client declared (already known to be allowed)
@@ -216,11 +250,11 @@ export async function checkUploadContent(
       : detected === null && !startsLikeMarkupDocument(buffer)
     if (matches) return { ok: true, type: declaredType }
 
-    const actual = relabel(detected, allowedTypes)
+    const actual = isRealFile(buffer, detected) ? relabel(detected, allowedTypes) : null
     if (actual !== null) return { ok: true, type: actual }
 
-    // Identified as a format that is not accepted, but declared as text: a
-    // short signature ("BM", "MZ", "ID3", ...) also matches ordinary text
+    // Identified as another format, but declared as text and text: a short
+    // signature ("BM", "MZ", "GIF", ...) also matches ordinary text
     if (!expected && detected !== null && isTextDespiteSignature(buffer)) {
       return { ok: true, type: declaredType }
     }

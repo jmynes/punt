@@ -127,6 +127,8 @@ Routes follow RESTful conventions in `src/app/api/`. Key categories:
 
 **Rate limiting** (`src/lib/rate-limit.ts`): Database-backed. Key limits: login 10 failures/15min, register 5/hour, password change 5/15min (all limits are in `RATE_LIMITS`). `consumeRateLimit(identifier, endpoint)` checks and counts in one atomic statement; there is deliberately no check-only function. Every call counts, except in the sign-in path (`/api/auth/check-2fa`, `/api/auth/2fa/verify` and `authorize()` in `src/lib/auth.ts`, which share the `auth/login` and `auth/2fa` counters), which passes `{ countOnly: 'failures' }` and calls `refund()` on the result once the attempt has turned out not to be a failed guess. In all three a wrong password counts on `auth/login` and a wrong code on `auth/2fa`.
 
+**Errors:** every catch block of a route ends in `handleApiError` (`src/lib/api-utils.ts`), which maps the typed errors of the auth helpers (`src/lib/api-errors.ts`: 401/403/404) by status. Do not match error messages by hand. `src/app/api/__tests__/typed-error-guard.test.ts` runs every handler of every `route.ts` against each typed error; a route that uses neither `requireAuth` nor `requireSystemAdmin` goes on its `NO_AUTH_HELPER` list.
+
 ### Real-time Events (SSE)
 
 Events are broadcast via Server-Sent Events for multi-tab/multi-user sync.
@@ -169,6 +171,7 @@ The user who made the change always receives the event (their other tabs). The a
 - `src/lib/sse-stream.ts` - `createEventStreamResponse()`, the SSE response shared by the three events routes; registers each stream under its user (and project) so it can be closed
 - Access is checked when a stream opens, so whatever takes access away also ends the streams opened under it: `emitMemberEvent()` closes the removed user's streams for that project on `member.removed`; `emitUserEvent()` closes all of a user's streams on `sessionInvalidated` or `isActive: false`, and their project streams on `isSystemAdmin: false`; `emitDatabaseEvent()` closes every per-project stream on `database.projects.wiped`, and on `database.wiped` (wipe or import) every stream except the global ones of the admin who ran it (that tab shows the result and signs itself out). A route that disables, deletes or signs out a user must emit `user.updated` with `changes: { sessionInvalidated: true }`
 - Events include `tabId` (via `X-Tab-Id` header) to skip echoing back to originating client
+- `user.updated` with a new name or avatar: `useRealtimeUsers` refetches only the cached queries whose data contains that user (`invalidateQueriesShowingUser` in `src/hooks/queries/user-references.ts`), and refreshes the session only for the current user's own change
 - 30-second keepalive comments prevent connection timeout
 - `X-Accel-Buffering: no` header disables nginx buffering
 
@@ -180,7 +183,7 @@ All client-side state lives in Zustand stores with localStorage persistence:
 - **backlog-store**: Backlog view config (21 columns, multi-filter support, sorting, filter button configuration). Filters by type/priority/status/resolution/assignee/labels/sprint/story-points/due-date. Independent filter button visibility and drag-and-drop ordering. Holds view settings only: the order of the backlog is the tickets' rank on the server, the same for everybody, and a column-header sort is a view setting on top of it. No per-browser ticket order is kept (guard test: `src/__tests__/no-browser-ticket-order.test.ts`).
 - **sprint-store**: Sprint-related state for sprint planning view.
 - **undo-store**: Undo/redo stack for all reversible actions (delete, move, paste, update, ticketCreate, projectCreate/Delete, columnRename, columnDelete, columnCreate). Each action has `toastId` for UI feedback.
-- **admin-undo-store**: Separate undo/redo for admin operations. Handles user management (enable/disable, admin toggle) and project member operations (add, remove, role changes). Supports both single and bulk operations with Ctrl+Z/Y keyboard shortcuts. The stacks are shared by the Users page, each project's Members and Roles tabs and each user's page: a page states its scope and applies the most recent entry in it through `useAdminUndo(scope)` + `useAdminUndoShortcuts()` (`src/hooks/use-admin-undo.ts`, rules in `src/lib/admin-undo.ts`). Do not call the store's `undo()`/`redo()` from a page: they take the top entry whatever it is. A failed request puts its entry back on the stack it came from. While such a page is open, Ctrl+Z/Y does not reach the ticket undo.
+- **admin-undo-store**: Separate undo/redo for admin operations. Handles user management (enable/disable, admin toggle) and project member operations (add, remove, role changes). Supports both single and bulk operations with Ctrl+Z/Y keyboard shortcuts. The stacks are shared by the Users page, each project's Members and Roles tabs and each user's page: a page states its scope and applies the most recent entry in it through `useAdminUndo(scope)` + `useAdminUndoShortcuts()` (`src/hooks/use-admin-undo.ts`, rules in `src/lib/admin-undo.ts`). Do not call the store's `undo()`/`redo()` from a page: they take the top entry whatever it is. A failed request puts its entry back on the stack it came from when it can be retried (network error, 5xx, 401, 429); any other 4xx can never succeed, so the entry is removed and the toast says so, which lets the next Ctrl+Z reach the entry below. Deleting a user removes only that user's entries (`removeUserActions`), not the history. While such a page is open, Ctrl+Z/Y does not reach the ticket undo.
 - **selection-store**: Multi-select with `selectedTicketIds: Set<string>`, clipboard via `copiedTicketIds`, and `ticketOrigins` map for arrow key navigation.
 - **projects-store**: Project list with sequential numeric ID generation.
 - **ui-store**: Modal/drawer/sidebar visibility states and `prefillTicketData` for form pre-population.
@@ -196,7 +199,7 @@ Schema in `prisma/schema.prisma`. Key models: User, Project, Ticket, Sprint, Lab
 
 **Json fields:** Role.permissions, ProjectMember.overrides, SystemSettings.defaultRolePermissions, User.totpRecoveryCodes, User.enabledMcpServers, Project.environmentBranches, Project.commitPatterns, ProjectSprintSettings.doneColumnIds, ChatMessage.metadata, SystemSettings.allowedImageTypes/allowedVideoTypes/allowedDocumentTypes. These are native PostgreSQL JSON - no manual `JSON.parse()`/`JSON.stringify()` needed. Use `Prisma.DbNull` (not `null`) when setting a nullable Json field to NULL.
 
-**Case-insensitive usernames and emails:** PostgreSQL uses `findFirst` with `mode: 'insensitive'` instead of the old `usernameLower` column. Uniqueness is enforced by expression indexes on `lower(username)` and `lower(email)` that the Prisma schema cannot express: `ensureCustomIndexes()` (`src/lib/custom-indexes.ts`) creates them, run by `prisma/create-indexes.ts` (`pnpm db:push`, `pnpm db:indexes`, and the test global setup). When existing rows collide it lists them and skips that index instead of failing; fix the rows and run `pnpm db:indexes`.
+**Case-insensitive usernames and emails:** PostgreSQL uses `findFirst` with `mode: 'insensitive'` instead of the old `usernameLower` column. Every lookup of an account by email goes through `equalsIgnoreCase(value)` (`src/lib/case-insensitive.ts`), never `findUnique({ where: { email } })`: addresses are stored as typed, so an exact match misses `Ada@Example.com` when `ada@example.com` is asked for. Prisma compiles `mode: 'insensitive'` to `ILIKE`, in which `_` and `%` are wildcards; `equalsIgnoreCase` escapes them (username lookups still use the bare form). Uniqueness is enforced by expression indexes on `lower(username)` and `lower(email)` that the Prisma schema cannot express: `ensureCustomIndexes()` (`src/lib/custom-indexes.ts`) creates them, run by `prisma/create-indexes.ts` (`pnpm db:push`, `pnpm db:indexes`, and the test global setup). When existing rows collide it lists them and skips that index instead of failing; fix the rows and run `pnpm db:indexes`.
 
 Types generated to `@/generated/prisma/client`, re-exported with relations from `@/types/index.ts`.
 
@@ -325,16 +328,17 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 
 | Module | Purpose |
 |--------|---------|
-| `src/lib/api-utils.ts` | API response helpers (`handleApiError`, `validationError`, `notFoundError`), unique-constraint races (`isUniqueConstraintError`, `uniqueConflictToNull`), rows deleted before a write (`isRecordNotFoundError`: `handleApiError` answers Prisma `P2025` with 404) |
+| `src/lib/api-utils.ts` | API response helpers (`handleApiError`, `validationError`, `notFoundError`), unique-constraint races (`isUniqueConstraintError`, `uniqueConflictToNull`), rows deleted before a write (`isRecordNotFoundError`: `handleApiError` answers Prisma `P2025` with 404, or with 400 when it is a connected row that is missing, see `missingRelatedRecord`) |
 | `src/lib/http-error.ts` | `HttpError` (an error with the response status). Throw it from a `queryFn` so `shouldRetryQuery()` can skip retries for 4xx |
 | `src/lib/api-errors.ts` | Typed errors thrown by the auth helpers (`UnauthorizedError` 401, `ForbiddenError` 403, `NotFoundError` 404); `handleApiError` maps them |
 | `src/lib/temp-id.ts` | Optimistic placeholder ids: `isTempId()`, `areServerIds()` for a query's `enabled` |
 | `src/lib/base-path.ts` | Subpath deployment support: `withBasePath()`, `apiFetch()` (also reports 401s, see `setUnauthorizedListener()`), `assetUrl()`. Client code must reach the API through `apiFetch()`, never a bare `fetch()` (enforced by `src/__tests__/no-bare-fetch.test.ts`) |
 | `src/lib/session-expiry.ts` | `handleUnauthorizedResponse()`, `signOutToLogin()`: send a tab whose session was rejected to the login page. `logOut()`: user-initiated sign-out |
-| `src/lib/project-cache.ts` | `pruneProjectCaches()` / `forgetProjects()` / `clearProjectCaches()`: drop a project's data (localStorage board, React Query results, ticket and member undo entries) when it leaves the user's list (`useProjects`), is deleted in this tab, or the session ends |
+| `src/lib/project-cache.ts` | `pruneProjectCaches()` / `forgetProjects()` / `clearProjectCaches()`: drop a project's data (localStorage board, React Query results, ticket and member undo entries) when it leaves the user's list (`useProjects`), is deleted in this tab, or the session ends. A new kind of per-project query key belongs in its `PROJECT_QUERY_KEYS` table (where the key carries the project) |
 | `src/lib/prisma-selects.ts` | Shared select clauses, `transformTicket()` |
+| `src/lib/ticket-create.ts` | `createTicket()`: validation, insert, activity entry and `ticket.created` event for one ticket. Used by POST tickets and the chat tool `create_ticket`; do not create tickets around it |
 | `src/lib/project-visibility.ts` | `visibleProjectsWhere(user)`: Prisma filter for the projects a user can see (members; system admins see all). Use it for any query that reads across projects |
-| `src/lib/upload-content.ts` | `checkUploadContent()`: attachment content must match its declared MIME type; returns the type to store the file as |
+| `src/lib/upload-content.ts` | `checkUploadContent()`: attachment content must match its declared MIME type; returns the type to store the file as (a real file under a wrong label is stored as what it is; text that only begins like a signature, "GIF89a is...", stays text) |
 | `src/lib/serve-upload.ts` | Request-time serving of `public/uploads` (used by `src/app/uploads/[...path]/route.ts`; `next start` only serves files present at startup) |
 | `src/lib/account-deletion.ts` | `deleteUserAccount()`: permanent user deletion in one transaction, `accountDeletionRefused()` |
 | `src/lib/session-renewal.ts` | `updateUserAndEndOtherSessions()`, `isSessionCurrent()`, the renewal scope the jwt callback reads |
@@ -428,6 +432,8 @@ Railway config in `railway.toml`. Node.js >= 22.22.1 required (enforced in `pack
 **Guided installer:** `pnpm run setup` walks through PostgreSQL detection, database creation, `.env` configuration, Prisma setup, and admin user creation. Also supports a demo mode path (no database). Script lives at `scripts/setup.ts`.
 
 **Prerequisites:** PostgreSQL 16+. Set `DATABASE_URL` in `.env` to your PostgreSQL connection string.
+
+**Single process only:** run one server process/replica. Real-time events, the open-stream registry (`closeUserStreams` on revoke) and the stream limits live in memory in `src/lib/events.ts`, so a second process would miss events and keep revoked streams open; there is no shared bus (see "Run a Single Process" in `docs-site/docs/deployment/overview.md`).
 
 Demo mode env vars: `NEXT_PUBLIC_DEMO_MODE=true`, `AUTH_SECRET`, `AUTH_TRUST_HOST=true`
 
