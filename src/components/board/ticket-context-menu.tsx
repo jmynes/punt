@@ -66,17 +66,17 @@ import {
   sendTicketsToColumnEdge,
   sendTicketsToSectionEdge,
 } from '@/lib/actions/send-to-edge'
+import { sectionKey } from '@/lib/section-drop'
+import { showManualOrder } from '@/lib/section-sort'
 import { getColumnIcon, getStatusIcon } from '@/lib/status-icons'
 import { formatTicketIds } from '@/lib/ticket-format'
 import { getEffectiveDuration, rawToast, showToast } from '@/lib/toast'
 import { showUndoRedoToast } from '@/lib/undo-toast'
 import { cn, getAvatarColor, getInitials } from '@/lib/utils'
-import { useBacklogStore } from '@/stores/backlog-store'
 import { useBoardStore } from '@/stores/board-store'
 import { useProjectsStore } from '@/stores/projects-store'
 import { useSelectionStore } from '@/stores/selection-store'
 import { useSettingsStore } from '@/stores/settings-store'
-import { useSprintStore } from '@/stores/sprint-store'
 import { useUIStore } from '@/stores/ui-store'
 import { useUndoStore } from '@/stores/undo-store'
 import type {
@@ -758,9 +758,10 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
    * heading names. Rows of another section join it.
    */
   const doSendToSectionEdge = (section: EdgeSection, position: EdgePosition) => {
-    // Show the manual order: clear a column-header sort on the section
-    useSprintStore.getState().setSprintSort(section.sprintId ?? 'backlog', null)
-    if (section.sprintId === null) useBacklogStore.getState().setSort(null)
+    // Show the manual order: clear the column-header sort that is in effect
+    // for the section, which with the unified sort is the one all sections
+    // share (src/lib/section-sort.ts)
+    const sortCleared = showManualOrder(sectionKey(section.sprintId))
 
     const targetSprint = sprints.find((s) => s.id === section.sprintId)
     const joins = edgeSelection.filter((t) => (t.sprintId ?? null) !== section.sprintId).length
@@ -800,7 +801,10 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
         count === 1
           ? `${ticketKeys[0]} sent to ${position} of ${section.name}`
           : `${count} tickets sent to ${position} of ${section.name}`,
-      description: count > 1 ? ticketKeys.join(', ') : undefined,
+      description:
+        [count > 1 ? ticketKeys.join(', ') : null, sortCleared ? 'Sort cleared to show it' : null]
+          .filter(Boolean)
+          .join(' — ') || undefined,
       duration: getEffectiveDuration(joins > 0 ? 5000 : 3000),
     })
 

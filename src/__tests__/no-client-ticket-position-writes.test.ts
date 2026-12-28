@@ -75,8 +75,10 @@ describe('UI code does not write ticket positions', () => {
   })
 
   it.each([
-    ['src/components/sprints/sprint-backlog-view.tsx', 'rankTickets('],
-    ['src/app/(app)/projects/[projectId]/backlog/page.tsx', 'rankTickets('],
+    // A drop in the table, through section-move.ts
+    ['src/components/sprints/sprint-backlog-view.tsx', 'dropTicketsInSection('],
+    ['src/app/(app)/projects/[projectId]/backlog/page.tsx', 'dropTicketsInSection('],
+    ['src/lib/actions/section-move.ts', 'rankTicketGroups('],
     // The context menu's Move > Top / Bottom, through send-to-edge.ts
     ['src/components/board/ticket-context-menu.tsx', 'sendTicketsToColumnEdge('],
     ['src/components/board/ticket-context-menu.tsx', 'sendTicketsToSectionEdge('],

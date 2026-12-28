@@ -3,11 +3,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { getTabId } from '@/hooks/use-realtime'
+import { applyServerCoupling, shownCoupling } from '@/lib/actions/server-coupling'
 import { apiFetch } from '@/lib/base-path'
 import { getDataProvider, type TicketRestoreNote } from '@/lib/data-provider'
 import { isDemoMode } from '@/lib/demo'
 import { HttpError } from '@/lib/http-error'
 import { areServerIds, isTempId } from '@/lib/temp-id'
+import { effectiveTicketChanges } from '@/lib/ticket-coupling'
 import { toCreateTicketInput, toUpdateTicketInput } from '@/lib/ticket-mutations'
 import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
@@ -167,12 +169,21 @@ export function useCreateTicket() {
 interface UpdateTicketMutationInput {
   projectId: string
   ticketId: string
+  /** The fields the user changed, and nothing else: this is what is sent */
   updates: Partial<TicketWithRelations>
+  /** The ticket as this tab showed it before the edit */
   previousTicket: TicketWithRelations
 }
 
 /**
- * Update a ticket
+ * Update a ticket.
+ *
+ * The request carries the user's change alone. Resolution and status are
+ * coupled by the server, for the ticket as it is stored: this tab may not have
+ * seen yet that somebody else moved or resolved it, and sending the column or
+ * resolution it shows would move the ticket back (PUNT-466). The board shows
+ * the coupled change at once, as this tab expects it (`effectiveTicketChanges`),
+ * and then takes over what the server decided (`applyServerCoupling`).
  */
 export function useUpdateTicket() {
   const queryClient = useQueryClient()
@@ -184,7 +195,7 @@ export function useUpdateTicket() {
       const apiUpdates = toUpdateTicketInput(updates)
       return provider.updateTicket(projectId, ticketId, apiUpdates)
     },
-    onMutate: async ({ projectId, ticketId, updates }) => {
+    onMutate: async ({ projectId, ticketId, updates, previousTicket }) => {
       // Cancel outgoing refetches
       await queryClient.cancelQueries({ queryKey: ticketKeys.byProject(projectId) })
 
@@ -195,10 +206,18 @@ export function useUpdateTicket() {
         tickets: col.tickets.map((t) => ({ ...t })),
       }))
 
-      // Optimistic update
-      updateTicketInStore(projectId, ticketId, updates)
+      // Optimistic update: the change with resolution and status coupled
+      updateTicketInStore(
+        projectId,
+        ticketId,
+        effectiveTicketChanges(previousTicket, updates, columns),
+      )
 
-      return { previousColumns }
+      return { previousColumns, shown: shownCoupling(projectId, ticketId) }
+    },
+    onSuccess: (saved, { projectId }, context) => {
+      // What the server made of it: the status and resolution it coupled
+      applyServerCoupling(projectId, saved, context?.shown ?? null)
     },
     onError: (err, { projectId }, context) => {
       // Rollback on error

@@ -11,8 +11,14 @@
  */
 
 import { changedPositions } from '@/lib/actions/column-restore'
+import {
+  applyServerCoupling,
+  type ShownCoupling,
+  shownCoupling,
+} from '@/lib/actions/server-coupling'
 import { effectiveTicketChanges, placesForEdits } from '@/lib/actions/ticket-edits'
 import { apiFetch } from '@/lib/base-path'
+import { landingPlacement } from '@/lib/board-drop'
 import { isDemoMode } from '@/lib/demo'
 import { demoStorage } from '@/lib/demo/demo-storage'
 import { isCompletedColumn } from '@/lib/sprint-utils'
@@ -170,31 +176,26 @@ export async function moveTickets({
   // position (context menu, keyboard) leaves those where they are. The cards
   // land together in the order the board shows them (leftmost column first,
   // then top to bottom), whatever order they were selected in.
-  const displayIndex = new Map(
-    [...columns]
-      .sort((a, b) => a.order - b.order)
-      .flatMap((c) => c.tickets)
-      .map((t, index) => [t.id, index]),
-  )
-  const actuallyMoving = (toIndex === undefined ? fromElsewhere : movingTickets).sort(
-    (a, b) => (displayIndex.get(a.id) ?? 0) - (displayIndex.get(b.id) ?? 0),
-  )
-
-  // Where they go, named by the neighbouring card: the store applies this
+  //
+  // Where they go is named by the neighbouring card: the store applies this
   // placement now and the server applies the same one, so both end up with
   // the same positions (src/lib/ticket-order.ts). `toIndex` counts the cards
   // of the target column that are not being moved; without it: the bottom.
-  const movingIds = actuallyMoving.map((t) => t.id)
-  const targetIds = targetColumn.tickets.map((t) => t.id)
-  const insertIndex = toIndex ?? targetIds.length
-  const placement = placementAtIndex(movingIds, toColumnId, targetIds, insertIndex)
-  const serverPlacement = placementAtIndex(
-    movingIds,
-    toColumnId,
-    targetIds,
-    insertIndex,
-    isSavedTicketId,
-  )
+  // The rule is shared with the table views: src/lib/board-drop.ts.
+  const lists = [...columns].sort((a, b) => a.order - b.order)
+  const landingIds = (toIndex === undefined ? fromElsewhere : movingTickets).map((t) => t.id)
+  const insertIndex = toIndex ?? targetColumn.tickets.length
+  const placement: TicketPlacement = {
+    ...landingPlacement(lists, landingIds, toColumnId, insertIndex),
+    columnId: toColumnId,
+  }
+  const serverPlacement: TicketPlacement = {
+    ...landingPlacement(lists, landingIds, toColumnId, insertIndex, isSavedTicketId),
+    columnId: toColumnId,
+  }
+  const actuallyMoving = placement.ticketIds
+    .map((id) => movingTickets.find((t) => t.id === id))
+    .filter((t): t is TicketWithRelations => t != null)
 
   // Column names for undo toast
   const fromColumnId = fromElsewhere[0].columnId
@@ -296,7 +297,14 @@ export async function moveTickets({
 /**
  * Update ticket fields (priority, type, sprint, assignee, resolution, etc.).
  * Handles: optimistic update, resolution auto-coupling, undo, API with activity capture, error rollback.
- * Used by: context menu field changes, drawer saves, keyboard shortcuts.
+ * Used by: context menu field changes, bulk edit, keyboard shortcuts.
+ *
+ * The request carries the fields the user changed and nothing else. This tab
+ * may not have seen yet what somebody else did to the ticket: sending the
+ * column or the resolution it shows here "to be sure" would move the ticket
+ * back or reopen it (PUNT-466). Resolution and status are coupled on the
+ * server, for the ticket as it is stored; the board shows the coupled change
+ * at once, as this tab expects it, and takes over the server's answer.
  */
 export async function updateTickets({
   projectId,
@@ -311,10 +319,16 @@ export async function updateTickets({
   const beforeColumns = snapshotColumns(projectId)
 
   const allTickets = columns.flatMap((c) => c.tickets)
-  const undoItems: Array<{
+  const edits: Array<{
     ticketId: string
     before: TicketWithRelations
     after: TicketWithRelations
+    /** What the user changed: what the server is sent */
+    changes: Partial<TicketWithRelations>
+    /** The same with resolution and status coupled: what the board shows */
+    effective: Partial<TicketWithRelations>
+    /** The status and resolution on the board once the edit is applied */
+    shown: ShownCoupling | null
   }> = []
 
   for (const { ticketId, changes } of updates) {
@@ -322,44 +336,37 @@ export async function updateTickets({
     if (!ticket) continue
 
     // What the edit comes to once resolution and status are coupled
-    const effectiveChanges = effectiveTicketChanges(ticket, changes, columns)
-
-    // Build before/after for undo (full ticket snapshots)
-    const afterTicket = { ...ticket, ...effectiveChanges }
-    undoItems.push({
-      ticketId,
-      before: { ...ticket },
-      after: afterTicket,
-    })
+    const effective = effectiveTicketChanges(ticket, changes, columns)
 
     // 2. Optimistic store update
     if (optimistic) {
-      board.updateTicket(projectId, ticketId, effectiveChanges)
+      board.updateTicket(projectId, ticketId, effective)
     }
+
+    // Before/after for undo (full ticket snapshots)
+    edits.push({
+      ticketId,
+      before: { ...ticket },
+      after: { ...ticket, ...effective },
+      changes,
+      effective,
+      shown: optimistic ? shownCoupling(projectId, ticketId) : null,
+    })
   }
 
-  if (undoItems.length === 0) return
+  if (edits.length === 0) return
 
-  // Persist to demoStorage
+  // Demo mode has no server to couple the fields: store what the board shows
   if (isDemoMode()) {
-    for (const { ticketId, after } of undoItems) {
-      const original = updates.find((u) => u.ticketId === ticketId)
-      if (original) {
-        // Build effective changes including auto-coupled fields
-        const effectiveChanges = { ...original.changes }
-        if ('resolution' in after && !('resolution' in original.changes)) {
-          effectiveChanges.resolution = after.resolution
-          effectiveChanges.resolvedAt = after.resolvedAt
-        }
-        if ('columnId' in after && !('columnId' in original.changes)) {
-          effectiveChanges.columnId = after.columnId
-        }
-        if ('resolvedAt' in after && !('resolvedAt' in original.changes)) {
-          effectiveChanges.resolvedAt = after.resolvedAt
-        }
-        demoStorage.updateTicket(projectId, ticketId, effectiveChanges)
-      }
+    for (const { ticketId, effective } of edits) {
+      demoStorage.updateTicket(projectId, ticketId, effective)
     }
+    // A coupled status change also gave ranks: the ticket's and its neighbours'
+    persistPositionsToDemoStorage(
+      projectId,
+      beforeColumns,
+      useBoardStore.getState().getColumns(projectId),
+    )
   }
 
   // 3. Undo registration. The entry holds the tickets before and after; undo
@@ -368,42 +375,27 @@ export async function updateTickets({
   if (undo) {
     useUndoStore
       .getState()
-      .pushUpdate(projectId, undoItems, false, placesForEdits(undoItems, beforeColumns))
+      .pushUpdate(projectId, edits, false, placesForEdits(edits, beforeColumns))
   }
 
   // 4. API persistence with activity capture
   try {
-    for (const item of undoItems) {
-      if (isDemoMode() || item.ticketId.startsWith('ticket-')) continue
+    for (const edit of edits) {
+      if (isDemoMode() || edit.ticketId.startsWith('ticket-')) continue
 
-      const apiUpdates = toUpdateTicketInput(item.after)
-      // Filter to only changed fields
-      const changedFields: Record<string, unknown> = {}
-      const original = updates.find((u) => u.ticketId === item.ticketId)
-      if (original) {
-        // Send the effective changes (including auto-coupled fields)
-        const effectiveChanges = { ...original.changes }
-        // Add any auto-coupled fields from the after state
-        if ('resolution' in item.after && !('resolution' in original.changes)) {
-          effectiveChanges.resolution = item.after.resolution
-          effectiveChanges.resolvedAt = item.after.resolvedAt
-        }
-        if ('columnId' in item.after && !('columnId' in original.changes)) {
-          effectiveChanges.columnId = item.after.columnId
-        }
-        if ('resolvedAt' in item.after && !('resolvedAt' in original.changes)) {
-          effectiveChanges.resolvedAt = item.after.resolvedAt
-        }
-        const filteredUpdates = toUpdateTicketInput(effectiveChanges)
-        Object.assign(changedFields, filteredUpdates)
-      }
+      // The user's change alone: never a field the user did not touch
+      const body = toUpdateTicketInput(edit.changes)
+      if (Object.keys(body).length === 0) continue
 
-      const response = await apiFetch(`/api/projects/${projectId}/tickets/${item.ticketId}`, {
+      const response = await apiFetch(`/api/projects/${projectId}/tickets/${edit.ticketId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
-        body: JSON.stringify(Object.keys(changedFields).length > 0 ? changedFields : apiUpdates),
+        body: JSON.stringify(body),
       })
       if (!response.ok) throw new Error('Failed to update ticket')
+
+      // What the server made of it: the status and resolution it coupled
+      applyServerCoupling(projectId, await savedTicket(response), edit.shown)
     }
   } catch (err) {
     // 5. Error rollback
@@ -411,6 +403,15 @@ export async function updateTickets({
       useBoardStore.getState().setColumns(projectId, beforeColumns)
     }
     showToast.error(err instanceof Error ? err.message : 'Failed to update tickets')
+  }
+}
+
+/** The ticket a PATCH answered with; null when the answer has no readable body. */
+async function savedTicket(response: Response): Promise<TicketWithRelations | null> {
+  try {
+    return (await response.json()) as TicketWithRelations
+  } catch {
+    return null
   }
 }
 
@@ -513,7 +514,15 @@ interface RankTicketsParams {
   /** The ticket to land directly below (in any column) */
   afterTicketId?: string
   tabId: string
-  options?: Pick<TicketActionOptions, 'optimistic' | 'undo'>
+  options?: RankActionOptions
+}
+
+type RankActionOptions = Pick<TicketActionOptions, 'optimistic' | 'undo'> & {
+  /**
+   * The undo entry restores the rank and leaves the column alone: for the
+   * table views, where the status of a row may have changed since
+   */
+  rankOnly?: boolean
 }
 
 /**
@@ -554,7 +563,7 @@ interface RankTicketGroupsParams {
    */
   placements: Array<Pick<TicketPlacement, 'ticketIds' | 'beforeTicketId' | 'afterTicketId'>>
   tabId: string
-  options?: Pick<TicketActionOptions, 'optimistic' | 'undo'>
+  options?: RankActionOptions
 }
 
 /**
@@ -569,7 +578,7 @@ export async function rankTicketGroups({
   projectId,
   placements: requested,
   tabId,
-  options: { optimistic = true, undo = false } = {},
+  options: { optimistic = true, undo = false, rankOnly = false } = {},
 }: RankTicketGroupsParams): Promise<boolean> {
   const placements = requested.filter(
     (placement) =>
@@ -612,6 +621,8 @@ export async function rankTicketGroups({
         label,
         beforeColumns,
         afterColumns,
+        false,
+        rankOnly,
       )
     }
   }

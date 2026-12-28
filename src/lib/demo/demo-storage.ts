@@ -440,6 +440,23 @@ class DemoStorage {
   }
 
   /**
+   * Give a ticket its column and rank. Not an edit of the ticket: it keeps
+   * its `updatedAt`, like a ticket on the server that another one moved past.
+   */
+  setTicketPlace(
+    projectId: string,
+    ticketId: string,
+    place: { columnId: string; order: number },
+  ): void {
+    const tickets = this.getTickets(projectId)
+    const ticket = tickets.find((t) => t.id === ticketId)
+    if (!ticket) return
+    ticket.columnId = place.columnId
+    ticket.order = place.order
+    localStorage.setItem(KEYS.tickets(projectId), JSON.stringify(tickets))
+  }
+
+  /**
    * Delete a ticket and return it as it was, so the delete can be undone
    * (`restoreTicket`). Null when there was no such ticket.
    */

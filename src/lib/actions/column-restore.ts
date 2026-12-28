@@ -41,6 +41,16 @@ export interface ColumnRestoreUpdate {
   position: RestorePosition
 }
 
+export interface RestoreOptions {
+  /**
+   * Restore the rank and leave the column alone: the ticket goes back next to
+   * its neighbour and stays in the column it is in now. For moves made in the
+   * sprint and backlog tables, where a row's place is its rank and somebody
+   * may have changed its status since.
+   */
+  rankOnly?: boolean
+}
+
 /** A moved ticket of an undo entry; only its id matters here. */
 interface ColumnRestoreMove {
   ticketId: string
@@ -53,6 +63,8 @@ function isSavedTicketId(id: string): boolean {
   return !id.startsWith('ticket-') && !id.startsWith('temp-')
 }
 
+export { boardPlaces } from '@/lib/actions/board-places'
+
 export function hasRestorePosition(position: RestorePosition): boolean {
   return 'afterTicketId' in position || 'beforeTicketId' in position
 }
@@ -60,21 +72,6 @@ export function hasRestorePosition(position: RestorePosition): boolean {
 /** A copy of a board that later changes to the store cannot reach. */
 export function copyColumns(columns: ColumnWithTickets[]): ColumnWithTickets[] {
   return columns.map((column) => ({ ...column, tickets: column.tickets.map((t) => ({ ...t })) }))
-}
-
-/** A board reduced to who sat where: what an undo entry needs to put tickets back. */
-export function boardPlaces(columns: ColumnWithTickets[]): BoardPlaces {
-  return columns.map((column) => ({
-    id: column.id,
-    tickets: column.tickets.map(({ id, order, updatedAt, number, resolution, resolvedAt }) => ({
-      id,
-      order,
-      updatedAt,
-      number,
-      resolution,
-      resolvedAt,
-    })),
-  }))
 }
 
 /** Tickets whose column or rank differs between two snapshots of a board. */
@@ -112,11 +109,15 @@ export function changedPositions(
  * move. A ticket that returns to another column also gets the resolution it
  * had there. Tickets the move only shifted need no step, and neither does
  * anything that was created, deleted, edited or moved since.
+ *
+ * With `rankOnly` a step names the neighbour and nothing else: the ticket
+ * keeps the column and the resolution it has now.
  */
 export function buildColumnRestoreUpdates(
   target: BoardPlaces,
   current: BoardPlaces,
   moves: ColumnRestoreMove[],
+  { rankOnly = false }: RestoreOptions = {},
 ): ColumnRestoreUpdate[] {
   const movedIds = new Set(moves.map((move) => move.ticketId))
   const columnNow = new Map<string, string>()
@@ -140,7 +141,7 @@ export function buildColumnRestoreUpdates(
   snapshot.forEach(({ ticket, columnId }, index) => {
     if (!movedIds.has(ticket.id)) return
     // Deleted since, or its column was: there is nothing to put back
-    if (!columnNow.has(ticket.id) || !columnIds.has(columnId)) return
+    if (!columnNow.has(ticket.id) || (!rankOnly && !columnIds.has(columnId))) return
 
     let position: RestorePosition = {}
     const above = snapshot
@@ -156,18 +157,20 @@ export function buildColumnRestoreUpdates(
       if (below) position = { beforeTicketId: below.ticket.id }
     }
 
-    const changesColumn = columnNow.get(ticket.id) !== columnId
+    const changesColumn = !rankOnly && columnNow.get(ticket.id) !== columnId
     // In its column already, and no ticket to rank it against: nothing to do
     if (!changesColumn && !hasRestorePosition(position)) return
 
     updates.push({
       ticketId: ticket.id,
-      updates: {
-        columnId,
-        // The resolution goes with the column (Done sets it, leaving Done
-        // clears it). A ticket that stays in its column keeps the one it has.
-        ...(changesColumn && { resolution: ticket.resolution, resolvedAt: ticket.resolvedAt }),
-      },
+      updates: rankOnly
+        ? {}
+        : {
+            columnId,
+            // The resolution goes with the column (Done sets it, leaving Done
+            // clears it). A ticket that stays in its column keeps the one it has.
+            ...(changesColumn && { resolution: ticket.resolution, resolvedAt: ticket.resolvedAt }),
+          },
       position,
     })
   })
@@ -234,10 +237,11 @@ export function restoreTicketPlaces(
   projectId: string,
   target: BoardPlaces,
   moves: ColumnRestoreMove[],
+  options: RestoreOptions = {},
 ): TicketPlaceRestore {
   const board = useBoardStore.getState()
   const boardBefore = copyColumns(board.getColumns(projectId))
-  const updates = buildColumnRestoreUpdates(target, boardBefore, moves)
+  const updates = buildColumnRestoreUpdates(target, boardBefore, moves, options)
 
   if (updates.length > 0) {
     board.placeTickets(

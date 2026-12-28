@@ -346,33 +346,52 @@ describe('wiring', () => {
   const shortcuts = readFileSync('src/components/keyboard-shortcuts.tsx', 'utf8')
   const drawer = readFileSync('src/components/tickets/ticket-detail-drawer.tsx', 'utf8')
 
+  const undoEntries = readFileSync('src/lib/actions/undo-entries.ts', 'utf8')
+
   it('undo and redo of an edit go through restoreTicketEdits', () => {
-    expect(shortcuts).toMatch(
-      /restoreTicketEdits\(\s*entry\.projectId,\s*action\.tickets,\s*'undo'/,
-    )
-    expect(shortcuts).toMatch(
-      /restoreTicketEdits\(\s*entry\.projectId,\s*action\.tickets,\s*'redo'/,
-    )
+    expect(shortcuts).toContain('undoEdit(entry)')
+    expect(shortcuts).toContain('redoEdit(entry)')
+    expect(undoEntries).toMatch(/restoreTicketEdits\(projectId, action\.tickets, 'undo'/)
+    expect(undoEntries).toMatch(/restoreTicketEdits\(projectId, action\.tickets, 'redo'/)
   })
 
   it('no undo or redo sends a whole ticket snapshot', () => {
-    expect(shortcuts).not.toMatch(/updateTicketAPI\([^)]*\.(before|after)\b/)
-    expect(shortcuts).not.toMatch(/updateTicket\([^)]*item\.(before|after)\b/)
+    for (const source of [shortcuts, undoEntries]) {
+      expect(source).not.toMatch(/updateTicketAPI\([^)]*\.(before|after)\b/)
+      expect(source).not.toMatch(/updateTicket\([^)]*item\.(before|after)\b/)
+    }
   })
 
   it('undo and redo of a move go through restoreTicketPlaces, never a snapshot swap', () => {
-    expect(shortcuts).toContain(
-      'restoreTicketPlaces(entry.projectId, action.originalColumns, action.moves)',
+    expect(shortcuts).toContain('undoMove(entry)')
+    expect(shortcuts).toContain('redoMove(entry)')
+    expect(undoEntries).toContain(
+      'restoreTicketPlaces(projectId, action.placesBefore, action.moves',
     )
-    expect(shortcuts).toContain(
-      'restoreTicketPlaces(entry.projectId, action.afterColumns, action.moves)',
-    )
+    expect(undoEntries).toContain('restoreTicketPlaces(projectId, action.placesAfter, action.moves')
     expect(shortcuts).not.toMatch(/setColumns\(entry\.projectId,\s*restoredColumns\)/)
+    expect(undoEntries).not.toMatch(/setColumns\(/)
+  })
+
+  it('undo and redo of a sprint change go through restoreSprintMove', () => {
+    expect(shortcuts).toContain('undoSprintMove(entry)')
+    expect(shortcuts).toContain('redoSprintMove(entry)')
+  })
+
+  it('a failed undo or redo of these refetches the tickets', () => {
+    expect(shortcuts.match(/\.then\(refetchIfNotSaved\(entry\.projectId\)\)/g)?.length).toBe(6)
   })
 
   it('the drawer registers its edits through recordTicketEdit, with coupled changes', () => {
     expect(drawer).toContain('recordTicketEdit(projectId, oldTicket, changes)')
     expect(drawer).toContain('effectiveTicketChanges(')
     expect(drawer).not.toContain('pushUpdate(')
+  })
+
+  it('the drawer sends what the user changed, not the coupled change', () => {
+    expect(drawer).toMatch(/ticketId: oldTicket\.id,\s*updates,\s*previousTicket: oldTicket,/)
+    expect(drawer).not.toMatch(/updates: changes/)
+    // The date a ticket was resolved on is the server's to set
+    expect(drawer).not.toMatch(/updates\.resolvedAt\s*=/)
   })
 })

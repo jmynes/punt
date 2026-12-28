@@ -21,7 +21,6 @@ import {
   type DataProvider,
   type DeletedTicketReceipt,
   type ExtendSprintInput,
-  type MoveTicketInput,
   type ProjectSummary,
   type ProjectWithDetails,
   type RestoredTickets,
@@ -210,14 +209,6 @@ export class APIDataProvider implements DataProvider {
       throw new TicketBatchError('The server did not answer with the tickets that were restored')
     }
     return { tickets: body.tickets, notes: Array.isArray(body.notes) ? body.notes : [] }
-  }
-
-  async moveTicket(
-    projectId: string,
-    ticketId: string,
-    data: MoveTicketInput,
-  ): Promise<TicketWithRelations> {
-    return this.updateTicket(projectId, ticketId, data)
   }
 
   // ============================================================================

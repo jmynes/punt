@@ -16,11 +16,10 @@
  * about a manual order is kept in the browser.
  */
 
-import { updateTicketAPI } from '@/hooks/queries/use-tickets'
+import { landTicketsInSection } from '@/lib/actions/section-move'
 import { rankTicketGroups } from '@/lib/actions/ticket-actions'
 import { compareTicketRank, edgePlacement } from '@/lib/ticket-order'
 import { useBoardStore } from '@/stores/board-store'
-import { useUndoStore } from '@/stores/undo-store'
 import type { ColumnWithTickets, SprintSummary, TicketWithRelations } from '@/types'
 
 export type EdgePosition = 'top' | 'bottom'
@@ -181,10 +180,11 @@ export interface SendToSectionEdgeParams extends SendToColumnEdgeParams {
 
 /**
  * Table: send the tickets to the top (or bottom) of a section. Tickets of
- * another section join it (undone as a sprint change); a reorder within the
- * section is undone as a move.
+ * another section join it. One undo entry: of a reorder within the section a
+ * move, otherwise a sprint change that also remembers the ranks
+ * (section-move.ts), so undo puts every row back where it was.
  *
- * @returns false when the server refused the ranks and the board was rolled back
+ * @returns false when the server refused part of it (see `landTicketsInSection`)
  */
 export async function sendTicketsToSectionEdge({
   projectId,
@@ -195,48 +195,18 @@ export async function sendTicketsToSectionEdge({
   position,
   tabId,
 }: SendToSectionEdgeParams): Promise<boolean> {
-  const board = useBoardStore.getState()
   const { joining, placement } = planSectionEdge(
-    board.getColumns(projectId),
+    useBoardStore.getState().getColumns(projectId),
     ticketIds,
     targetSprintId,
     position,
   )
 
-  if (joining.length > 0) {
-    board.updateTickets(
-      projectId,
-      joining.map((ticket) => ({
-        ticketId: ticket.id,
-        updates: { sprintId: targetSprintId, sprint: targetSprint },
-      })),
-    )
-
-    const fromNames = [...new Set(joining.map((ticket) => ticket.sprint?.name ?? 'Backlog'))]
-    useUndoStore.getState().pushSprintMove(
-      projectId,
-      joining.map((ticket) => ({
-        ticketId: ticket.id,
-        fromSprintId: ticket.sprintId,
-        toSprintId: targetSprintId,
-      })),
-      fromNames.length === 1 ? fromNames[0] : 'multiple locations',
-      targetSprintName,
-    )
-  }
-
-  // Optimistic now; the request goes out with the sprint changes
-  const ranked = placement
-    ? rankTicketGroups({
-        projectId,
-        placements: [placement],
-        tabId,
-        options: { undo: joining.length === 0 },
-      })
-    : Promise.resolve(true)
-
-  for (const ticket of joining) {
-    await updateTicketAPI(projectId, ticket.id, { sprintId: targetSprintId })
-  }
-  return ranked
+  return landTicketsInSection({
+    projectId,
+    joining,
+    placement,
+    target: { sprintId: targetSprintId, name: targetSprintName, sprint: targetSprint },
+    tabId,
+  })
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { planCardDrop } from '../board-drop'
+import { inListOrder, landingPlacement, planCardDrop } from '../board-drop'
 
 const columns = [
   { id: 'todo', tickets: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] },
@@ -67,5 +67,46 @@ describe('planCardDrop', () => {
 
   it('is nothing when the column is not on the board', () => {
     expect(planCardDrop(columns, ['b'], 'nowhere', 0)).toBeNull()
+  })
+})
+
+describe('inListOrder', () => {
+  it('gives the tickets in the order the view shows them, whatever order they were picked in', () => {
+    expect(inListOrder(columns, ['z', 'c', 'x', 'a'])).toEqual(['a', 'c', 'x', 'z'])
+  })
+
+  it('leaves out tickets the view does not show', () => {
+    expect(inListOrder(columns, ['gone', 'b'])).toEqual(['b'])
+  })
+})
+
+describe('landingPlacement', () => {
+  it('names the ticket of the target list the dropped tickets land above', () => {
+    expect(landingPlacement(columns, ['z', 'b'], 'doing', 1)).toEqual({
+      ticketIds: ['b', 'z'],
+      beforeTicketId: 'y',
+    })
+  })
+
+  it('at the bottom: below the last ticket that stays', () => {
+    expect(landingPlacement(columns, ['b', 'z'], 'doing', 2)).toEqual({
+      ticketIds: ['b', 'z'],
+      afterTicketId: 'y',
+    })
+  })
+
+  it('in an empty list there is no neighbour to name', () => {
+    const placement = landingPlacement(columns, ['a'], 'done', 0)
+    expect(placement.ticketIds).toEqual(['a'])
+    expect(placement.beforeTicketId).toBeUndefined()
+    expect(placement.afterTicketId).toBeUndefined()
+  })
+
+  it('skips neighbours that cannot be named to the server', () => {
+    // y is still being created: the next ticket below that has an id is named
+    expect(landingPlacement(columns, ['b'], 'doing', 1, (id) => id !== 'y')).toEqual({
+      ticketIds: ['b'],
+      beforeTicketId: 'z',
+    })
   })
 })
