@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { requireMembership } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
-import { validateColumnInProject } from '@/lib/ticket-mutations-server'
 import { GET, PATCH } from '../route'
 
 vi.mock('@/lib/auth-helpers', () => ({
@@ -14,6 +13,7 @@ vi.mock('@/lib/auth-helpers', () => ({
 vi.mock('@/lib/db', () => ({
   db: {
     ticket: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
+    column: { findMany: vi.fn() },
     $transaction: vi.fn(),
   },
 }))
@@ -40,7 +40,7 @@ vi.mock('@/lib/ticket-mutations-server', () => ({
 
 const mMembership = vi.mocked(requireMembership)
 const mFindMany = vi.mocked(db.ticket.findMany)
-const mValidateColumn = vi.mocked(validateColumnInProject)
+const mColumns = vi.mocked(db.column.findMany)
 const params = Promise.resolve({ projectId: 'PUNT' })
 
 beforeEach(() => {
@@ -94,7 +94,7 @@ describe('PATCH /api/projects/[projectId]/tickets (batch move)', () => {
   })
 
   it('rejects when the target column is not in the project', async () => {
-    mValidateColumn.mockResolvedValue(null as never)
+    mColumns.mockResolvedValue([{ id: 'c1', name: 'To Do' }] as never)
     const res = await PATCH(patchReq({ ticketIds: ['t1'], toColumnId: 'c2', newOrder: 0 }), {
       params,
     })
@@ -103,12 +103,38 @@ describe('PATCH /api/projects/[projectId]/tickets (batch move)', () => {
   })
 
   it('rejects when some tickets do not belong to the project', async () => {
-    mValidateColumn.mockResolvedValue({ id: 'c2', name: 'Done' } as never)
+    mColumns.mockResolvedValue([{ id: 'c2', name: 'Done' }] as never)
     mFindMany.mockResolvedValue([] as never) // fewer than requested
     const res = await PATCH(patchReq({ ticketIds: ['t1', 't2'], toColumnId: 'c2', newOrder: 0 }), {
       params,
     })
     expect(res.status).toBe(400)
     expect((await res.json()).error).toContain('not found or do not belong')
+    expect(db.$transaction).not.toHaveBeenCalled()
+  })
+
+  it('rejects a body that says where in two ways', async () => {
+    mColumns.mockResolvedValue([{ id: 'c2', name: 'Done' }] as never)
+    mFindMany.mockResolvedValue([{ id: 't1', columnId: 'c1', column: { name: 'To Do' } }] as never)
+    // The real placement rule runs inside the transaction and refuses it
+    vi.mocked(db.$transaction).mockImplementation((async (run: (tx: unknown) => unknown) =>
+      run({
+        $queryRaw: vi.fn().mockResolvedValue([]),
+        column: { findMany: vi.fn().mockResolvedValue([{ id: 'c2' }]) },
+        ticket: {
+          findMany: vi.fn().mockResolvedValue([
+            { id: 't1', columnId: 'c1', order: 0, updatedAt: new Date(0), number: 1 },
+            { id: 't2', columnId: 'c2', order: 1, updatedAt: new Date(0), number: 2 },
+          ]),
+        },
+      })) as never)
+
+    const res = await PATCH(
+      patchReq({ ticketIds: ['t1'], toColumnId: 'c2', newOrder: 0, beforeTicketId: 't2' }),
+      { params },
+    )
+
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toContain('only one of')
   })
 })

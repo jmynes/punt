@@ -406,6 +406,42 @@ describe('Database Backup Comprehensiveness', () => {
       expect(importedTicket?.affectedVersion).toBe(ticketData.affectedVersion)
       expect(importedTicket?.fixVersion).toBe(ticketData.fixVersion)
     })
+
+    it('gives every imported ticket its own position, in the order the backup showed', async () => {
+      const project = await db.project.create({ data: createTestProject() })
+      const todo = await db.column.create({ data: createTestColumn(project.id) })
+      const done = await db.column.create({
+        data: createTestColumn(project.id, { name: 'Done', order: 1 }),
+      })
+      // A backup written before positions were unique: columns numbered from 0
+      // on their own, and two tickets of one column on the same position
+      const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second))
+      const tickets = [
+        createTestTicket(project.id, todo.id, { number: 1, order: 0, updatedAt: at(1) }),
+        createTestTicket(project.id, todo.id, { number: 2, order: 0, updatedAt: at(2) }),
+        createTestTicket(project.id, todo.id, { number: 3, order: 1, updatedAt: at(3) }),
+        createTestTicket(project.id, done.id, { number: 4, order: 0, updatedAt: at(4) }),
+        createTestTicket(project.id, done.id, { number: 5, order: 5, updatedAt: at(5) }),
+      ]
+      await db.ticket.createMany({ data: tickets })
+
+      const data = await exportDatabase()
+      await cleanupTestData()
+      await importDatabase(data)
+
+      const imported = await db.ticket.findMany({
+        where: { projectId: project.id },
+        select: { number: true, order: true },
+        orderBy: { order: 'asc' },
+      })
+      expect(imported).toEqual([
+        { number: 1, order: 0 },
+        { number: 2, order: 1 },
+        { number: 4, order: 2 },
+        { number: 3, order: 3 },
+        { number: 5, order: 4 },
+      ])
+    })
   })
 
   describe('Relationship Preservation', () => {

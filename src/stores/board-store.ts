@@ -1,6 +1,13 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import { logger } from '@/lib/logger'
+import {
+  applyPlacements,
+  compareTicketRank,
+  type RankedTicket,
+  type TicketPlacement,
+  TicketPlacementError,
+} from '@/lib/ticket-order'
 import type { ColumnWithTickets, TicketWithRelations } from '@/types'
 
 // Column sort options
@@ -47,8 +54,8 @@ export function sortTickets(
   sortOption: ColumnSortOption,
 ): TicketWithRelations[] {
   if (sortOption === 'manual') {
-    // Manual sorting - use the order field
-    return [...tickets].sort((a, b) => a.order - b.order)
+    // Manual sorting - by rank, with the tie-break the server repairs ties by
+    return [...tickets].sort(compareTicketRank)
   }
 
   const sorted = [...tickets]
@@ -105,6 +112,144 @@ export function sortTickets(
   }
 
   return sorted
+}
+
+/**
+ * Apply the ticket position rule (`src/lib/ticket-order.ts`) to a board: the
+ * same computation the server runs in `placeTickets()`, so an optimistic move
+ * gives every ticket the rank the server will store.
+ *
+ * Returns new columns with each ticket in the column and at the rank the
+ * placements give it; tickets that did not change keep their identity. A
+ * placement that cannot be applied (unknown column, ticket or neighbour)
+ * leaves the board as it is.
+ */
+export function placeTicketsInColumns(
+  columns: ColumnWithTickets[],
+  placements: readonly TicketPlacement[],
+): ColumnWithTickets[] {
+  const columnIds = new Set(columns.map((column) => column.id))
+  if (placements.some((p) => p.columnId !== undefined && !columnIds.has(p.columnId))) {
+    return columns
+  }
+
+  const byId = new Map<string, TicketWithRelations>()
+  const ranked: RankedTicket[] = []
+  for (const column of columns) {
+    for (const ticket of column.tickets) {
+      byId.set(ticket.id, ticket)
+      ranked.push({
+        id: ticket.id,
+        // The column a ticket is shown in is the one that holds it
+        columnId: column.id,
+        order: ticket.order,
+        updatedAt: ticket.updatedAt,
+        number: ticket.number,
+      })
+    }
+  }
+
+  let placed: ReturnType<typeof applyPlacements>
+  try {
+    placed = applyPlacements(ranked, placements)
+  } catch (error) {
+    if (error instanceof TicketPlacementError) {
+      logger.warn('Ticket placement not applied', { message: error.message })
+      return columns
+    }
+    throw error
+  }
+
+  const ticketsByColumn = new Map<string, TicketWithRelations[]>(
+    columns.map((column) => [column.id, []]),
+  )
+  for (const position of placed) {
+    const ticket = byId.get(position.id)
+    if (!ticket) continue
+    const unchanged = ticket.order === position.order && ticket.columnId === position.columnId
+    ticketsByColumn
+      .get(position.columnId)
+      ?.push(unchanged ? ticket : { ...ticket, order: position.order, columnId: position.columnId })
+  }
+
+  return columns.map((column) => ({ ...column, tickets: ticketsByColumn.get(column.id) ?? [] }))
+}
+
+/**
+ * Where a ticket update puts the ticket, if anywhere: the server's rule for
+ * PATCH /tickets/[ticketId]. A column change without a position is the bottom
+ * of the new column; an `order` is the rank in the project.
+ */
+function placementForUpdate(
+  columns: ColumnWithTickets[],
+  ticketId: string,
+  updates: Partial<TicketWithRelations>,
+): TicketPlacement | null {
+  const currentColumn = columns.find((column) => column.tickets.some((t) => t.id === ticketId))
+  const ticket = currentColumn?.tickets.find((t) => t.id === ticketId)
+  if (!currentColumn || !ticket) return null
+
+  const columnChanges = updates.columnId !== undefined && updates.columnId !== currentColumn.id
+  const column = columnChanges ? { columnId: updates.columnId } : {}
+  if (updates.order !== undefined && (columnChanges || updates.order !== ticket.order)) {
+    return { ticketIds: [ticketId], ...column, rank: updates.order }
+  }
+  return columnChanges ? { ticketIds: [ticketId], ...column } : null
+}
+
+/**
+ * Apply one ticket's field updates to a board. A change of column (a status
+ * change) or of `order` moves the ticket by the position rule, as the server
+ * does for the same PATCH; a resolution change is carried into the tickets
+ * that link to it. Null when the update names a column the board does not have.
+ */
+function applyTicketUpdate(
+  projectId: string,
+  columns: ColumnWithTickets[],
+  ticketId: string,
+  updates: Partial<TicketWithRelations>,
+): ColumnWithTickets[] | null {
+  const currentColumn = columns.find((col) => col.tickets.some((t) => t.id === ticketId))
+  if (
+    currentColumn &&
+    updates.columnId &&
+    updates.columnId !== currentColumn.id &&
+    !columns.some((col) => col.id === updates.columnId)
+  ) {
+    logger.warn('Target column not found for ticket move', {
+      projectId,
+      ticketId,
+      targetColumnId: updates.columnId,
+    })
+    return null
+  }
+
+  const placement = placementForUpdate(columns, ticketId, updates)
+  const placed = placement ? placeTicketsInColumns(columns, [placement]) : columns
+
+  // Position and column come from the placement; the rest are plain fields
+  const { order: _order, columnId: _columnId, ...fields } = updates
+  const resolutionChanged = 'resolution' in updates
+  if (Object.keys(fields).length === 0) return placed
+
+  return placed.map((column) => ({
+    ...column,
+    tickets: column.tickets.map((ticket) => {
+      if (ticket.id === ticketId) return { ...ticket, ...fields }
+      if (resolutionChanged) {
+        return propagateResolution(ticket, ticketId, updates.resolution ?? null)
+      }
+      return ticket
+    }),
+  }))
+}
+
+/** The ids of `ticketIds` in the order the board shows them: by column, then top to bottom. */
+function inDisplayOrder(columns: ColumnWithTickets[], ticketIds: readonly string[]): string[] {
+  const wanted = new Set(ticketIds)
+  return [...columns]
+    .sort((a, b) => a.order - b.order)
+    .flatMap((column) => column.tickets.filter((t) => wanted.has(t.id)).map((t) => t.id))
 }
 
 // When a child ticket's resolution changes, update the parent ticket's subtasks array
@@ -236,6 +381,13 @@ interface BoardState {
   // Get the next ticket number (max + 1) for a project
   getNextTicketNumber: (projectId: string) => number
 
+  // The rank a new ticket gets: one past the highest in the project
+  getNextTicketOrder: (projectId: string) => number
+
+  // Place tickets by the shared position rule (src/lib/ticket-order.ts):
+  // every move and reorder below is one of these
+  placeTickets: (projectId: string, placements: TicketPlacement | TicketPlacement[]) => void
+
   // Optimistic updates for drag and drop
   moveTicket: (
     projectId: string,
@@ -326,8 +478,8 @@ export const useBoardStore = create<BoardState>()(
           // Update columns with their tickets, preserving column order
           const newColumns = columns.map((column) => {
             const columnTickets = ticketsByColumn.get(column.id) || []
-            // Sort tickets by order
-            columnTickets.sort((a, b) => a.order - b.order)
+            // Sort tickets by rank (ties as the server would repair them)
+            columnTickets.sort(compareTicketRank)
             return {
               ...column,
               tickets: columnTickets,
@@ -392,322 +544,105 @@ export const useBoardStore = create<BoardState>()(
         return Math.max(...allTickets.map((t) => t.number)) + 1
       },
 
-      moveTicket: (projectId, ticketId, fromColumnId, toColumnId, newOrder) =>
+      getNextTicketOrder: (projectId: string) => {
+        const orders = get()
+          .getColumns(projectId)
+          .flatMap((col) => col.tickets.map((t) => t.order))
+        return orders.length === 0 ? 0 : Math.max(...orders) + 1
+      },
+
+      placeTickets: (projectId, placements) =>
         set((state) => {
-          logger.debug('Moving ticket', { projectId, ticketId, fromColumnId, toColumnId, newOrder })
-
+          const list = Array.isArray(placements) ? placements : [placements]
+          logger.debug('Placing tickets', { projectId, placements: list })
           const columns = state.getColumns(projectId)
-
-          const sourceTicket = columns
-            .find((c) => c.id === fromColumnId)
-            ?.tickets.find((t) => t.id === ticketId)
-
-          const newColumns = columns.map((column) => {
-            // Remove from source column
-            if (column.id === fromColumnId) {
-              return {
-                ...column,
-                tickets: column.tickets.filter((t) => t.id !== ticketId),
-              }
-            }
-
-            // Add to target column
-            if (column.id === toColumnId) {
-              if (!sourceTicket) return column
-
-              const updatedTicket = {
-                ...sourceTicket,
-                columnId: toColumnId,
-                order: newOrder,
-              }
-
-              const newTickets = [...column.tickets]
-              newTickets.splice(newOrder, 0, updatedTicket)
-
-              // Reorder remaining tickets
-              return {
-                ...column,
-                tickets: newTickets.map((t, idx) => ({ ...t, order: idx })),
-              }
-            }
-
-            return column
-          })
-
-          return {
-            projects: { ...state.projects, [projectId]: newColumns },
-          }
+          const newColumns = placeTicketsInColumns(columns, list)
+          if (newColumns === columns) return state
+          return { projects: { ...state.projects, [projectId]: newColumns } }
         }),
 
-      moveTickets: (projectId, ticketIds, toColumnId, newOrder) =>
-        set((state) => {
-          logger.debug('Moving multiple tickets', {
-            projectId,
-            ticketIds,
-            toColumnId,
-            newOrder,
-            count: ticketIds.length,
-          })
-          const startTime = performance.now()
+      // `newOrder` is the index among the tickets already in the target column
+      moveTicket: (projectId, ticketId, fromColumnId, toColumnId, newOrder) => {
+        logger.debug('Moving ticket', { projectId, ticketId, fromColumnId, toColumnId, newOrder })
+        const source = get()
+          .getColumns(projectId)
+          .find((c) => c.id === fromColumnId)
+        if (!source?.tickets.some((t) => t.id === ticketId)) return
+        get().placeTickets(projectId, {
+          ticketIds: [ticketId],
+          columnId: toColumnId,
+          index: newOrder,
+        })
+      },
 
-          const columns = state.getColumns(projectId)
+      // The tickets keep the order the board shows them in (leftmost column
+      // first, then top to bottom); `newOrder` is the index among the other
+      // tickets of the target column
+      moveTickets: (projectId, ticketIds, toColumnId, newOrder) => {
+        logger.debug('Moving multiple tickets', {
+          projectId,
+          ticketIds,
+          toColumnId,
+          newOrder,
+          count: ticketIds.length,
+        })
+        const startTime = performance.now()
+        const ordered = inDisplayOrder(get().getColumns(projectId), ticketIds)
+        if (ordered.length === 0) return
+        get().placeTickets(projectId, {
+          ticketIds: ordered,
+          columnId: toColumnId,
+          index: newOrder,
+        })
+        const duration = performance.now() - startTime
+        logger.performance('moveTickets', duration, { count: ticketIds.length, toColumnId })
+      },
 
-          // Collect all tickets being moved from ALL columns
-          // Sort by: 1) column order (leftmost first), 2) ticket order within column
-          const ticketsToMove: Array<{
-            ticket: TicketWithRelations
-            columnOrder: number
-            ticketOrder: number
-          }> = []
-          for (const column of columns) {
-            for (const ticket of column.tickets) {
-              if (ticketIds.includes(ticket.id)) {
-                const ticketIndex = column.tickets.findIndex((t) => t.id === ticket.id)
-                ticketsToMove.push({
-                  ticket: {
-                    ...ticket,
-                    columnId: toColumnId,
-                  },
-                  columnOrder: column.order,
-                  ticketOrder: ticketIndex,
-                })
-              }
-            }
-          }
+      // `newIndex` is the index the ticket ends up at in its column
+      reorderTicket: (projectId, columnId, ticketId, newIndex) => {
+        logger.debug('Reordering ticket', { projectId, columnId, ticketId, newIndex })
+        const column = get()
+          .getColumns(projectId)
+          .find((c) => c.id === columnId)
+        const currentIndex = column?.tickets.findIndex((t) => t.id === ticketId) ?? -1
+        if (currentIndex === -1 || currentIndex === newIndex) return
+        get().placeTickets(projectId, { ticketIds: [ticketId], columnId, index: newIndex })
+      },
 
-          // Sort by column order first (leftmost first), then by ticket order within column
-          ticketsToMove.sort((a, b) => {
-            if (a.columnOrder !== b.columnOrder) {
-              return a.columnOrder - b.columnOrder
-            }
-            return a.ticketOrder - b.ticketOrder
-          })
-
-          // Extract just the tickets in the correct order
-          const sortedTickets = ticketsToMove.map((item) => item.ticket)
-
-          if (sortedTickets.length === 0) return state
-
-          const newColumns = columns.map((column) => {
-            // Remove selected tickets from any column they're in
-            const remainingTickets = column.tickets.filter((t) => !ticketIds.includes(t.id))
-
-            // Add to target column
-            if (column.id === toColumnId) {
-              const newTickets = [...remainingTickets]
-              // Insert all moving tickets at the target position (in correct order)
-              newTickets.splice(newOrder, 0, ...sortedTickets)
-
-              // Update order for all tickets
-              return {
-                ...column,
-                tickets: newTickets.map((t, idx) => ({ ...t, order: idx })),
-              }
-            }
-
-            // For other columns, just return with remaining tickets (selected ones removed)
-            if (remainingTickets.length !== column.tickets.length) {
-              return {
-                ...column,
-                tickets: remainingTickets.map((t, idx) => ({ ...t, order: idx })),
-              }
-            }
-
-            return column
-          })
-
-          const duration = performance.now() - startTime
-          logger.performance('moveTickets', duration, { count: ticketIds.length, toColumnId })
-          return {
-            projects: { ...state.projects, [projectId]: newColumns },
-          }
-        }),
-
-      reorderTicket: (projectId, columnId, ticketId, newIndex) =>
-        set((state) => {
-          logger.debug('Reordering ticket', { projectId, columnId, ticketId, newIndex })
-          const columns = state.getColumns(projectId)
-          const newColumns = columns.map((column) => {
-            if (column.id !== columnId) return column
-
-            const tickets = [...column.tickets]
-            const currentIndex = tickets.findIndex((t) => t.id === ticketId)
-            if (currentIndex === -1 || currentIndex === newIndex) return column
-
-            // Remove from current position
-            const [ticket] = tickets.splice(currentIndex, 1)
-
-            // Insert at the target position
-            // When moving down (currentIndex < newIndex), use newIndex directly
-            // because we want to insert at the position that corresponds to newIndex in the original array
-            // After removal, if newIndex >= tickets.length, splice will insert at the end
-            // Example: [1,2,3] move 1 to position 2
-            //   Remove 1: [2,3] (length 2)
-            //   Insert at 2: splice(2,0,1) -> [2,3,1] ✓ (splice inserts at end if index >= length)
-            // When moving up (currentIndex > newIndex), use newIndex directly
-            // Example: [1,2,3] move 3 to position 0
-            //   Remove 3: [1,2] (indices 0,1)
-            //   Insert at 0: splice(0,0,3) -> [3,1,2] ✓
-            tickets.splice(newIndex, 0, ticket)
-
-            // Update order for all tickets
-            return {
-              ...column,
-              tickets: tickets.map((t, idx) => ({ ...t, order: idx })),
-            }
-          })
-
-          return {
-            projects: { ...state.projects, [projectId]: newColumns },
-          }
-        }),
-
-      reorderTickets: (projectId, columnId, ticketIds, targetIndex) =>
-        set((state) => {
-          logger.debug('Reordering multiple tickets', {
-            projectId,
-            columnId,
-            ticketIds,
-            targetIndex,
-            count: ticketIds.length,
-          })
-          const columns = state.getColumns(projectId)
-          const newColumns = columns.map((column) => {
-            if (column.id !== columnId) return column
-
-            // Get all tickets not being moved
-            const remainingTickets = column.tickets.filter((t) => !ticketIds.includes(t.id))
-
-            // Get the tickets being moved, preserving their relative order
-            const movingTickets = column.tickets.filter((t) => ticketIds.includes(t.id))
-
-            if (movingTickets.length === 0) return column
-
-            // Calculate the adjusted target index (accounting for removed items before target)
-            const targetTicket = column.tickets[targetIndex]
-            let adjustedIndex = targetTicket
-              ? remainingTickets.findIndex((t) => t.id === targetTicket.id)
-              : remainingTickets.length
-
-            // If target was one of the moving tickets, insert at end
-            if (adjustedIndex === -1) {
-              adjustedIndex = remainingTickets.length
-            }
-
-            // Insert moving tickets at the target position
-            const newTickets = [
-              ...remainingTickets.slice(0, adjustedIndex),
-              ...movingTickets,
-              ...remainingTickets.slice(adjustedIndex),
-            ]
-
-            // Update order for all tickets
-            return {
-              ...column,
-              tickets: newTickets.map((t, idx) => ({ ...t, order: idx })),
-            }
-          })
-
-          return {
-            projects: { ...state.projects, [projectId]: newColumns },
-          }
-        }),
+      // The tickets keep their relative order and land above the ticket that
+      // is at `targetIndex` now (at the bottom when there is none, or when it
+      // is one of the tickets being moved)
+      reorderTickets: (projectId, columnId, ticketIds, targetIndex) => {
+        logger.debug('Reordering multiple tickets', {
+          projectId,
+          columnId,
+          ticketIds,
+          targetIndex,
+          count: ticketIds.length,
+        })
+        const column = get()
+          .getColumns(projectId)
+          .find((c) => c.id === columnId)
+        if (!column) return
+        const moving = column.tickets.filter((t) => ticketIds.includes(t.id)).map((t) => t.id)
+        if (moving.length === 0) return
+        const target = column.tickets[targetIndex]
+        const beforeTicketId = target && !moving.includes(target.id) ? target.id : undefined
+        get().placeTickets(
+          projectId,
+          beforeTicketId !== undefined
+            ? { ticketIds: moving, columnId, beforeTicketId }
+            : { ticketIds: moving, columnId, index: column.tickets.length },
+        )
+      },
 
       updateTicket: (projectId, ticketId, updates) =>
         set((state) => {
           logger.debug('Updating ticket', { projectId, ticketId, updates })
 
           const columns = state.getColumns(projectId)
-
-          // Check if this is a column change (status change)
-          if (updates.columnId) {
-            const currentColumn = columns.find((col) => col.tickets.some((t) => t.id === ticketId))
-
-            if (currentColumn && currentColumn.id !== updates.columnId) {
-              // This is a column change - move the ticket
-              const targetColumn = columns.find((col) => col.id === updates.columnId)
-              if (!targetColumn) {
-                logger.warn('Target column not found for ticket move', {
-                  projectId,
-                  ticketId,
-                  targetColumnId: updates.columnId,
-                })
-                return state
-              }
-
-              const ticket = currentColumn.tickets.find((t) => t.id === ticketId)
-              if (!ticket) {
-                logger.warn('Ticket not found in source column', {
-                  projectId,
-                  ticketId,
-                  sourceColumnId: currentColumn.id,
-                })
-                return state
-              }
-
-              const updatedTicket = { ...ticket, ...updates }
-              const resChanged = 'resolution' in updates
-
-              const newColumns = columns.map((column) => {
-                if (column.id === currentColumn.id) {
-                  // Remove from source column, propagate resolution to links/subtasks
-                  return {
-                    ...column,
-                    tickets: column.tickets
-                      .filter((t) => t.id !== ticketId)
-                      .map((t) =>
-                        resChanged
-                          ? propagateResolution(t, ticketId, updates.resolution ?? null)
-                          : t,
-                      ),
-                  }
-                } else if (column.id === updates.columnId) {
-                  // Add to target column at the end, propagate resolution to links/subtasks
-                  return {
-                    ...column,
-                    tickets: [
-                      ...column.tickets.map((t) =>
-                        resChanged
-                          ? propagateResolution(t, ticketId, updates.resolution ?? null)
-                          : t,
-                      ),
-                      updatedTicket,
-                    ],
-                  }
-                }
-                // Propagate resolution to links/subtasks in other columns too
-                if (resChanged) {
-                  return {
-                    ...column,
-                    tickets: column.tickets.map((t) =>
-                      propagateResolution(t, ticketId, updates.resolution ?? null),
-                    ),
-                  }
-                }
-                return column
-              })
-
-              return {
-                projects: { ...state.projects, [projectId]: newColumns },
-              }
-            }
-          }
-
-          // Regular update (no column change)
-          // When resolution changes, also update links and parent subtask arrays
-          const resolutionChanged = 'resolution' in updates
-          const newColumns = columns.map((column) => ({
-            ...column,
-            tickets: column.tickets.map((ticket) => {
-              if (ticket.id === ticketId) {
-                return { ...ticket, ...updates }
-              }
-              if (resolutionChanged) {
-                return propagateResolution(ticket, ticketId, updates.resolution ?? null)
-              }
-              return ticket
-            }),
-          }))
+          const newColumns = applyTicketUpdate(projectId, columns, ticketId, updates)
+          if (newColumns === null) return state
 
           return {
             projects: { ...state.projects, [projectId]: newColumns },
@@ -722,68 +657,7 @@ export const useBoardStore = create<BoardState>()(
 
           // Apply all updates in a single pass
           for (const { ticketId, updates: ticketUpdates } of updates) {
-            // Check if this is a column change (status change)
-            if (ticketUpdates.columnId) {
-              const currentColumn = columns.find((col) =>
-                col.tickets.some((t) => t.id === ticketId),
-              )
-
-              if (currentColumn && currentColumn.id !== ticketUpdates.columnId) {
-                // This is a column change - move the ticket
-                const targetColumn = columns.find((col) => col.id === ticketUpdates.columnId)
-                if (!targetColumn) {
-                  logger.warn('Target column not found for ticket move', {
-                    projectId,
-                    ticketId,
-                    targetColumnId: ticketUpdates.columnId,
-                  })
-                  continue
-                }
-
-                const ticket = currentColumn.tickets.find((t) => t.id === ticketId)
-                if (!ticket) {
-                  logger.warn('Ticket not found in source column', {
-                    projectId,
-                    ticketId,
-                    sourceColumnId: currentColumn.id,
-                  })
-                  continue
-                }
-
-                const updatedTicket = { ...ticket, ...ticketUpdates }
-
-                columns = columns.map((column) => {
-                  if (column.id === currentColumn.id) {
-                    // Remove from source column
-                    return {
-                      ...column,
-                      tickets: column.tickets.filter((t) => t.id !== ticketId),
-                    }
-                  }
-                  if (column.id === ticketUpdates.columnId) {
-                    // Add to target column at specified order or end
-                    const order = ticketUpdates.order ?? column.tickets.length
-                    const newTickets = [...column.tickets]
-                    newTickets.splice(order, 0, updatedTicket)
-                    return { ...column, tickets: newTickets }
-                  }
-                  return column
-                })
-                continue
-              }
-            }
-
-            // Regular update (no column change)
-            const resChanged = 'resolution' in ticketUpdates
-            columns = columns.map((column) => ({
-              ...column,
-              tickets: column.tickets.map((ticket) => {
-                if (ticket.id === ticketId) return { ...ticket, ...ticketUpdates }
-                if (resChanged)
-                  return propagateResolution(ticket, ticketId, ticketUpdates.resolution ?? null)
-                return ticket
-              }),
-            }))
+            columns = applyTicketUpdate(projectId, columns, ticketId, ticketUpdates) ?? columns
           }
 
           return {

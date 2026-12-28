@@ -34,6 +34,7 @@ import {
 } from '@/lib/schemas/database-export'
 import { backfillSprintNumbers } from '@/lib/sprint-number'
 import { syncTicketNumberCounter } from '@/lib/ticket-number'
+import { placeTickets } from '@/lib/ticket-positions'
 import { decryptTotpSecret, reencryptTotpSecret } from '@/lib/totp'
 
 export interface ImportResult {
@@ -830,6 +831,13 @@ export async function importDatabase(
       // counter existed do not carry it, and one that does may be behind.
       for (const project of dataToImport.projects) {
         await syncTicketNumberCounter(tx, project.id)
+      }
+
+      // Every ticket of a project must have its own rank (`order`). Backups
+      // written before that rule can carry ties; renumbering keeps the order
+      // the tickets were shown in and leaves a clean backup untouched.
+      for (const project of dataToImport.projects) {
+        await placeTickets(tx, project.id)
       }
 
       // Step 12: Import TicketLinks

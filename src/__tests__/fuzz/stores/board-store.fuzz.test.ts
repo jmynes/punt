@@ -152,13 +152,22 @@ describe('Board Store Fuzz Tests', () => {
 
           const updatedColumns = store.getColumns(projectId)
 
-          // Check that target column has consecutive orders (it gets reordered)
+          // A ticket's order is its rank in the project: after a move the
+          // ranks of the whole board are consecutive from 0
+          const ranks = updatedColumns
+            .flatMap((c) => c.tickets.map((t) => t.order))
+            .sort((a, b) => a - b)
+          for (let i = 0; i < ranks.length; i++) {
+            expect(ranks[i]).toBe(i)
+          }
+
+          // The moved ticket is at the top of the target column, and every
+          // column lists its tickets by ascending rank
           const targetCol = updatedColumns.find((c) => c.id === toColumn.id)
-          if (targetCol) {
-            const orders = targetCol.tickets.map((t) => t.order).sort((a, b) => a - b)
-            for (let i = 0; i < orders.length; i++) {
-              expect(orders[i]).toBe(i)
-            }
+          expect(targetCol?.tickets[0]?.id).toBe(ticketToMove.id)
+          for (const column of updatedColumns) {
+            const orders = column.tickets.map((t) => t.order)
+            expect(orders).toEqual([...orders].sort((a, b) => a - b))
           }
 
           // Check that all columns have unique, non-negative orders

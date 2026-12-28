@@ -10,6 +10,7 @@ import {
   type TicketAction,
 } from '@/lib/git-hooks'
 import { isCompletedColumn } from '@/lib/sprint-utils'
+import { moveTicketToColumn } from '@/lib/ticket-positions'
 
 /**
  * GitHub Webhook Integration
@@ -210,13 +211,10 @@ async function processTicketAction(
       }
 
       if (!isCompletedColumn(ticket.column.name)) {
-        await db.ticket.update({
-          where: { id: ticket.id },
-          data: {
-            columnId: doneColumn.id,
-            resolution: 'Done',
-            resolvedAt: new Date(),
-          },
+        // To the bottom of the column, ranked by the shared position rule
+        await moveTicketToColumn(db, projectId, ticket.id, doneColumn.id, {
+          resolution: 'Done',
+          resolvedAt: new Date(),
         })
 
         projectEvents.emitTicketEvent({
@@ -253,13 +251,10 @@ async function processTicketAction(
         currentColName === 'doing'
 
       if (!isAlreadyInProgress && !isCompletedColumn(ticket.column.name)) {
-        await db.ticket.update({
-          where: { id: ticket.id },
-          data: {
-            columnId: inProgressColumn.id,
-            resolution: null,
-            resolvedAt: null,
-          },
+        // To the bottom of the column; clear the resolution if it was done
+        await moveTicketToColumn(db, projectId, ticket.id, inProgressColumn.id, {
+          resolution: null,
+          resolvedAt: null,
         })
 
         projectEvents.emitTicketEvent({

@@ -22,7 +22,7 @@ import {
   validateSprintInProject,
   validateSprintNotCompletedUnresolved,
 } from '@/lib/ticket-mutations-server'
-import { allocateTicketNumbers, claimTicketNumbers, nextTicketOrders } from '@/lib/ticket-number'
+import { allocateTicketNumbers, claimTicketNumbers, nextTicketOrder } from '@/lib/ticket-number'
 import { type IssueType, type Priority, RESOLUTIONS } from '@/types'
 
 type Tx = Prisma.TransactionClient
@@ -328,7 +328,7 @@ export async function insertTickets(
     }
   }
 
-  // Numbers in the project and positions in the columns. This locks the
+  // Numbers and ranks in the project. This locks the
   // project so tickets created at the same moment do not get the same ones;
   // it runs right before the inserts to keep the lock short. Restored numbers
   // are checked before new ones are reserved, so a restore can only take a
@@ -336,17 +336,14 @@ export async function insertTickets(
   const claims = items.flatMap((item) => (item.restore ? [item.restore] : []))
   await claimTicketNumbers(tx, projectId, claims)
   let nextNumber = await allocateTicketNumbers(tx, projectId, items.length - claims.length)
-  const nextOrders = await nextTicketOrders(
-    tx,
-    items.map((item) => item.columnId),
-  )
+  // Ranks are per project (see src/lib/ticket-order.ts): the tickets go to the
+  // bottom of their columns, in request order
+  let nextOrder = await nextTicketOrder(tx, projectId)
   const numbers: number[] = []
   const orders: number[] = []
   for (const item of items) {
     numbers.push(item.restore ? item.restore.number : nextNumber++)
-    const order = nextOrders.get(item.columnId) ?? 0
-    orders.push(order)
-    nextOrders.set(item.columnId, order + 1)
+    orders.push(nextOrder++)
   }
 
   const order = insertOrder(items)

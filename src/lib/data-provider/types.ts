@@ -95,7 +95,12 @@ export interface UpdateTicketInput {
   type?: IssueType
   priority?: Priority
   columnId?: string
+  /** The ticket's rank in the project; the server shifts the tickets it passes */
   order?: number
+  /** Place the ticket directly above this ticket (the server computes positions) */
+  beforeTicketId?: string
+  /** Place the ticket directly below this ticket (the server computes positions) */
+  afterTicketId?: string
   assigneeId?: string | null
   reporterId?: string | null // Maps to creatorId in database
   sprintId?: string | null

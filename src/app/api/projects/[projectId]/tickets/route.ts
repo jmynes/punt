@@ -13,11 +13,10 @@ import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
 import { TICKET_SELECT_FULL, transformTicket } from '@/lib/prisma-selects'
 import { createTicketSchema, insertTickets, validateTicketCreate } from '@/lib/ticket-create'
-import {
-  resolveResolutionColumnCoupling,
-  validateColumnInProject,
-} from '@/lib/ticket-mutations-server'
+import { resolveResolutionColumnCoupling } from '@/lib/ticket-mutations-server'
 import { TICKET_ALLOCATION_TRANSACTION_OPTIONS } from '@/lib/ticket-number'
+import type { TicketPlacement } from '@/lib/ticket-order'
+import { placeTickets } from '@/lib/ticket-positions'
 
 /**
  * GET /api/projects/[projectId]/tickets - List all tickets for a project
@@ -131,15 +130,37 @@ export async function POST(
   }
 }
 
-const batchMoveTicketsSchema = z.object({
+const placementSchema = z.object({
+  /** The tickets to place, in the order they should end up in */
   ticketIds: z.array(z.string()).min(1),
-  toColumnId: z.string().min(1),
-  newOrder: z.number().int().min(0),
+  /** The column they go to. Omitted: each ticket stays in its column */
+  toColumnId: z.string().min(1).optional(),
+  /** Index among the other tickets of the target column (0 is the top) */
+  newOrder: z.number().int().min(0).optional(),
+  /** A ticket of the project to land directly above */
+  beforeTicketId: z.string().min(1).optional(),
+  /** A ticket of the project to land directly below */
+  afterTicketId: z.string().min(1).optional(),
 })
 
+const batchMoveTicketsSchema = z.union([
+  placementSchema,
+  z.object({ placements: z.array(placementSchema).min(1).max(500) }),
+])
+
 /**
- * PATCH /api/projects/[projectId]/tickets - Batch move tickets to a column
+ * PATCH /api/projects/[projectId]/tickets - Move or reorder several tickets
  * Requires project membership and ticket edit permission
+ *
+ * Body: `{ ticketIds, toColumnId?, newOrder? | beforeTicketId? | afterTicketId? }`,
+ * or `{ placements: [...] }` with several of those, applied in order.
+ *
+ * The tickets land together, in the order of `ticketIds`, at the place named:
+ * an index in the target column (`newOrder`), or directly above or below a
+ * neighbour. With only a column they go to its bottom; without a column they
+ * are reordered where they are. The server computes every position
+ * (src/lib/ticket-positions.ts): the tickets they pass, and the column they
+ * leave, are renumbered in the same transaction.
  */
 export async function PATCH(
   request: Request,
@@ -160,11 +181,24 @@ export async function PATCH(
       return validationError(parsed)
     }
 
-    const { ticketIds, toColumnId, newOrder } = parsed.data
+    const requested = 'placements' in parsed.data ? parsed.data.placements : [parsed.data]
+    const placements: TicketPlacement[] = requested.map((item) => ({
+      ticketIds: item.ticketIds,
+      ...(item.toColumnId !== undefined && { columnId: item.toColumnId }),
+      ...(item.newOrder !== undefined && { index: item.newOrder }),
+      ...(item.beforeTicketId !== undefined && { beforeTicketId: item.beforeTicketId }),
+      ...(item.afterTicketId !== undefined && { afterTicketId: item.afterTicketId }),
+    }))
+    // In request order, each ticket once
+    const ticketIds = [...new Set(placements.flatMap((placement) => placement.ticketIds))]
 
-    // Verify target column belongs to project
-    const targetColumn = await validateColumnInProject(toColumnId, projectId)
-    if (!targetColumn) {
+    // Verify target columns belong to project
+    const columns = await db.column.findMany({
+      where: { projectId },
+      select: { id: true, name: true },
+    })
+    const columnNames = new Map(columns.map((column) => [column.id, column.name]))
+    if (placements.some((p) => p.columnId !== undefined && !columnNames.has(p.columnId))) {
       return badRequestError('Target column not found or does not belong to project')
     }
 
@@ -176,79 +210,49 @@ export async function PATCH(
         id: true,
         columnId: true,
         resolution: true,
-        order: true,
         column: { select: { name: true, icon: true, color: true } },
       },
-      orderBy: { order: 'asc' },
     })
 
     if (tickets.length !== ticketIds.length) {
       return badRequestError('One or more tickets not found or do not belong to project')
     }
+    const originalTickets = new Map(tickets.map((ticket) => [ticket.id, ticket]))
 
-    // Update all tickets in a transaction
+    // Place the tickets and renumber the project in one transaction
     const updatedTickets = await db.$transaction(async (tx) => {
-      const results = []
-      let currentOrder = newOrder
+      const placed = await placeTickets(tx, projectId, placements)
+      const finalColumn = new Map(placed.tickets.map((ticket) => [ticket.id, ticket.columnId]))
 
-      // Process tickets in the order they were provided (preserves selection order)
       for (const ticketId of ticketIds) {
-        const ticket = tickets.find((t) => t.id === ticketId)
-        if (!ticket) continue
+        const ticket = originalTickets.get(ticketId)
+        const toColumnId = finalColumn.get(ticketId)
+        if (!ticket || toColumnId === undefined || toColumnId === ticket.columnId) continue
 
         // Resolve resolution/column auto-coupling (pre-resolved column name avoids per-ticket DB lookup)
         const coupling = await resolveResolutionColumnCoupling({
           targetColumnId: toColumnId,
-          targetColumnName: targetColumn.name,
+          targetColumnName: columnNames.get(toColumnId),
           existingResolution: ticket.resolution,
           existingColumnName: ticket.column.name,
           projectId,
         })
-
-        // Build update data
-        const updateData: Record<string, unknown> = {
-          columnId: toColumnId,
-          order: currentOrder,
-          ...coupling,
-        }
-
-        const updated = await tx.ticket.update({
-          where: { id: ticketId },
-          data: updateData,
-          select: TICKET_SELECT_FULL,
-        })
-
-        results.push(updated)
-        currentOrder++
-      }
-
-      // Reorder other tickets in the target column to make room
-      // Get all tickets in target column that are NOT in the moved set
-      const otherTicketsInTarget = await tx.ticket.findMany({
-        where: {
-          columnId: toColumnId,
-          projectId,
-          id: { notIn: ticketIds },
-        },
-        orderBy: { order: 'asc' },
-        select: { id: true, order: true },
-      })
-
-      // Reindex tickets that come after the insertion point
-      let reorderIdx = 0
-      for (const t of otherTicketsInTarget) {
-        const newIdx = reorderIdx >= newOrder ? reorderIdx + ticketIds.length : reorderIdx
-        if (t.order !== newIdx) {
+        if (Object.keys(coupling).length > 0) {
           await tx.ticket.update({
-            where: { id: t.id },
-            data: { order: newIdx },
+            where: { id: ticketId },
+            data: coupling,
+            select: { id: true },
           })
         }
-        reorderIdx++
       }
 
-      return results
-    })
+      const moved = await tx.ticket.findMany({
+        where: { id: { in: ticketIds } },
+        select: TICKET_SELECT_FULL,
+      })
+      const byId = new Map(moved.map((ticket) => [ticket.id, ticket]))
+      return ticketIds.flatMap((ticketId) => byId.get(ticketId) ?? [])
+    }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
 
     // Log activity for each moved ticket
     // Create a groupId for all tickets moved together (for undo support)
@@ -257,7 +261,7 @@ export async function PATCH(
 
     for (const ticket of updatedTickets) {
       // Find the original ticket data to get the old column metadata
-      const originalTicket = tickets.find((t) => t.id === ticket.id)
+      const originalTicket = originalTickets.get(ticket.id)
       if (!originalTicket || originalTicket.columnId === ticket.columnId) continue
 
       // Store column metadata as JSON for rendering icons in activity timeline

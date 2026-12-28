@@ -102,6 +102,20 @@ describe('tickets', () => {
     expect(demoStorage.getTicket(PROJECT_ID, t1.id)?.title).toBe('A')
   })
 
+  it('createTicket gives a position no ticket of any column holds', () => {
+    const [first, second] = demoStorage.getColumns(PROJECT_ID)
+    const a = demoStorage.createTicket(PROJECT_ID, first.id, { title: 'A' })
+    const b = demoStorage.createTicket(PROJECT_ID, first.id, { title: 'B' })
+
+    // The first ticket of another column: not position 0 again
+    const c = demoStorage.createTicket(PROJECT_ID, second.id, { title: 'C' })
+
+    expect(b.order).toBe(a.order + 1)
+    expect(c.order).toBe(b.order + 1)
+    const holders = demoStorage.getTickets(PROJECT_ID).filter((t) => t.order === c.order)
+    expect(holders.map((t) => t.id)).toEqual([c.id])
+  })
+
   it('gives tickets created in the same millisecond distinct ids', () => {
     const colId = demoStorage.getColumns(PROJECT_ID)[0].id
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_766_000_000_000)

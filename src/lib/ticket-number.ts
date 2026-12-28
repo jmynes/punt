@@ -1,5 +1,5 @@
 /**
- * Permanent per-project ticket numbers, and column positions for new tickets.
+ * Permanent per-project ticket numbers, and the rank of new tickets.
  *
  * Every ticket gets the next number from its project's counter
  * (`Project.nextTicketNumber`). The counter only ever increases, so deleting a
@@ -7,11 +7,14 @@
  * names one ticket forever. A deleted ticket that is restored takes its own
  * number back (`claimTicketNumbers`); nothing else can.
  *
- * A ticket's position is the highest position in its column plus one.
+ * A new ticket's position (`order`) is the highest rank in its project plus
+ * one: the bottom of its column and of its sprint. Moving tickets afterwards
+ * is the business of `src/lib/ticket-positions.ts`.
  *
  * Two requests arriving together must not read the same counter or the same
- * highest position, so allocation takes a row lock on the project first:
- * tickets entering the same project are numbered one at a time.
+ * highest rank, so allocation takes a row lock on the project first: tickets
+ * entering the same project are numbered one at a time. Moves take the same
+ * lock, so a move and a create cannot hand out the same rank either.
  */
 
 import type { Prisma, PrismaClient } from '@/generated/prisma/client'
@@ -62,8 +65,11 @@ export class TicketRestoreConflictError extends Error {
 /**
  * Take a row lock on the project so concurrent allocations for the same
  * project run one at a time. Held until the transaction ends.
+ *
+ * Also taken by `placeTickets()` (`src/lib/ticket-positions.ts`): everything
+ * that hands out ticket numbers or ranks in a project queues on this lock.
  */
-async function lockProject(tx: Tx, projectId: string): Promise<void> {
+export async function lockProject(tx: Tx, projectId: string): Promise<void> {
   await tx.$queryRaw`SELECT id FROM "Project" WHERE id = ${projectId} FOR UPDATE`
 }
 
@@ -124,31 +130,20 @@ export async function allocateTicketNumbers(
 }
 
 /**
- * The position for the next ticket in each of the given columns: one after the
- * highest position in use. Read it only once the project is locked, so every
- * earlier insert into these columns has committed and is visible.
+ * The rank for the next ticket of the project: one after the highest rank in
+ * use, in any column. Ranks are per project, not per column, so the ticket
+ * lands at the bottom of its column and no ticket of the project shares its
+ * position. Read it only once the project is locked, so every earlier insert
+ * and move has committed and is visible.
  */
-export async function nextTicketOrders(tx: Tx, columnIds: string[]): Promise<Map<string, number>> {
-  const uniqueIds = [...new Set(columnIds)]
-  const highest =
-    uniqueIds.length > 0
-      ? await tx.ticket.groupBy({
-          by: ['columnId'],
-          where: { columnId: { in: uniqueIds } },
-          _max: { order: true },
-        })
-      : []
-  const next = new Map(uniqueIds.map((id) => [id, 0]))
-  for (const row of highest) {
-    next.set(row.columnId, (row._max.order ?? -1) + 1)
-  }
-  return next
+export async function nextTicketOrder(tx: Tx, projectId: string): Promise<number> {
+  const highest = await tx.ticket.aggregate({ where: { projectId }, _max: { order: true } })
+  return (highest._max.order ?? -1) + 1
 }
 
 /**
- * Reserve the number and the column position for a ticket that is about to be
- * created in, or moved into, the project. The column must belong to the
- * project.
+ * Reserve the number and the rank for a ticket that is about to be created
+ * in, or moved into, the project: it goes to the bottom of its column.
  *
  * Must run in the same transaction as the insert or update that uses the
  * result, and before any other write in that transaction. Start that
@@ -157,11 +152,10 @@ export async function nextTicketOrders(tx: Tx, columnIds: string[]): Promise<Map
 export async function allocateTicketNumberAndOrder(
   tx: Tx,
   projectId: string,
-  columnId: string,
 ): Promise<{ number: number; order: number }> {
   const number = await allocateTicketNumbers(tx, projectId, 1)
-  const orders = await nextTicketOrders(tx, [columnId])
-  return { number, order: orders.get(columnId) ?? 0 }
+  const order = await nextTicketOrder(tx, projectId)
+  return { number, order }
 }
 
 /**

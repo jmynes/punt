@@ -10,11 +10,13 @@
  * - Error rollback
  */
 
+import { changedPositions } from '@/lib/actions/column-restore'
 import { apiFetch } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
 import { demoStorage } from '@/lib/demo/demo-storage'
 import { isCompletedColumn } from '@/lib/sprint-utils'
 import { toUpdateTicketInput } from '@/lib/ticket-mutations'
+import { placementAtIndex, type TicketPlacement } from '@/lib/ticket-order'
 import { showToast } from '@/lib/toast'
 import { showUndoRedoToast } from '@/lib/undo-toast'
 import { useBoardStore } from '@/stores/board-store'
@@ -69,6 +71,64 @@ function snapshotColumns(projectId: string): ColumnWithTickets[] {
     }))
 }
 
+/** A ticket the server knows: not one that is still being created or pasted. */
+function isSavedTicketId(id: string): boolean {
+  return !id.startsWith('ticket-') && !id.startsWith('temp-')
+}
+
+/** Demo mode keeps tickets in localStorage: store what the placement changed. */
+function persistPositionsToDemoStorage(
+  projectId: string,
+  before: ColumnWithTickets[],
+  after: ColumnWithTickets[],
+): void {
+  for (const { ticketId, columnId, order } of changedPositions(before, after)) {
+    demoStorage.updateTicket(projectId, ticketId, { columnId, order })
+  }
+}
+
+/**
+ * Send one placement to the server, which computes every position
+ * (src/lib/ticket-positions.ts). One ticket goes through the ticket's own
+ * PATCH (own-ticket permission applies), several through the batch PATCH.
+ * Tickets the server does not know yet are left out.
+ */
+async function persistPlacement(
+  projectId: string,
+  placement: TicketPlacement,
+  tabId: string,
+  failureMessage: string,
+): Promise<void> {
+  if (isDemoMode()) return
+  const ticketIds = placement.ticketIds.filter(isSavedTicketId)
+  if (ticketIds.length === 0) return
+
+  const { columnId, beforeTicketId, afterTicketId } = placement
+  const where = {
+    ...(beforeTicketId !== undefined && { beforeTicketId }),
+    ...(afterTicketId !== undefined && { afterTicketId }),
+  }
+  const headers = { 'Content-Type': 'application/json', 'X-Tab-Id': tabId }
+
+  const response =
+    ticketIds.length === 1
+      ? await apiFetch(`/api/projects/${projectId}/tickets/${ticketIds[0]}`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ ...(columnId !== undefined && { columnId }), ...where }),
+        })
+      : await apiFetch(`/api/projects/${projectId}/tickets`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({
+            ticketIds,
+            ...(columnId !== undefined && { toColumnId: columnId }),
+            ...where,
+          }),
+        })
+  if (!response.ok) throw new Error(failureMessage)
+}
+
 // ─── moveTickets ─────────────────────────────────────────────────────────────
 
 /**
@@ -103,9 +163,33 @@ export async function moveTickets({
     .map((id) => allTickets.find((t) => t.id === id))
     .filter((t): t is TicketWithRelations => t != null)
 
-  // Filter out tickets already in target column
-  const actuallyMoving = movingTickets.filter((t) => t.columnId !== toColumnId)
+  // Filter out tickets already in target column. The rest land together in
+  // the order the board shows them (leftmost column first, then top to bottom),
+  // whatever order they were selected in.
+  const displayIndex = new Map(
+    [...columns]
+      .sort((a, b) => a.order - b.order)
+      .flatMap((c) => c.tickets)
+      .map((t, index) => [t.id, index]),
+  )
+  const actuallyMoving = movingTickets
+    .filter((t) => t.columnId !== toColumnId)
+    .sort((a, b) => (displayIndex.get(a.id) ?? 0) - (displayIndex.get(b.id) ?? 0))
   if (actuallyMoving.length === 0) return
+
+  // Where they go, named by the neighbouring card: the store applies this
+  // placement now and the server applies the same one, so both end up with
+  // the same positions (src/lib/ticket-order.ts)
+  const movingIds = actuallyMoving.map((t) => t.id)
+  const targetIds = targetColumn.tickets.map((t) => t.id)
+  const placement = placementAtIndex(movingIds, toColumnId, targetIds, insertIndex)
+  const serverPlacement = placementAtIndex(
+    movingIds,
+    toColumnId,
+    targetIds,
+    insertIndex,
+    isSavedTicketId,
+  )
 
   // Column names for undo toast
   const fromColumnId = actuallyMoving[0].columnId
@@ -115,16 +199,7 @@ export async function moveTickets({
 
   // 2. Optimistic store update
   if (optimistic) {
-    if (actuallyMoving.length === 1) {
-      board.moveTicket(projectId, actuallyMoving[0].id, fromColumnId, toColumnId, insertIndex)
-    } else {
-      board.moveTickets(
-        projectId,
-        actuallyMoving.map((t) => t.id),
-        toColumnId,
-        insertIndex,
-      )
-    }
+    board.placeTickets(projectId, placement)
 
     // Resolution auto-coupling: moving to/from Done column sets/clears resolution
     const targetIsDone = isCompletedColumn(targetColumn.name)
@@ -153,9 +228,12 @@ export async function moveTickets({
 
     // Persist to demoStorage (optimistic store is updated, now sync localStorage)
     if (isDemoMode()) {
-      for (const ticket of actuallyMoving) {
-        demoStorage.updateTicket(projectId, ticket.id, { columnId: toColumnId, order: insertIndex })
-      }
+      // Every ticket whose column or rank changed, not only the moved ones
+      persistPositionsToDemoStorage(
+        projectId,
+        beforeColumns,
+        useBoardStore.getState().getColumns(projectId),
+      )
       if (resolutionUpdates.length > 0) {
         for (const { ticketId, changes } of resolutionUpdates) {
           demoStorage.updateTicket(projectId, ticketId, changes)
@@ -191,35 +269,14 @@ export async function moveTickets({
     })
   }
 
-  // 6. API persistence
+  // 6. API persistence: one request; the server computes the positions
   try {
-    if (actuallyMoving.length === 1) {
-      const ticket = actuallyMoving[0]
-      if (!isDemoMode() && !ticket.id.startsWith('ticket-')) {
-        const response = await apiFetch(`/api/projects/${projectId}/tickets/${ticket.id}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
-          body: JSON.stringify({ columnId: toColumnId, order: insertIndex }),
-        })
-        if (!response.ok) throw new Error('Failed to move ticket')
-      }
-    } else {
-      const realTicketIds = actuallyMoving
-        .map((t) => t.id)
-        .filter((id) => !isDemoMode() && !id.startsWith('ticket-'))
-      if (realTicketIds.length > 0) {
-        const response = await apiFetch(`/api/projects/${projectId}/tickets`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
-          body: JSON.stringify({
-            ticketIds: realTicketIds,
-            toColumnId,
-            newOrder: insertIndex,
-          }),
-        })
-        if (!response.ok) throw new Error('Failed to move tickets')
-      }
-    }
+    await persistPlacement(
+      projectId,
+      serverPlacement,
+      tabId,
+      actuallyMoving.length === 1 ? 'Failed to move ticket' : 'Failed to move tickets',
+    )
   } catch (err) {
     // 7. Error rollback
     if (optimistic) {
@@ -407,6 +464,19 @@ export async function reorderTickets({
   // 1. Snapshot
   const beforeColumns = snapshotColumns(projectId)
 
+  // Where the tickets go, named by the neighbouring card. `targetIndex` is
+  // the index one ticket ends up at; several land above the card that is at
+  // that index now (see the board store's reorderTicket/reorderTickets).
+  const column = beforeColumns.find((c) => c.id === columnId)
+  const movingIds = column?.tickets.filter((t) => ticketIds.includes(t.id)).map((t) => t.id) ?? []
+  const otherIds = column?.tickets.filter((t) => !ticketIds.includes(t.id)).map((t) => t.id) ?? []
+  let index = targetIndex
+  if (movingIds.length > 1) {
+    const target = column?.tickets[targetIndex]
+    index = target && !movingIds.includes(target.id) ? otherIds.indexOf(target.id) : otherIds.length
+  }
+  const serverPlacement = placementAtIndex(movingIds, undefined, otherIds, index, isSavedTicketId)
+
   // 2. Optimistic store update
   if (optimistic) {
     if (ticketIds.length === 1) {
@@ -418,20 +488,17 @@ export async function reorderTickets({
 
   // Persist reorder to demoStorage
   if (isDemoMode()) {
-    const updatedColumns = useBoardStore.getState().getColumns(projectId)
-    const updatedColumn = updatedColumns.find((c) => c.id === columnId)
-    if (updatedColumn) {
-      for (const ticket of updatedColumn.tickets) {
-        demoStorage.updateTicket(projectId, ticket.id, { order: ticket.order })
-      }
-    }
+    persistPositionsToDemoStorage(
+      projectId,
+      beforeColumns,
+      useBoardStore.getState().getColumns(projectId),
+    )
   }
 
   const afterColumns = snapshotColumns(projectId)
 
   // 3. Undo registration
   if (undo) {
-    const column = beforeColumns.find((c) => c.id === columnId)
     const columnName = column?.name ?? 'Unknown'
     const moves = ticketIds.map((id) => ({
       ticketId: id,
@@ -443,30 +510,182 @@ export async function reorderTickets({
       .pushMove(projectId, moves, columnName, columnName, beforeColumns, afterColumns)
   }
 
-  // 4. API persistence — persist new order for all affected tickets
+  // 4. API persistence: one request naming the neighbour; the server
+  // renumbers the tickets in between
   try {
-    const updatedColumn = useBoardStore
-      .getState()
-      .getColumns(projectId)
-      .find((c) => c.id === columnId)
-    if (!updatedColumn) return
-
-    for (const ticket of updatedColumn.tickets) {
-      if (isDemoMode() || ticket.id.startsWith('ticket-')) continue
-      const apiUpdates = toUpdateTicketInput({
-        order: ticket.order,
-      } as Partial<TicketWithRelations>)
-      const response = await apiFetch(`/api/projects/${projectId}/tickets/${ticket.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
-        body: JSON.stringify(apiUpdates),
-      })
-      if (!response.ok) throw new Error('Failed to reorder ticket')
+    if (
+      serverPlacement.beforeTicketId !== undefined ||
+      serverPlacement.afterTicketId !== undefined
+    ) {
+      await persistPlacement(
+        projectId,
+        serverPlacement,
+        tabId,
+        movingIds.length === 1 ? 'Failed to reorder ticket' : 'Failed to reorder tickets',
+      )
     }
   } catch (err) {
     if (optimistic) {
       useBoardStore.getState().setColumns(projectId, beforeColumns)
     }
     showToast.error(err instanceof Error ? err.message : 'Failed to reorder tickets')
+  }
+}
+
+// ─── rankTickets ─────────────────────────────────────────────────────────────
+
+interface RankTicketsParams {
+  projectId: string
+  /** The tickets to place, in the order they should end up in */
+  ticketIds: string[]
+  /** The ticket to land directly above (in any column) */
+  beforeTicketId?: string
+  /** The ticket to land directly below (in any column) */
+  afterTicketId?: string
+  tabId: string
+  options?: Pick<TicketActionOptions, 'optimistic' | 'undo'>
+}
+
+/**
+ * Change where tickets rank without changing their column: a reorder in the
+ * sprint and backlog tables, which list tickets of every column by the same
+ * rank the board orders its columns by.
+ * Handles: optimistic update, API persistence, error rollback.
+ *
+ * @returns false when the server refused and the board was rolled back
+ */
+export async function rankTickets({
+  projectId,
+  ticketIds,
+  beforeTicketId,
+  afterTicketId,
+  tabId,
+  options,
+}: RankTicketsParams): Promise<boolean> {
+  if (ticketIds.length === 0) return true
+  if (beforeTicketId === undefined && afterTicketId === undefined) return true
+
+  return rankTicketGroups({
+    projectId,
+    placements: [
+      { ticketIds, ...(beforeTicketId !== undefined ? { beforeTicketId } : { afterTicketId }) },
+    ],
+    tabId,
+    options,
+  })
+}
+
+interface RankTicketGroupsParams {
+  projectId: string
+  /**
+   * Groups of tickets, each with the ticket it lands directly above
+   * (`beforeTicketId`) or below (`afterTicketId`). Applied in order, each on
+   * the result of the one before; none changes a column.
+   */
+  placements: Array<Pick<TicketPlacement, 'ticketIds' | 'beforeTicketId' | 'afterTicketId'>>
+  tabId: string
+  options?: Pick<TicketActionOptions, 'optimistic' | 'undo'>
+}
+
+/**
+ * Several rank changes as one action: "send to top/bottom" for tickets of
+ * more than one list.
+ * Handles: optimistic update, undo (off unless asked for), API persistence in
+ * one request, error rollback.
+ *
+ * @returns false when the server refused and the board was rolled back
+ */
+export async function rankTicketGroups({
+  projectId,
+  placements: requested,
+  tabId,
+  options: { optimistic = true, undo = false } = {},
+}: RankTicketGroupsParams): Promise<boolean> {
+  const placements = requested.filter(
+    (placement) =>
+      placement.ticketIds.length > 0 &&
+      (placement.beforeTicketId !== undefined || placement.afterTicketId !== undefined),
+  )
+  if (placements.length === 0) return true
+
+  const beforeColumns = snapshotColumns(projectId)
+
+  if (optimistic) {
+    useBoardStore.getState().placeTickets(projectId, placements)
+  }
+  const afterColumns = snapshotColumns(projectId)
+
+  if (undo) {
+    // Registered like a reorder: undo and redo restore the snapshot and send
+    // each ticket back next to its neighbour (column-restore.ts)
+    const named = new Set(placements.flatMap((placement) => placement.ticketIds))
+    const moved = changedPositions(beforeColumns, afterColumns).filter((ticket) =>
+      named.has(ticket.ticketId),
+    )
+    if (moved.length > 0) {
+      const columnNames = [
+        ...new Set(
+          moved.map(
+            (ticket) => beforeColumns.find((c) => c.id === ticket.columnId)?.name ?? 'Unknown',
+          ),
+        ),
+      ]
+      const label = columnNames.length === 1 ? columnNames[0] : 'multiple columns'
+      useUndoStore.getState().pushMove(
+        projectId,
+        moved.map(({ ticketId, columnId }) => ({
+          ticketId,
+          fromColumnId: columnId,
+          toColumnId: columnId,
+        })),
+        label,
+        label,
+        beforeColumns,
+        afterColumns,
+      )
+    }
+  }
+
+  if (isDemoMode()) {
+    persistPositionsToDemoStorage(projectId, beforeColumns, afterColumns)
+    return true
+  }
+
+  // A ticket or neighbour that is not saved yet cannot be named to the server
+  const sendable = placements
+    .map((placement) => ({
+      ...placement,
+      ticketIds: placement.ticketIds.filter(isSavedTicketId),
+    }))
+    .filter(
+      (placement) =>
+        placement.ticketIds.length > 0 &&
+        isSavedTicketId(placement.beforeTicketId ?? placement.afterTicketId ?? ''),
+    )
+  if (sendable.length === 0) return true
+
+  const failureMessage =
+    sendable.length === 1 && sendable[0].ticketIds.length === 1
+      ? 'Failed to reorder ticket'
+      : 'Failed to reorder tickets'
+  try {
+    if (sendable.length === 1) {
+      await persistPlacement(projectId, sendable[0], tabId, failureMessage)
+    } else {
+      // One request, one transaction: all groups or none
+      const response = await apiFetch(`/api/projects/${projectId}/tickets`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
+        body: JSON.stringify({ placements: sendable }),
+      })
+      if (!response.ok) throw new Error(failureMessage)
+    }
+    return true
+  } catch (err) {
+    if (optimistic) {
+      useBoardStore.getState().setColumns(projectId, beforeColumns)
+    }
+    showToast.error(err instanceof Error ? err.message : 'Failed to reorder tickets')
+    return false
   }
 }

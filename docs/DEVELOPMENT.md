@@ -69,7 +69,7 @@ In most cases, `.env` is all you need.
 | Command | Use When |
 |---------|----------|
 | `pnpm db:generate` | After cloning or after any change to `prisma/schema.prisma`. Generates the TypeScript client in `src/generated/prisma/`. |
-| `pnpm db:push` | Syncing schema to the database during development. Also regenerates the client, creates performance indexes, numbers sprints and brings each project's ticket counter up to date. |
+| `pnpm db:push` | Syncing schema to the database during development. Also regenerates the client, creates performance indexes, numbers sprints, brings each project's ticket counter up to date and gives every ticket its own position (repairs positions that older versions let tie; it reports what it changed and is a no-op afterwards). |
 | `pnpm db:migrate` | You need a versioned migration history (e.g., for production deployments). |
 
 ### Prisma 7 notes

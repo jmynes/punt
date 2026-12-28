@@ -55,11 +55,13 @@ import { useStoryPointScale } from '@/hooks/use-story-points'
 import {
   moveTickets as moveTicketsAction,
   pasteTickets,
+  rankTicketGroups,
   updateTickets as updateTicketsAction,
 } from '@/lib/actions'
 import { deleteTickets } from '@/lib/actions/delete-tickets'
 import { getColumnIcon, getStatusIcon } from '@/lib/status-icons'
 import { formatTicketIds } from '@/lib/ticket-format'
+import { compareTicketRank, edgePlacement } from '@/lib/ticket-order'
 import { getEffectiveDuration, rawToast, showToast } from '@/lib/toast'
 import { showUndoRedoToast } from '@/lib/undo-toast'
 import { cn, getAvatarColor, getInitials } from '@/lib/utils'
@@ -729,10 +731,7 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
     const allTickets = columns.flatMap((c: ColumnWithTickets) => c.tickets)
     return allTickets
       .filter((t: TicketWithRelations) => (t.sprintId ?? null) === sprintId)
-      .sort(
-        (a: TicketWithRelations, b: TicketWithRelations) =>
-          a.order - b.order || a.number - b.number,
-      )
+      .sort(compareTicketRank)
   }
 
   /**
@@ -741,7 +740,6 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
    * For sprint/board: updates ticket.order for moved tickets only.
    */
   const doSendToPosition = (position: 'top' | 'bottom') => {
-    const updateTickets = board.updateTickets || (() => {})
     const { setSprintSort } = useSprintStore.getState()
 
     const allTickets = columns.flatMap((c: ColumnWithTickets) => c.tickets)
@@ -775,69 +773,30 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
       const undoState = useUndoStore.getState ? useUndoStore.getState() : undoStore
       undoState.pushBacklogReorder(projectId, beforeOrder, afterOrder)
     } else {
-      // Sprint/board: update ticket.order for moved tickets only
-      const bySprintId = new Map<string | null, TicketWithRelations[]>()
+      // Sprint/board: the tickets go directly above the first (or below the
+      // last) other ticket of their list. Only that neighbour is named: the
+      // store and the server work out the ranks (src/lib/ticket-order.ts), so
+      // no two tickets can end up on the same position.
+      const bySprintId = new Map<string | null, Set<string>>()
       for (const t of selectedTickets) {
         const key = t.sprintId ?? null
-        const arr = bySprintId.get(key) || []
-        arr.push(t)
-        bySprintId.set(key, arr)
+        bySprintId.set(key, (bySprintId.get(key) ?? new Set()).add(t.id))
       }
 
-      const orderUpdates: { ticketId: string; oldOrder: number; newOrder: number }[] = []
-
-      for (const [sprintId, ticketsInGroup] of bySprintId.entries()) {
-        const listTickets = getTicketsInList(sprintId)
-        const minOrder = Math.min(...listTickets.map((t) => t.order))
-        const maxOrder = Math.max(...listTickets.map((t) => t.order))
-
-        // Assign orders outside the current range
-        const sorted = [...ticketsInGroup].sort((a, b) => a.order - b.order)
-        sorted.forEach((t, i) => {
-          const newOrder = position === 'top' ? minOrder - sorted.length + i : maxOrder + 1 + i
-          if (t.order !== newOrder) {
-            orderUpdates.push({ ticketId: t.id, oldOrder: t.order, newOrder })
-          }
-        })
-
+      const placements: Parameters<typeof rankTicketGroups>[0]['placements'] = []
+      for (const [sprintId, movingIds] of bySprintId.entries()) {
+        const placement = edgePlacement(getTicketsInList(sprintId), movingIds, position)
+        if (placement) placements.push(placement)
         setSprintSort(sprintId ?? 'backlog', null)
       }
 
-      if (orderUpdates.length > 0) {
-        updateTickets(
-          projectId,
-          orderUpdates.map(({ ticketId, newOrder }) => ({
-            ticketId,
-            updates: { order: newOrder },
-          })),
-        )
-
-        const undoState = useUndoStore.getState ? useUndoStore.getState() : undoStore
-        undoState.pushUpdate(
-          projectId,
-          orderUpdates
-            .map(({ ticketId, oldOrder, newOrder }) => {
-              const t = allTickets.find((t) => t.id === ticketId)
-              if (!t) return null
-              return {
-                ticketId,
-                before: { ...t, order: oldOrder } as TicketWithRelations,
-                after: { ...t, order: newOrder } as TicketWithRelations,
-              }
-            })
-            .filter((entry): entry is NonNullable<typeof entry> => entry !== null),
-        )
-
-        ;(async () => {
-          try {
-            for (const { ticketId, newOrder } of orderUpdates) {
-              await updateTicketAPI(projectId, ticketId, { order: newOrder })
-            }
-          } catch (err) {
-            console.error('Failed to persist order update:', err)
-          }
-        })()
-      }
+      // One action: optimistic update, undo entry, one request, rollback
+      void rankTicketGroups({
+        projectId,
+        placements,
+        tabId: getTabId(),
+        options: { undo: true },
+      })
     }
 
     // Toast
@@ -902,18 +861,13 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
           : 'multiple locations'
 
     const targetSprint = targetSprintId ? sprints.find((s) => s.id === targetSprintId) : null
-    const sortedMoving = [...ticketsToMove].sort((a, b) => a.order - b.order)
+    const sortedMoving = [...ticketsToMove].sort(compareTicketRank)
     const targetListTickets = getTicketsInList(targetSprintId)
 
-    // Assign orders outside the target list's current range (only for moved tickets)
-    const minOrder =
-      targetListTickets.length > 0 ? Math.min(...targetListTickets.map((t) => t.order)) : 0
-    const maxOrder =
-      targetListTickets.length > 0 ? Math.max(...targetListTickets.map((t) => t.order)) : -1
-
+    // Only the sprint changes here; where the tickets rank is a placement next
+    // to the first (or last) ticket of the target list, further down
     const batchUpdates: { ticketId: string; updates: Partial<TicketWithRelations> }[] = []
-    sortedMoving.forEach((t, i) => {
-      const newOrder = position === 'top' ? minOrder - sortedMoving.length + i : maxOrder + 1 + i
+    sortedMoving.forEach((t) => {
       batchUpdates.push({
         ticketId: t.id,
         updates: {
@@ -927,11 +881,20 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
                 endDate: targetSprint.endDate,
               }
             : null,
-          order: newOrder,
         },
       })
     })
     updateTickets(projectId, batchUpdates)
+
+    // Above the first ticket of the target list, or below its last one
+    const rankPlacement = edgePlacement(
+      [...targetListTickets, ...sortedMoving],
+      new Set(sortedMoving.map((t) => t.id)),
+      position,
+    )
+    const ranked = rankPlacement
+      ? rankTicketGroups({ projectId, placements: [rankPlacement], tabId: getTabId() })
+      : Promise.resolve(true)
 
     // Update backlogOrder when moving to backlog
     if (targetSprintId === null) {
@@ -976,11 +939,9 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
     ;(async () => {
       try {
         for (const upd of batchUpdates) {
-          await updateTicketAPI(projectId, upd.ticketId, {
-            sprintId: targetSprintId,
-            order: upd.updates.order as number,
-          })
+          await updateTicketAPI(projectId, upd.ticketId, { sprintId: targetSprintId })
         }
+        await ranked
         queryClient.invalidateQueries({ queryKey: sprintKeys.byProject(projectId) })
         queryClient.invalidateQueries({ queryKey: ticketQueryKeys.byProject(projectId) })
       } catch (err) {

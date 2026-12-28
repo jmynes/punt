@@ -19,6 +19,7 @@ import {
   allocateTicketNumberAndOrder,
   TICKET_ALLOCATION_TRANSACTION_OPTIONS,
 } from '@/lib/ticket-number'
+import { moveTicketToColumn } from '@/lib/ticket-positions'
 import type { ChatToolName } from './tools'
 
 // biome-ignore lint/suspicious/noExplicitAny: dynamic AI model input
@@ -246,8 +247,8 @@ async function createTicket(input: ToolInput, userId: string): Promise<ToolResul
     return { success: false, result: 'Project has no columns configured' }
   }
 
-  // Build create data. The number and the position in the column are
-  // allocated in the transaction that inserts the ticket (see below).
+  // Build create data. The number and the rank (the bottom of the column)
+  // are allocated in the transaction that inserts the ticket (see below).
   const data: Omit<Prisma.TicketCreateInput, 'number' | 'order'> = {
     title,
     description,
@@ -317,9 +318,8 @@ async function createTicket(input: ToolInput, userId: string): Promise<ToolResul
     }
   }
 
-  const columnId = project.columns[0].id
   const ticket = await db.$transaction(async (tx) => {
-    const { number, order } = await allocateTicketNumberAndOrder(tx, project.id, columnId)
+    const { number, order } = await allocateTicketNumberAndOrder(tx, project.id)
     return tx.ticket.create({ data: { ...data, number, order } })
   }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
   const key = `${project.key}-${ticket.number}`
@@ -363,6 +363,8 @@ async function updateTicket(input: ToolInput, userId: string): Promise<ToolResul
 
   const data: Prisma.TicketUpdateInput = {}
   const changes: string[] = []
+  // A status change goes through the position rule, not through `data`
+  let moveToColumnId: string | null = null
 
   if (updates.title) {
     data.title = updates.title
@@ -402,7 +404,7 @@ async function updateTicket(input: ToolInput, userId: string): Promise<ToolResul
     const columnLower = updates.column.toLowerCase()
     const column = columns.find((c) => c.name.toLowerCase() === columnLower)
     if (column) {
-      data.column = { connect: { id: column.id } }
+      if (column.id !== ticket.columnId) moveToColumnId = column.id
       changes.push(`status → ${column.name}`)
     }
   }
@@ -457,11 +459,16 @@ async function updateTicket(input: ToolInput, userId: string): Promise<ToolResul
     changes.push(`labels → ${labelObjs.map((l) => l.name).join(', ') || 'none'}`)
   }
 
-  if (Object.keys(data).length === 0) {
+  if (Object.keys(data).length === 0 && moveToColumnId === null && changes.length === 0) {
     return { success: true, result: 'No changes to apply' }
   }
 
-  await db.ticket.update({ where: { id: ticket.id }, data })
+  if (moveToColumnId !== null) {
+    // To the bottom of the new column, with the other changes in one transaction
+    await moveTicketToColumn(db, ticket.projectId, ticket.id, moveToColumnId, data)
+  } else if (Object.keys(data).length > 0) {
+    await db.ticket.update({ where: { id: ticket.id }, data })
+  }
 
   return { success: true, result: `Updated ${key}: ${changes.join(', ')}` }
 }

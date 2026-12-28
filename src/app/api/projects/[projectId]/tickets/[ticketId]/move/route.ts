@@ -160,13 +160,14 @@ export async function POST(
 
     // Move the ticket in a transaction
     const movedTicket = await db.$transaction(async (tx) => {
-      // Next number in the target project and next position in its first
-      // column. Locks the target project so tickets arriving at the same
-      // moment (moved or created) do not get the same ones.
+      // Next number and next rank in the target project: the ticket goes to
+      // the bottom of its first column. Locks the target project so tickets
+      // arriving at the same moment (moved or created) do not get the same
+      // ones. The rank it leaves in the source project stays free until that
+      // project's next placement closes the gap.
       const { number: nextNumber, order: nextOrder } = await allocateTicketNumberAndOrder(
         tx,
         targetProjectId,
-        targetColumn.id,
       )
 
       // Delete existing ticket links (they're project-scoped)
