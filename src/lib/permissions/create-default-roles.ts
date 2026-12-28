@@ -158,19 +158,3 @@ export async function createDefaultRolesForProject(
 
   return roleMap
 }
-
-/**
- * Get a specific role by name for a project.
- */
-export async function getRoleByName(
-  projectId: string,
-  roleName: string,
-): Promise<{ id: string } | null> {
-  return db.role.findFirst({
-    where: {
-      projectId,
-      name: roleName,
-    },
-    select: { id: true },
-  })
-}
