@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_COLUMNS, useBacklogStore } from '../backlog-store'
 
 describe('Backlog Store', () => {
@@ -149,6 +149,80 @@ describe('Backlog Store', () => {
       const initial = useBacklogStore.getState().columnConfigOpen
       useBacklogStore.getState().setColumnConfigOpen(!initial)
       expect(useBacklogStore.getState().columnConfigOpen).toBe(!initial)
+    })
+  })
+  /**
+   * The order of the backlog is the tickets' rank, which the server stores for
+   * everybody. Earlier versions also kept a per-browser list of ticket ids
+   * (`backlogOrder`) and showed the backlog in that order: two people then saw
+   * different backlogs, and a reorder made elsewhere did not show (PUNT-462).
+   */
+  describe('Manual ticket order', () => {
+    /** What the store last wrote to localStorage (a mock in tests). */
+    function persisted() {
+      const writes = vi
+        .mocked(localStorage.setItem)
+        .mock.calls.filter(([key]) => key === 'punt-backlog-config')
+      const last = writes.at(-1)
+      return last ? JSON.parse(last[1]) : null
+    }
+
+    it('is not kept in the store', () => {
+      expect(useBacklogStore.getState()).not.toHaveProperty('backlogOrder')
+      expect(useBacklogStore.getState()).not.toHaveProperty('setBacklogOrder')
+    })
+
+    it('is not written to localStorage: only view settings are', () => {
+      useBacklogStore.getState().setSort({ column: 'priority', direction: 'asc' })
+
+      expect(Object.keys(persisted().state).sort()).toEqual([
+        'columns',
+        'filterButtons',
+        'groupByEpic',
+        'showSubtasks',
+        'sort',
+      ])
+    })
+
+    it('drops the order an earlier version left in localStorage and keeps the settings', async () => {
+      // Written by a version that had no `version` (zustand stores 0)
+      vi.mocked(localStorage.getItem).mockReturnValue(
+        JSON.stringify({
+          state: {
+            columns: DEFAULT_COLUMNS.map((c) => (c.id === 'type' ? { ...c, visible: false } : c)),
+            sort: { column: 'priority', direction: 'asc' },
+            showSubtasks: false,
+            groupByEpic: true,
+            backlogOrder: { 'project-1': ['t3', 't1', 't2'], 'project-2': [] },
+          },
+          version: 0,
+        }),
+      )
+
+      await useBacklogStore.persist.rehydrate()
+
+      const state = useBacklogStore.getState()
+      expect(state).not.toHaveProperty('backlogOrder')
+      expect(state.sort).toEqual({ column: 'priority', direction: 'asc' })
+      expect(state.showSubtasks).toBe(false)
+      expect(state.groupByEpic).toBe(true)
+      expect(state.columns.find((c) => c.id === 'type')?.visible).toBe(false)
+      // and it is gone from localStorage with the next write
+      useBacklogStore.getState().setShowSubtasks(true)
+      expect(persisted().state).not.toHaveProperty('backlogOrder')
+      expect(persisted().version).toBe(1)
+    })
+
+    it('survives a corrupted order in localStorage', async () => {
+      vi.mocked(localStorage.getItem).mockReturnValue(
+        JSON.stringify({ state: { backlogOrder: 'not an object', sort: null }, version: 0 }),
+      )
+
+      await useBacklogStore.persist.rehydrate()
+
+      expect(useBacklogStore.getState()).not.toHaveProperty('backlogOrder')
+      expect(useBacklogStore.getState().sort).toBeNull()
+      expect(useBacklogStore.getState().columns.length).toBeGreaterThan(0)
     })
   })
 })

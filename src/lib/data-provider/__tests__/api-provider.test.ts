@@ -226,13 +226,6 @@ describe('APIDataProvider URL/method/body contract', () => {
       url: '/api/projects/p1/tickets/t1',
       method: 'DELETE',
     },
-    {
-      name: 'moveTickets',
-      run: (p) => p.moveTickets(P, ['t1', 't2'], 'c2', 0),
-      url: '/api/projects/p1/tickets',
-      method: 'PATCH',
-      body: { ticketIds: ['t1', 't2'], toColumnId: 'c2', newOrder: 0 },
-    },
     { name: 'getLabels', run: (p) => p.getLabels(P), url: '/api/projects/p1/labels' },
     {
       name: 'createLabel',
@@ -465,5 +458,18 @@ describe('APIDataProvider.restoreTickets', () => {
     await expect(new APIDataProvider().restoreTickets('p1', ['token-1'])).rejects.toThrow(
       TicketBatchError,
     )
+  })
+})
+
+/**
+ * Moving several tickets is done by the actions in
+ * `src/lib/actions/ticket-actions.ts`, which read the batch route's answer
+ * (`{ tickets, _activity }`). The provider had a `moveTickets` of its own
+ * that nobody called and that typed the same answer as a plain array
+ * (PUNT-462): one way to do it, not two that disagree.
+ */
+describe('bulk moves', () => {
+  it('are not offered by the provider', () => {
+    expect('moveTickets' in new APIDataProvider()).toBe(false)
   })
 })

@@ -39,8 +39,6 @@ function persisted(name: string) {
 }
 
 const persistedBoard = () => persisted('punt-board-storage') as { projects: object } | null
-const persistedBacklogOrder = () =>
-  persisted('punt-backlog-config')?.backlogOrder as Record<string, string[]> | undefined
 
 beforeEach(() => {
   // also forgets the project list the previous test pruned against
@@ -54,7 +52,6 @@ beforeEach(() => {
     searchQueries: { p1: 'bug', p2: 'feature' },
     _hasHydrated: true,
   })
-  useBacklogStore.setState({ backlogOrder: { p1: ['p1-t1'], p2: ['p2-t1'] } })
   vi.mocked(localStorage.setItem).mockClear()
 })
 
@@ -68,15 +65,13 @@ describe('pruneProjectCaches', () => {
     expect(Object.keys(persistedBoard()?.projects ?? {})).toEqual(['p1'])
   })
 
-  it("drops the removed project's per-column settings, search and backlog order", () => {
+  it("drops the removed project's per-column settings and search", () => {
     pruneProjectCaches([{ id: 'p1' }])
 
     const board = useBoardStore.getState()
     expect(board.collapsedColumns).toEqual({ 'p1-done': true })
     expect(board.columnSorts).toEqual({ 'p1-todo': 'priority-desc' })
     expect(board.searchQueries).toEqual({ p1: 'bug' })
-    expect(useBacklogStore.getState().backlogOrder).toEqual({ p1: ['p1-t1'] })
-    expect(persistedBacklogOrder()).toEqual({ p1: ['p1-t1'] })
   })
 
   it('changes nothing when every cached project is still in the list', () => {
@@ -85,15 +80,14 @@ describe('pruneProjectCaches', () => {
     expect(pruneProjectCaches([{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }])).toEqual([])
 
     expect(useBoardStore.getState().projects).toBe(before)
-    expect(useBacklogStore.getState().backlogOrder).toEqual({ p1: ['p1-t1'], p2: ['p2-t1'] })
   })
 
-  it('drops a project that only has a backlog order cached', () => {
+  it('drops a project that only has a search cached', () => {
     useBoardStore.setState({ projects: { p1: columns('p1') } })
 
     expect(pruneProjectCaches([{ id: 'p1' }])).toEqual(['p2'])
 
-    expect(useBacklogStore.getState().backlogOrder).toEqual({ p1: ['p1-t1'] })
+    expect(useBoardStore.getState().searchQueries).toEqual({ p1: 'bug' })
   })
 
   it('waits for the board store to load from localStorage', () => {
@@ -114,9 +108,17 @@ describe('clearProjectCaches', () => {
     const board = useBoardStore.getState()
     expect(board.projects).toEqual({})
     expect(board.searchQueries).toEqual({})
-    expect(useBacklogStore.getState().backlogOrder).toEqual({})
     expect(persistedBoard()?.projects).toEqual({})
-    expect(persistedBacklogOrder()).toEqual({})
+  })
+
+  it('leaves no project data in the backlog settings: they hold none', () => {
+    // The backlog store persists view settings only (columns, sort, filter
+    // buttons); a ticket order per project is not among them any more
+    useBacklogStore.getState().setShowSubtasks(false)
+
+    const settings = persisted('punt-backlog-config')
+    expect(JSON.stringify(settings)).not.toMatch(/p1|p2/)
+    expect(settings).not.toHaveProperty('backlogOrder')
   })
 
   it('keeps preferences that are not project data', () => {

@@ -330,12 +330,6 @@ export interface DataProvider {
     ticketId: string,
     data: MoveTicketInput,
   ): Promise<TicketWithRelations>
-  moveTickets(
-    projectId: string,
-    ticketIds: string[],
-    toColumnId: string,
-    startOrder: number,
-  ): Promise<TicketWithRelations[]>
 
   // Labels
   getLabels(projectId: string): Promise<LabelSummary[]>

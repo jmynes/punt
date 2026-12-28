@@ -6,6 +6,18 @@
 import type { ColumnWithTickets, TicketWithRelations } from '@/types'
 
 /**
+ * Who sat where on a board at one moment: each column with its tickets, and of
+ * a ticket only what a later restore needs (its rank and its resolution). A
+ * full `ColumnWithTickets[]` snapshot is one too.
+ */
+export type BoardPlaces = Array<{
+  id: string
+  tickets: Array<
+    Pick<TicketWithRelations, 'id' | 'order' | 'updatedAt' | 'number' | 'resolution' | 'resolvedAt'>
+  >
+}>
+
+/**
  * Ticket with its column ID, used for paste and delete operations.
  */
 export interface TicketWithColumn {

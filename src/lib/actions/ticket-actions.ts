@@ -11,6 +11,7 @@
  */
 
 import { changedPositions } from '@/lib/actions/column-restore'
+import { effectiveTicketChanges, placesForEdits } from '@/lib/actions/ticket-edits'
 import { apiFetch } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
 import { demoStorage } from '@/lib/demo/demo-storage'
@@ -154,34 +155,38 @@ export async function moveTickets({
   const targetColumn = columns.find((c) => c.id === toColumnId)
   if (!targetColumn) return
 
-  const insertIndex =
-    toIndex ?? targetColumn.tickets.filter((t) => !ticketIds.includes(t.id)).length
-
   // Collect tickets being moved
   const allTickets = columns.flatMap((c) => c.tickets)
   const movingTickets = ticketIds
     .map((id) => allTickets.find((t) => t.id === id))
     .filter((t): t is TicketWithRelations => t != null)
 
-  // Filter out tickets already in target column. The rest land together in
-  // the order the board shows them (leftmost column first, then top to bottom),
-  // whatever order they were selected in.
+  // Nothing comes from another column: not a move (a reorder is its own action)
+  const fromElsewhere = movingTickets.filter((t) => t.columnId !== toColumnId)
+  if (fromElsewhere.length === 0) return
+
+  // A drop at a position gathers every selected card there, the ones that
+  // are in the target column already included. A status change without a
+  // position (context menu, keyboard) leaves those where they are. The cards
+  // land together in the order the board shows them (leftmost column first,
+  // then top to bottom), whatever order they were selected in.
   const displayIndex = new Map(
     [...columns]
       .sort((a, b) => a.order - b.order)
       .flatMap((c) => c.tickets)
       .map((t, index) => [t.id, index]),
   )
-  const actuallyMoving = movingTickets
-    .filter((t) => t.columnId !== toColumnId)
-    .sort((a, b) => (displayIndex.get(a.id) ?? 0) - (displayIndex.get(b.id) ?? 0))
-  if (actuallyMoving.length === 0) return
+  const actuallyMoving = (toIndex === undefined ? fromElsewhere : movingTickets).sort(
+    (a, b) => (displayIndex.get(a.id) ?? 0) - (displayIndex.get(b.id) ?? 0),
+  )
 
   // Where they go, named by the neighbouring card: the store applies this
   // placement now and the server applies the same one, so both end up with
-  // the same positions (src/lib/ticket-order.ts)
+  // the same positions (src/lib/ticket-order.ts). `toIndex` counts the cards
+  // of the target column that are not being moved; without it: the bottom.
   const movingIds = actuallyMoving.map((t) => t.id)
   const targetIds = targetColumn.tickets.map((t) => t.id)
+  const insertIndex = toIndex ?? targetIds.length
   const placement = placementAtIndex(movingIds, toColumnId, targetIds, insertIndex)
   const serverPlacement = placementAtIndex(
     movingIds,
@@ -192,7 +197,7 @@ export async function moveTickets({
   )
 
   // Column names for undo toast
-  const fromColumnId = actuallyMoving[0].columnId
+  const fromColumnId = fromElsewhere[0].columnId
   const fromColumn = columns.find((c) => c.id === fromColumnId)
   const fromColumnName = fromColumn?.name ?? 'Unknown'
   const toColumnName = targetColumn.name
@@ -316,47 +321,8 @@ export async function updateTickets({
     const ticket = allTickets.find((t) => t.id === ticketId)
     if (!ticket) continue
 
-    // Compute resolution coupling
-    const effectiveChanges = { ...changes }
-
-    // Column change -> auto-couple resolution
-    if ('columnId' in effectiveChanges && effectiveChanges.columnId) {
-      const targetCol = columns.find((c) => c.id === effectiveChanges.columnId)
-      if (targetCol) {
-        const targetIsDone = isCompletedColumn(targetCol.name)
-        if (targetIsDone && !ticket.resolution && !('resolution' in effectiveChanges)) {
-          effectiveChanges.resolution = 'Done'
-          effectiveChanges.resolvedAt = new Date()
-        } else if (!targetIsDone && ticket.resolution && !('resolution' in effectiveChanges)) {
-          effectiveChanges.resolution = null
-          effectiveChanges.resolvedAt = null
-        }
-      }
-    }
-
-    // Resolution set without column change -> auto-move to done column
-    if (
-      'resolution' in effectiveChanges &&
-      effectiveChanges.resolution &&
-      !('columnId' in effectiveChanges)
-    ) {
-      const currentCol = columns.find((c) => c.tickets.some((t) => t.id === ticketId))
-      if (currentCol && !isCompletedColumn(currentCol.name)) {
-        const doneCol = columns.find((c) => isCompletedColumn(c.name))
-        if (doneCol) {
-          effectiveChanges.columnId = doneCol.id
-        }
-      }
-    }
-
-    // Resolution change -> update resolvedAt
-    if ('resolution' in effectiveChanges) {
-      if (effectiveChanges.resolution && !ticket.resolution) {
-        effectiveChanges.resolvedAt = effectiveChanges.resolvedAt ?? new Date()
-      } else if (effectiveChanges.resolution === null && ticket.resolution) {
-        effectiveChanges.resolvedAt = null
-      }
-    }
+    // What the edit comes to once resolution and status are coupled
+    const effectiveChanges = effectiveTicketChanges(ticket, changes, columns)
 
     // Build before/after for undo (full ticket snapshots)
     const afterTicket = { ...ticket, ...effectiveChanges }
@@ -396,9 +362,13 @@ export async function updateTickets({
     }
   }
 
-  // 3. Undo registration
+  // 3. Undo registration. The entry holds the tickets before and after; undo
+  // writes back only the fields that differ (ticket-edits.ts). An edit that
+  // moves a ticket to another column also remembers where it sat.
   if (undo) {
-    useUndoStore.getState().pushUpdate(projectId, undoItems)
+    useUndoStore
+      .getState()
+      .pushUpdate(projectId, undoItems, false, placesForEdits(undoItems, beforeColumns))
   }
 
   // 4. API persistence with activity capture
