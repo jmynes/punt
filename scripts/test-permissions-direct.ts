@@ -11,6 +11,7 @@ import {
   requireCommentPermission,
   requireTicketPermission,
 } from '@/lib/auth-helpers'
+import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import { PERMISSIONS } from '@/lib/permissions'
 import {
@@ -42,10 +43,10 @@ async function main() {
   console.log('='.repeat(60))
 
   // Get test users
-  const owner = await db.user.findUnique({ where: { username: 'admin' } })
-  const admin = await db.user.findUnique({ where: { username: 'marcus' } })
-  const member = await db.user.findUnique({ where: { username: 'emily' } })
-  const systemAdmin = await db.user.findUnique({ where: { username: 'sarah' } })
+  const owner = await db.user.findFirst({ where: { username: equalsIgnoreCase('admin') } })
+  const admin = await db.user.findFirst({ where: { username: equalsIgnoreCase('marcus') } })
+  const member = await db.user.findFirst({ where: { username: equalsIgnoreCase('emily') } })
+  const systemAdmin = await db.user.findFirst({ where: { username: equalsIgnoreCase('sarah') } })
 
   if (!owner || !admin || !member || !systemAdmin) {
     console.error('❌ Test users not found. Run seed first.')

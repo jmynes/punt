@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { handleApiError, rateLimitExceeded, validationError } from '@/lib/api-utils'
+import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import { verifyPassword } from '@/lib/password'
 import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
@@ -51,7 +52,7 @@ export async function POST(request: Request) {
 
     // First check if user exists to determine rate limiting strategy
     const user = await db.user.findFirst({
-      where: { username: { equals: normalizedUsername, mode: 'insensitive' } },
+      where: { username: equalsIgnoreCase(normalizedUsername) },
       select: {
         id: true,
         username: true,

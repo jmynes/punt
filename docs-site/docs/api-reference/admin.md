@@ -117,14 +117,16 @@ All fields are optional. Only include fields you want to update.
 
 #### Confirmation
 
-Changing `isSystemAdmin`, `isActive` or `password` requires you to confirm your
-own credentials. There is no way to opt out of this in the request.
+Changing `isSystemAdmin`, `isActive`, `password` or `email` requires you to
+confirm your own credentials. There is no way to opt out of this in the request.
+Changing only `name` needs no confirmation.
 
 - `isSystemAdmin` and `isActive`: send `confirmPassword` (and `totpCode` if you
   have 2FA) with the request, **or** confirm once with
   [`POST /api/me/reauth`](#confirm-credentials-for-a-batch) and send the changes
   without credentials while that confirmation is valid.
-- `password`: `confirmPassword` (and `totpCode`) must be in the request itself.
+- `password` and `email`: `confirmPassword` (and `totpCode`) must be in the
+  request itself. (An address is where password reset links are sent.)
 
 A request without the confirmation it needs is answered with:
 
@@ -137,9 +139,9 @@ A request without the confirmation it needs is answered with:
 
 #### Restrictions
 
-- Cannot demote yourself from admin (if sole admin)
+- The last active system administrator cannot be demoted, disabled or deleted
+  (`400`), whoever asks and however many requests arrive at once
 - Cannot disable your own account
-- Cannot delete your own account
 
 ### Confirm Credentials for a Batch
 
@@ -186,8 +188,9 @@ changes from the same browser session without credentials.
   it. It ends when you sign out and when your password is changed or reset.
 - It needs a browser session: a request authenticated with an API key alone gets
   `400`, and must send `confirmPassword` with each change instead.
-- It does not cover creating or deleting users, resetting a password or 2FA, or
-  the database operations: those need the credentials in the request every time.
+- It does not cover creating or deleting users, changing a user's email address,
+  resetting a password or 2FA, or the database operations: those need the
+  credentials in the request every time.
 
 ### Delete User
 
@@ -209,9 +212,74 @@ Without `permanent=true` the account is disabled instead of deleted.
 
 Send `totpCode` (and `isRecoveryCode`) as well if your account has 2FA enabled.
 
+A permanent delete is refused with `400` when the user is the last active system
+administrator, or the only owner of a project. In the second case the response
+names the projects:
+
+```json
+{
+  "error": "This user is the only owner of project PUNT. Make another member an owner or delete the project first.",
+  "projectKeys": ["PUNT"]
+}
+```
+
 :::danger
 User deletion is permanent and removes all user data.
 :::
+
+### Delete Several Users
+
+Permanently delete several users with one request and one confirmation.
+
+```http
+DELETE /api/admin/users
+```
+
+#### Request Body
+
+```json
+{
+  "usernames": ["alice", "bob"],
+  "confirmPassword": "YourAdminPassword"
+}
+```
+
+Up to 100 usernames. Send `totpCode` (and `isRecoveryCode`) as well if your
+account has 2FA enabled: a code confirms one request, which is why this is one
+request and not one per user. A confirmation made with `POST /api/me/reauth`
+does not cover it.
+
+#### Response
+
+`200`, with one entry per user in the order asked for. Users that could not be
+deleted do not hold back the others:
+
+```json
+{
+  "results": [
+    { "username": "alice", "deleted": true, "id": "clx1..." },
+    {
+      "username": "bob",
+      "deleted": false,
+      "error": "This user is the only owner of project PUNT. Make another member an owner or delete the project first.",
+      "projectKeys": ["PUNT"]
+    }
+  ]
+}
+```
+
+If your own account is among them it is taken last.
+
+### Reset a User's Rate Limits
+
+```http
+DELETE /api/admin/users/[username]/rate-limits
+```
+
+Clears every rate limit counted against the user: those kept under the username
+(sign-in, two-factor sign-in) and those kept under the account (password
+confirmations, password and email changes, and the other per-user limits).
+Answers `{ "success": true, "deleted": <number of counters> }`.
 
 ## System Settings
 

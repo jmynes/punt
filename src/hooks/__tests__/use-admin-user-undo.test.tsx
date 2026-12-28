@@ -12,6 +12,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, renderHook } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { isAdminUserChangeInFlight, patchAdminUser } from '@/lib/admin-user-requests'
 import { apiFetch } from '@/lib/base-path'
 import { showToast } from '@/lib/toast'
 import { type UserSnapshot, useAdminUndoStore } from '@/stores/admin-undo-store'
@@ -693,5 +694,68 @@ describe('useAdminUserUndo', () => {
       expect(needsReauth).toBe(false)
       expect(mockApiFetch).not.toHaveBeenCalled()
     })
+  })
+})
+
+describe('while a change to a user is still on its way', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useAdminUndoStore.getState().clear()
+    mockApiFetch.mockImplementation(async () => ok())
+  })
+
+  it.each([
+    ['undo', 'handleUndo'],
+    ['redo', 'handleRedo'],
+  ] as const)('%s does nothing until the answer is in', async (direction, handler) => {
+    // The entry before: undo would wrongly apply it, since the change that
+    // was just sent has no entry of its own yet
+    if (direction === 'undo') useAdminUndoStore.getState().pushUserDisable([ada])
+    else {
+      useAdminUndoStore.getState().pushUserDisable([ada])
+      const first = renderUndo()
+      await act(() => first.result.current.handleUndo())
+      first.unmount()
+    }
+    const before = stacks()
+    vi.clearAllMocks()
+
+    // The admin disables Bob; the server has not answered
+    let answer: (response: Response) => void = () => {}
+    mockApiFetch.mockImplementationOnce(
+      () => new Promise<Response>((resolve) => (answer = resolve)),
+    )
+    const pending = patchAdminUser(bob, { isActive: false }, 'tab-1')
+    expect(isAdminUserChangeInFlight()).toBe(true)
+    const { result } = renderUndo()
+
+    let asksForPassword: boolean | undefined
+    await act(async () => {
+      asksForPassword = await result.current[handler]()
+    })
+
+    // Nothing was sent for Ada, nothing moved, nothing was reported
+    expect(asksForPassword).toBe(false)
+    expect(mockApiFetch).toHaveBeenCalledTimes(1)
+    expect(String(mockApiFetch.mock.calls[0][0])).toBe('/api/admin/users/bob')
+    expect(stacks()).toEqual(before)
+    expect(showToast.success).not.toHaveBeenCalled()
+    expect(showToast.error).not.toHaveBeenCalled()
+
+    // Once the answer is in, the shortcut works again
+    answer(ok())
+    await pending
+    expect(isAdminUserChangeInFlight()).toBe(false)
+    await act(() => result.current[handler]())
+    expect(mockApiFetch).toHaveBeenCalledTimes(2)
+    expect(String(mockApiFetch.mock.calls[1][0])).toBe('/api/admin/users/ada')
+  })
+
+  it('counts a change as answered when the request fails, too', async () => {
+    mockApiFetch.mockRejectedValueOnce(new Error('offline'))
+
+    await patchAdminUser(bob, { isActive: false }, 'tab-1')
+
+    expect(isAdminUserChangeInFlight()).toBe(false)
   })
 })

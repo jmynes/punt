@@ -303,12 +303,31 @@ export function registerProjectTools(server: McpServer) {
   // delete_project - Delete a project
   server.tool(
     'delete_project',
-    'Delete a project and all its data (tickets, sprints, etc.)',
+    'Delete a project and all its data (tickets, sprints, etc.). This cannot be undone. ' +
+      'The server requires the password of the PUNT account this API key belongs to: an API key alone cannot confirm a deletion. ' +
+      'Ask the user for their PUNT password (and, if their account has two-factor authentication, a current code) and pass it as confirmPassword / totpCode. ' +
+      'Never guess a password, reuse one from earlier in the conversation without asking, or store it.',
     {
       key: z.string().describe('Project key (e.g., PUNT)'),
       confirm: z.boolean().describe('Must be true to confirm deletion'),
+      confirmPassword: z
+        .string()
+        .optional()
+        .describe(
+          "The user's PUNT account password, which the server checks before deleting. Ask the user for it; it is sent to the PUNT server only.",
+        ),
+      totpCode: z
+        .string()
+        .optional()
+        .describe(
+          'A current two-factor code (or a recovery code, with isRecoveryCode: true). Only needed when the account has two-factor authentication. One code confirms one request.',
+        ),
+      isRecoveryCode: z
+        .boolean()
+        .optional()
+        .describe('Set to true when totpCode is a recovery code instead of an authenticator code'),
     },
-    async ({ key, confirm }) => {
+    async ({ key, confirm, confirmPassword, totpCode, isRecoveryCode }) => {
       if (!confirm) {
         return errorResponse('Set confirm=true to delete the project')
       }
@@ -319,9 +338,15 @@ export function registerProjectTools(server: McpServer) {
       }
 
       const project = unwrapData(projectResult)
-      const result = await deleteProject(key)
+      const result = await deleteProject(key, { confirmPassword, totpCode, isRecoveryCode })
       if (result.error) {
-        return errorResponse(result.error)
+        // The server's own words (password missing or wrong, a code needed,
+        // too many attempts), plus what to do about a missing password
+        return errorResponse(
+          confirmPassword
+            ? result.error
+            : `${result.error}. Deleting a project needs the password of the PUNT account this API key belongs to: ask the user for it and pass it as confirmPassword.`,
+        )
       }
 
       // Escape user-controlled project name

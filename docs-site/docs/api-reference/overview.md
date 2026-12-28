@@ -105,6 +105,8 @@ API endpoints are rate-limited to prevent abuse:
 | Registration | 5 requests per hour | Client |
 | Password change, email change | 5 requests per 15 minutes | User |
 | Password confirmation before a sensitive action | 5 failed attempts per 15 minutes, shared by all such endpoints | User |
+| Account deletion | 3 attempts per hour | User |
+| Project creation | 10 per hour | User |
 | General API | Varies by endpoint | |
 
 Where the request is authenticated, the limit belongs to the user: it does not

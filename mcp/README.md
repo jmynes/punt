@@ -44,6 +44,8 @@ pnpm --dir mcp exec tsx src/index.ts
 | Repository | `get_repo_context`, `get_branch_name` |
 | Account | `whoami` |
 
+`delete_project` needs the user's PUNT password as well as `confirm: true`: the server checks the password of the account the API key belongs to before it deletes a project (`DELETE /api/projects/[key]` goes through `requireReauth`), and an API key cannot stand in for it. Pass it as `confirmPassword`, plus `totpCode` (and `isRecoveryCode: true` for a recovery code) when the account has two-factor authentication. **Ask the user for it each time**; never guess it, reuse one from earlier in the conversation without asking, or write it anywhere. Without it, or with a wrong one, the tool returns the server's message (`Password is required to confirm this action`, `Invalid password`, `2FA code required`); 5 wrong attempts lock confirmations for 15 minutes. It is the only tool that calls a route requiring this confirmation.
+
 `get_ticket_activity` returns a ticket's history (field changes and comments) one page at a time, listed oldest first. Optional `limit` (default 30, max 100), `type` (`all`, `activity`, `comment`) and `cursor`; when older entries exist the result names the cursor to pass. Sprint history is not included.
 
 `add_ticket_link` and `remove_ticket_link` change a ticket, so they need the right to edit it: `tickets.manage_any`, or `tickets.manage_own` for a ticket the key's user created. The ticket in question is the source (`fromKey`) when adding and the ticket named by `key` when removing, which may be either end of the link. The ticket at the other end only has to be in the same project. Without that right the tool reports the API's 403. `list_ticket_links` needs project membership only.

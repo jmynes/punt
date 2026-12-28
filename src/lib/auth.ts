@@ -2,6 +2,7 @@ import NextAuth, { CredentialsSignin } from 'next-auth'
 import Credentials from 'next-auth/providers/credentials'
 import { z } from 'zod'
 import { authConfig } from '@/lib/auth.config'
+import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import { verifyPassword } from '@/lib/password'
 import { clearRateLimit, consumeRateLimit, getClientIp } from '@/lib/rate-limit'
@@ -58,7 +59,7 @@ const nextAuth = NextAuth({
         const normalizedUsername = username.normalize('NFC')
 
         const user = await db.user.findFirst({
-          where: { username: { equals: normalizedUsername, mode: 'insensitive' } },
+          where: { username: equalsIgnoreCase(normalizedUsername) },
         })
 
         // The login form asks /api/auth/check-2fa and /api/auth/2fa/verify first,

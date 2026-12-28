@@ -118,17 +118,13 @@ interface ReauthRoute {
   /** The status of a request that got past re-authentication. */
   passed: number
   send: (factor: SecondFactor) => Promise<Response>
-  /** The error for a wrong or malformed code, where it differs from the usual one. */
-  invalidCode?: string
-  /** These routes take a code of either kind without being told which it is. */
+  /**
+   * These routes also take a code without being told which kind it is: one
+   * shaped like a recovery code is taken for one.
+   */
   detectsCodeKind?: boolean
   /** Whether the account still has its two-factor settings after a request that passed. */
   keepsTwoFactor?: boolean
-  /**
-   * Not on the shared re-authentication helper yet (`requireReauth` in
-   * reauth.ts), so a recovery code must still be typed in upper case here.
-   */
-  notOnSharedHelper?: boolean
 }
 
 function request(method: string, body: unknown) {
@@ -158,7 +154,6 @@ const ROUTES: ReauthRoute[] = [
     name: 'DELETE /api/me/account',
     passed: 200,
     keepsTwoFactor: false,
-    notOnSharedHelper: true,
     send: (factor) =>
       DELETE_ACCOUNT(
         request('DELETE', { password: PASSWORD, confirmation: 'DELETE MY ACCOUNT', ...factor }),
@@ -203,17 +198,15 @@ const ROUTES: ReauthRoute[] = [
   {
     name: 'POST /api/me/2fa/disable',
     passed: 200,
-    invalidCode: 'Invalid two-factor authentication code',
     detectsCodeKind: true,
     keepsTwoFactor: false,
-    send: ({ totpCode }) => DISABLE_2FA(request('POST', { password: PASSWORD, totpCode })),
+    send: (factor) => DISABLE_2FA(request('POST', { password: PASSWORD, ...factor })),
   },
   {
     name: 'POST /api/me/2fa/recovery-codes/regenerate',
     passed: 200,
-    invalidCode: 'Invalid two-factor authentication code',
     detectsCodeKind: true,
-    send: ({ totpCode }) => REGENERATE_CODES(request('POST', { password: PASSWORD, totpCode })),
+    send: (factor) => REGENERATE_CODES(request('POST', { password: PASSWORD, ...factor })),
   },
   {
     name: 'POST /api/admin/database/export',
@@ -410,8 +403,8 @@ afterAll(async () => {
 })
 
 describe.each(ROUTES)('$name', (route) => {
-  const invalidCode = route.invalidCode ?? 'Invalid 2FA code'
-  const invalidRecoveryCode = route.invalidCode ?? 'Invalid recovery code'
+  const invalidCode = 'Invalid 2FA code'
+  const invalidRecoveryCode = 'Invalid recovery code'
   const keepsTwoFactor = route.keepsTwoFactor ?? true
   // Three, because the tightest limit on these routes is three requests an hour
   const attempts = 3
@@ -515,17 +508,18 @@ describe.each(ROUTES)('$name', (route) => {
     }
   })
 
-  if (!route.detectsCodeKind && !route.notOnSharedHelper) {
-    it('accepts a recovery code however it was typed, as sign-in does', async () => {
-      const response = await route.send({
-        totpCode: ` ${RECOVERY_CODES[3].toLowerCase()} `,
-        isRecoveryCode: true,
-      })
-
-      expect(response.status).toBe(route.passed)
-      expect(await remainingRecoveryCodes()).toBe(RECOVERY_CODES.length - 1)
+  it('accepts a recovery code however it was typed, as sign-in does', async () => {
+    const response = await route.send({
+      totpCode: ` ${RECOVERY_CODES[3].toLowerCase()} `,
+      isRecoveryCode: true,
     })
-  }
+
+    expect(response.status).toBe(route.passed)
+    // Where the account keeps its codes: exactly this one was used up
+    if (keepsTwoFactor && route.name !== 'POST /api/me/2fa/recovery-codes/regenerate') {
+      expect(await remainingRecoveryCodes()).toBe(RECOVERY_CODES.length - 1)
+    }
+  })
 
   if (!route.detectsCodeKind) {
     it('still asks for a code when none is sent', async () => {

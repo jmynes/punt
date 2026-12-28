@@ -1,14 +1,20 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { accountDeletionRefused, deleteUserAccount } from '@/lib/account-deletion'
-import { uniqueConflictToNull } from '@/lib/api-utils'
+import { handleApiError, uniqueConflictToNull } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
+import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import { DEMO_TEAM_MEMBERS, DEMO_USER, isDemoMode } from '@/lib/demo/demo-config'
 import { DEMO_PROJECTS, DEMO_ROLES, getDemoMembersForProject } from '@/lib/demo/demo-data'
 import { projectEvents } from '@/lib/events'
 import { hashPassword, validatePasswordStrength } from '@/lib/password'
 import { requireReauth } from '@/lib/reauth'
+import {
+  isLastActiveSystemAdmin,
+  LAST_ADMIN_ERROR,
+  lockActiveSystemAdmins,
+} from '@/lib/system-admins'
 
 /**
  * The project memberships that promoting a user to system admin touched.
@@ -144,7 +150,7 @@ export async function GET(
     }
 
     const user = await db.user.findFirst({
-      where: { username: { equals: username, mode: 'insensitive' } },
+      where: { username: equalsIgnoreCase(username) },
       select: {
         id: true,
         username: true,
@@ -200,15 +206,7 @@ export async function GET(
 
     return NextResponse.json(user)
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message.includes('Forbidden')) {
-        return NextResponse.json({ error: error.message }, { status: 403 })
-      }
-    }
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'fetch user')
   }
 }
 
@@ -246,25 +244,27 @@ export async function PATCH(
 
     // Look up the target user by username (case-insensitive)
     const existingUser = await db.user.findFirst({
-      where: { username: { equals: username, mode: 'insensitive' } },
+      where: { username: equalsIgnoreCase(username) },
     })
 
     if (!existingUser) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 })
     }
 
-    const body = await request.json()
+    const body = (await request.json().catch(() => null)) ?? {}
 
-    // Changing who is an admin, who can sign in, or somebody's password needs
-    // the acting admin to confirm their own credentials. Nothing in the body
-    // can waive that.
+    // Changing who is an admin, who can sign in, somebody's password or the
+    // address their password resets are sent to needs the acting admin to
+    // confirm their own credentials. Nothing in the body can waive that.
     // - Enable/disable and make/remove admin come in batches (bulk actions,
     //   undo/redo), so they also accept a recent confirmation: the
     //   `admin-users` grant from POST /api/me/reauth.
-    // - A password reset needs the credentials in this very request.
+    // - A password reset and a change of email address need the credentials
+    //   in this very request: either one hands the account to somebody else.
     const changesAccess = 'isSystemAdmin' in body || 'isActive' in body
     const resetsPassword = Boolean(body.password)
-    if (changesAccess || resetsPassword) {
+    const changesEmail = typeof body.email === 'string' && body.email !== existingUser.email
+    if (changesAccess || resetsPassword || changesEmail) {
       const denied = await requireReauth(
         request,
         currentUser,
@@ -273,25 +273,9 @@ export async function PATCH(
           totpCode: body.totpCode,
           isRecoveryCode: body.isRecoveryCode,
         },
-        { grant: resetsPassword ? undefined : 'admin-users' },
+        { grant: resetsPassword || changesEmail ? undefined : 'admin-users' },
       )
       if (denied) return denied
-    }
-
-    // Prevent removing or disabling the last system admin (including self)
-    const isRemovingAdmin = body.isSystemAdmin === false && existingUser.isSystemAdmin
-    const isDisablingAdmin =
-      body.isActive === false && existingUser.isSystemAdmin && existingUser.isActive
-    if (isRemovingAdmin || isDisablingAdmin) {
-      const adminCount = await db.user.count({
-        where: { isSystemAdmin: true, isActive: true },
-      })
-      if (adminCount <= 1) {
-        return NextResponse.json(
-          { error: 'Cannot remove or disable the last system administrator' },
-          { status: 400 },
-        )
-      }
     }
 
     const parsed = updateUserSchema.safeParse(body)
@@ -303,10 +287,11 @@ export async function PATCH(
 
     const updates = parsed.data
 
-    // Check email uniqueness if being updated
+    // Check email uniqueness if being updated (addresses are unique in any case)
     if (updates.email && updates.email !== existingUser.email) {
-      const emailExists = await db.user.findUnique({
-        where: { email: updates.email },
+      const emailExists = await db.user.findFirst({
+        where: { email: equalsIgnoreCase(updates.email), id: { not: existingUser.id } },
+        select: { id: true },
       })
       if (emailExists) {
         return NextResponse.json({ error: 'Email already in use' }, { status: 400 })
@@ -328,42 +313,61 @@ export async function PATCH(
 
     // Check if user is being promoted to system admin
     const becomingSystemAdmin = updates.isSystemAdmin === true && !existingUser.isSystemAdmin
+    const isRemovingAdmin = updates.isSystemAdmin === false && existingUser.isSystemAdmin
 
     // Update user
     // If password is being changed, also update passwordChangedAt to invalidate existing sessions.
     // totpLastUsedAt is left alone: it is what stops the authenticator code of
     // the current time step from being accepted a second time.
-    const user = await uniqueConflictToNull(
-      db.user.update({
-        where: { id: existingUser.id },
-        data: {
-          ...(updates.name && { name: updates.name }),
-          ...(updates.email && { email: updates.email }),
-          ...(passwordHash && {
-            passwordHash,
-            passwordChangedAt: new Date(),
-          }),
-          ...(updates.isSystemAdmin !== undefined && { isSystemAdmin: updates.isSystemAdmin }),
-          ...(updates.isActive !== undefined && { isActive: updates.isActive }),
-        },
-        select: {
-          id: true,
-          username: true,
-          email: true,
-          name: true,
-          avatar: true,
-          isSystemAdmin: true,
-          isActive: true,
-          createdAt: true,
-          updatedAt: true,
-        },
+    //
+    // A change that can take an active administrator away (remove the flag,
+    // disable the account) is decided and made under the lock that deleting a
+    // user takes: of two such requests at the same moment, the second sees
+    // what the first left and is refused if that is nobody.
+    const takesAdminAway = updates.isSystemAdmin === false || updates.isActive === false
+    const outcome = await uniqueConflictToNull(
+      db.$transaction(async (tx) => {
+        if (takesAdminAway) {
+          const activeAdmins = await lockActiveSystemAdmins(tx)
+          if (isLastActiveSystemAdmin(activeAdmins, existingUser.id)) {
+            return 'last-admin' as const
+          }
+        }
+        return tx.user.update({
+          where: { id: existingUser.id },
+          data: {
+            ...(updates.name && { name: updates.name }),
+            ...(updates.email && { email: updates.email }),
+            ...(passwordHash && {
+              passwordHash,
+              passwordChangedAt: new Date(),
+            }),
+            ...(updates.isSystemAdmin !== undefined && { isSystemAdmin: updates.isSystemAdmin }),
+            ...(updates.isActive !== undefined && { isActive: updates.isActive }),
+          },
+          select: {
+            id: true,
+            username: true,
+            email: true,
+            name: true,
+            avatar: true,
+            isSystemAdmin: true,
+            isActive: true,
+            createdAt: true,
+            updatedAt: true,
+          },
+        })
       }),
     )
 
-    if (!user) {
+    if (!outcome) {
       // A concurrent request took the email between the check above and this update
       return NextResponse.json({ error: 'Email already in use' }, { status: 400 })
     }
+    if (outcome === 'last-admin') {
+      return NextResponse.json({ error: LAST_ADMIN_ERROR }, { status: 400 })
+    }
+    const user = outcome
 
     // If user became a system admin, ensure they have Admin role in all projects.
     // Record what changed so the client can undo exactly this promotion.
@@ -448,16 +452,7 @@ export async function PATCH(
 
     return NextResponse.json(membershipChanges ? { ...user, membershipChanges } : user)
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message.includes('Forbidden')) {
-        return NextResponse.json({ error: error.message }, { status: 403 })
-      }
-    }
-    console.error('Failed to update user:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'update user')
   }
 }
 
@@ -517,26 +512,11 @@ export async function DELETE(
 
     // Look up the target user by username (case-insensitive)
     const existingUser = await db.user.findFirst({
-      where: { username: { equals: username, mode: 'insensitive' } },
+      where: { username: equalsIgnoreCase(username) },
     })
 
     if (!existingUser) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 })
-    }
-
-    // Prevent self-deletion only when the user is the sole system admin
-    if (existingUser.id === currentUser.id) {
-      if (existingUser.isSystemAdmin) {
-        const adminCount = await db.user.count({
-          where: { isSystemAdmin: true, isActive: true },
-        })
-        if (adminCount <= 1) {
-          return NextResponse.json(
-            { error: 'Cannot delete the only system administrator account' },
-            { status: 400 },
-          )
-        }
-      }
     }
 
     // Either way the user's session is rejected from now on. Tell their open
@@ -547,9 +527,14 @@ export async function DELETE(
 
     if (permanent) {
       // Hard delete, in one transaction: everything goes, or it is refused with the reason
+      // (The only active system administrator and the only owner of a project
+      // are refused there, under a lock.)
       const deletion = await deleteUserAccount(existingUser.id)
       if (!deletion.deleted) {
-        return accountDeletionRefused(deletion.reason)
+        return accountDeletionRefused(
+          deletion,
+          existingUser.id === currentUser.id ? 'own' : 'other',
+        )
       }
       projectEvents.emitUserEvent({
         type: 'user.updated',
@@ -560,11 +545,24 @@ export async function DELETE(
       })
       return NextResponse.json({ success: true, action: 'deleted' })
     } else {
-      // Soft delete: deactivate the user
-      await db.user.update({
-        where: { id: existingUser.id },
-        data: { isActive: false },
+      // Soft delete: deactivate the user. Never the last active system
+      // administrator: decided under the same lock as every other change that
+      // can take one away.
+      const refused = await db.$transaction(async (tx) => {
+        const activeAdmins = await lockActiveSystemAdmins(tx)
+        if (isLastActiveSystemAdmin(activeAdmins, existingUser.id)) return true
+        await tx.user.update({
+          where: { id: existingUser.id },
+          data: { isActive: false },
+        })
+        return false
       })
+      if (refused) {
+        return NextResponse.json(
+          { error: 'Cannot delete the only system administrator account' },
+          { status: 400 },
+        )
+      }
       projectEvents.emitUserEvent({
         type: 'user.updated',
         userId: existingUser.id,
@@ -575,15 +573,6 @@ export async function DELETE(
       return NextResponse.json({ success: true, action: 'disabled' })
     }
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message.includes('Forbidden')) {
-        return NextResponse.json({ error: error.message }, { status: 403 })
-      }
-    }
-    console.error('Failed to delete user:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'delete user')
   }
 }
