@@ -25,6 +25,7 @@ import {
 } from '@/hooks/queries/use-tickets'
 import { getTabId } from '@/hooks/use-realtime'
 import {
+  buildColumnRestoreUpdates,
   discardFailedCreates,
   moveTickets as moveTicketsAction,
   pasteTickets,
@@ -570,6 +571,7 @@ export function KeyboardShortcuts() {
           const action = entry.action
           // Restore the exact column state from before the move
           const moveBoardStore = useBoardStore.getState()
+          const columnsBeforeUndo = moveBoardStore.getColumns(entry.projectId)
           if (action.originalColumns) {
             // Use the stored original column state for precise undo
             const restoredColumns = action.originalColumns.map((col) => ({
@@ -600,21 +602,25 @@ export function KeyboardShortcuts() {
               if (entry.activityMeta) {
                 await deleteActivityEntries(entry.projectId, entry.activityMeta)
               }
-              // Update each moved ticket's columnId back to original,
-              // including resolution/resolvedAt to keep them in sync
-              for (const move of action.moves) {
-                // Look up the original ticket state to restore resolution/resolvedAt
-                const originalTicket = action.originalColumns
-                  ?.flatMap((col) => col.tickets)
-                  .find((t) => t.id === move.ticketId)
-                const updates: Partial<TicketWithRelations> = {
-                  columnId: move.fromColumnId,
+              if (action.originalColumns) {
+                // Write back each moved ticket's exact column and order (plus
+                // resolution/resolvedAt), and the order of the tickets the
+                // move shifted, so the server matches the restored snapshot
+                const restoreUpdates = buildColumnRestoreUpdates(
+                  action.originalColumns,
+                  columnsBeforeUndo,
+                  action.moves,
+                )
+                for (const { ticketId, updates } of restoreUpdates) {
+                  await updateTicketAPI(entry.projectId, ticketId, updates)
                 }
-                if (originalTicket) {
-                  updates.resolution = originalTicket.resolution
-                  updates.resolvedAt = originalTicket.resolvedAt
+              } else {
+                // Legacy entries without a snapshot: only the column is known
+                for (const move of action.moves) {
+                  await updateTicketAPI(entry.projectId, move.ticketId, {
+                    columnId: move.fromColumnId,
+                  })
                 }
-                await updateTicketAPI(entry.projectId, move.ticketId, updates)
               }
             } catch (err) {
               console.error('Failed to persist move undo:', err)
@@ -1442,19 +1448,25 @@ export function KeyboardShortcuts() {
           // Persist move redo to database
           ;(async () => {
             try {
-              for (const move of action.moves) {
-                // Look up the after-move ticket state to restore resolution/resolvedAt
-                const afterTicket = action.afterColumns
-                  ?.flatMap((col) => col.tickets)
-                  .find((t) => t.id === move.ticketId)
-                const updates: Partial<TicketWithRelations> = {
-                  columnId: move.toColumnId,
+              if (action.afterColumns) {
+                // Write the column and order the move produced (plus
+                // resolution/resolvedAt) for the moved tickets, and the order
+                // of the tickets it shifts
+                const restoreUpdates = buildColumnRestoreUpdates(
+                  action.afterColumns,
+                  currentStateBeforeRedo,
+                  action.moves,
+                )
+                for (const { ticketId, updates } of restoreUpdates) {
+                  await updateTicketAPI(entry.projectId, ticketId, updates)
                 }
-                if (afterTicket) {
-                  updates.resolution = afterTicket.resolution
-                  updates.resolvedAt = afterTicket.resolvedAt
+              } else {
+                // Legacy entries without a snapshot: only the column is known
+                for (const move of action.moves) {
+                  await updateTicketAPI(entry.projectId, move.ticketId, {
+                    columnId: move.toColumnId,
+                  })
                 }
-                await updateTicketAPI(entry.projectId, move.ticketId, updates)
               }
             } catch (err) {
               console.error('Failed to persist move redo:', err)

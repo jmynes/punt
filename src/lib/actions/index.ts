@@ -20,6 +20,7 @@
  * ```
  */
 
+export * from './column-restore'
 export * from './delete-tickets'
 export * from './failed-creates'
 export * from './paste-tickets'

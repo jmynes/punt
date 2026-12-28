@@ -67,8 +67,14 @@ export const useProjectsStore = create<ProjectsState>()((set, get) => ({
 
   updateProject: (id, updates) => {
     logger.info('Updating project (optimistic)', { projectId: id, updates })
+    // A field passed as `undefined` means "not changed". Spreading it would
+    // overwrite the stored value (e.g. erase the key, which makes the project
+    // unfindable by key and sends the settings page back to the dashboard).
+    const definedUpdates = Object.fromEntries(
+      Object.entries(updates).filter(([, value]) => value !== undefined),
+    )
     set((state) => ({
-      projects: state.projects.map((p) => (p.id === id ? { ...p, ...updates } : p)),
+      projects: state.projects.map((p) => (p.id === id ? { ...p, ...definedUpdates } : p)),
     }))
   },
 

@@ -70,13 +70,62 @@ async function verifyReauth(
   return null
 }
 
+/**
+ * The project memberships that promoting a user to system admin touched.
+ * Returned by the promotion and sent back with `isSystemAdmin: false` to undo it.
+ */
+const membershipChangesSchema = z.object({
+  /** IDs of memberships the promotion created */
+  created: z.array(z.string()),
+  /** Memberships the promotion raised to Admin, with the role they had before */
+  promoted: z.array(z.object({ membershipId: z.string(), previousRoleId: z.string() })),
+})
+
+type MembershipChanges = z.infer<typeof membershipChangesSchema>
+
 const updateUserSchema = z.object({
   name: z.string().min(1).optional(),
   email: z.string().email().optional(),
   password: z.string().optional(),
   isSystemAdmin: z.boolean().optional(),
   isActive: z.boolean().optional(),
+  revertMemberships: membershipChangesSchema.optional(),
 })
+
+/**
+ * Undo the membership side effects of a promotion to system admin: delete the
+ * memberships it created and give back the roles it replaced. Only rows that
+ * belong to the user are touched, and a role is only restored within the
+ * membership's own project.
+ */
+async function revertAdminMemberships(userId: string, changes: MembershipChanges) {
+  await db.$transaction(async (tx) => {
+    if (changes.created.length > 0) {
+      await tx.projectMember.deleteMany({
+        where: { id: { in: changes.created }, userId },
+      })
+    }
+
+    for (const { membershipId, previousRoleId } of changes.promoted) {
+      const membership = await tx.projectMember.findFirst({
+        where: { id: membershipId, userId },
+        select: { id: true, projectId: true },
+      })
+      if (!membership) continue
+
+      const previousRole = await tx.role.findFirst({
+        where: { id: previousRoleId, projectId: membership.projectId },
+        select: { id: true },
+      })
+      if (!previousRole) continue
+
+      await tx.projectMember.update({
+        where: { id: membership.id },
+        data: { roleId: previousRole.id },
+      })
+    }
+  })
+}
 
 /**
  * GET /api/admin/users/[username] - Get a specific user by username
@@ -347,12 +396,15 @@ export async function PATCH(
       },
     })
 
-    // If user became a system admin, ensure they have Admin role in all projects
+    // If user became a system admin, ensure they have Admin role in all projects.
+    // Record what changed so the client can undo exactly this promotion.
+    let membershipChanges: MembershipChanges | undefined
     if (becomingSystemAdmin) {
+      membershipChanges = { created: [], promoted: [] }
       // Get existing memberships with their role info
       const existingMemberships = await db.projectMember.findMany({
         where: { userId: existingUser.id },
-        select: { id: true, projectId: true, role: { select: { name: true } } },
+        select: { id: true, projectId: true, roleId: true, role: { select: { name: true } } },
       })
       // Get all projects with their Admin role
       const allProjects = await db.project.findMany({
@@ -373,21 +425,33 @@ export async function PATCH(
         const existing = existingMemberships.find((m) => m.projectId === project.id)
         if (!existing) {
           // Add user to projects they're not in
-          await db.projectMember.create({
+          const created = await db.projectMember.create({
             data: {
               userId: existingUser.id,
               projectId: project.id,
               roleId: adminRole.id,
             },
+            select: { id: true },
           })
+          membershipChanges.created.push(created.id)
         } else if (existing.role.name !== 'Admin' && existing.role.name !== 'Owner') {
           // Promote existing members below Admin to Admin
           await db.projectMember.update({
             where: { id: existing.id },
             data: { roleId: adminRole.id },
           })
+          membershipChanges.promoted.push({
+            membershipId: existing.id,
+            previousRoleId: existing.roleId,
+          })
         }
       }
+    }
+
+    // Undo of "Make admin": restore the memberships the promotion changed.
+    // A plain "Remove admin" sends no revertMemberships and keeps them.
+    if (isRemovingAdmin && updates.revertMemberships) {
+      await revertAdminMemberships(existingUser.id, updates.revertMemberships)
     }
 
     // Emit user event for real-time updates
@@ -406,7 +470,7 @@ export async function PATCH(
       },
     })
 
-    return NextResponse.json(user)
+    return NextResponse.json(membershipChanges ? { ...user, membershipChanges } : user)
   } catch (error) {
     if (error instanceof Error) {
       if (error.message === 'Unauthorized') {

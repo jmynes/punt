@@ -8,6 +8,7 @@ import { InlineCodeText } from '@/components/common/inline-code'
 import { PriorityBadge } from '@/components/common/priority-badge'
 import { ResolutionBadge } from '@/components/common/resolution-badge'
 import { TypeBadge } from '@/components/common/type-badge'
+import { CarryoverBadge } from '@/components/sprints/carryover-badge'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -307,6 +308,13 @@ function TitleCell({ ticket }: { ticket: TicketCellProps['ticket'] }) {
           <span ref={titleRef} className="truncate">
             <InlineCodeText text={ticket.title} className="font-medium" />
           </span>
+          {ticket.isCarriedOver && (
+            <CarryoverBadge
+              count={ticket.carriedOverCount}
+              fromSprintName={ticket.carriedFromSprint?.name}
+              className="shrink-0"
+            />
+          )}
           {ticket._count &&
             ticket._count.subtasks > 0 &&
             (() => {
