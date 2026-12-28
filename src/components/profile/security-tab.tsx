@@ -95,7 +95,10 @@ export function SecurityTab({ user, isDemo, onUserUpdate, onSessionUpdate }: Sec
   ) => {
     const res = await apiFetch('/api/me/password', {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-tab-id': getTabId(),
+      },
       body: JSON.stringify({ currentPassword: password, newPassword, totpCode, isRecoveryCode }),
     })
 
@@ -107,7 +110,21 @@ export function SecurityTab({ user, isDemo, onUserUpdate, onSessionUpdate }: Sec
 
     setNewPassword('')
     setConfirmPassword('')
-    showToast.success('Password changed successfully')
+
+    // Demo mode has no sessions to invalidate
+    if (isDemo) {
+      showToast.success('Password changed successfully')
+      return
+    }
+
+    // Changing the password invalidates every session, this one included:
+    // sign out to clear the session cookie, then redirect to login
+    showToast.success('Password changed. Redirecting to login...')
+    setTimeout(() => {
+      signOut({ redirect: false }).then(() => {
+        window.location.href = withBasePath('/login')
+      })
+    }, 1500)
   }
 
   const handleDeleteReauthConfirm = async (

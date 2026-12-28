@@ -5,6 +5,10 @@
 
 import type { Prisma } from '@/generated/prisma/client'
 import { db } from '@/lib/db'
+import {
+  allocateTicketNumberAndOrder,
+  TICKET_ALLOCATION_TRANSACTION_OPTIONS,
+} from '@/lib/ticket-number'
 import type { ChatToolName } from './tools'
 
 // biome-ignore lint/suspicious/noExplicitAny: dynamic AI model input
@@ -225,22 +229,13 @@ async function createTicket(input: ToolInput, userId: string): Promise<ToolResul
     return { success: false, result: 'Project has no columns configured' }
   }
 
-  // Get next ticket number
-  const maxTicket = await db.ticket.findFirst({
-    where: { projectId: project.id },
-    orderBy: { number: 'desc' },
-    select: { number: true },
-  })
-  const nextNumber = (maxTicket?.number ?? 0) + 1
-
-  // Build create data
-  const data: Prisma.TicketCreateInput = {
+  // Build create data. The number and the position in the column are
+  // allocated in the transaction that inserts the ticket (see below).
+  const data: Omit<Prisma.TicketCreateInput, 'number' | 'order'> = {
     title,
     description,
     type,
     priority,
-    number: nextNumber,
-    order: Date.now(),
     project: { connect: { id: project.id } },
     column: { connect: { id: project.columns[0].id } },
     creator: { connect: { id: userId } },
@@ -303,7 +298,11 @@ async function createTicket(input: ToolInput, userId: string): Promise<ToolResul
     }
   }
 
-  const ticket = await db.ticket.create({ data })
+  const columnId = project.columns[0].id
+  const ticket = await db.$transaction(async (tx) => {
+    const { number, order } = await allocateTicketNumberAndOrder(tx, project.id, columnId)
+    return tx.ticket.create({ data: { ...data, number, order } })
+  }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
   const key = `${project.key}-${ticket.number}`
 
   return { success: true, result: `Created ticket ${key}: ${title}` }

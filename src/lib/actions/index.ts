@@ -21,6 +21,7 @@
  */
 
 export * from './delete-tickets'
+export * from './failed-creates'
 export * from './paste-tickets'
 export * from './ticket-actions'
 export * from './types'
