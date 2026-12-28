@@ -15,9 +15,11 @@ import { TICKET_SELECT_FULL, transformTicket } from '@/lib/prisma-selects'
 import {
   resolveResolutionColumnCoupling,
   validateColumnInProject,
+  validateLabelsInProject,
   validateMemberships,
   validateParentForCreate,
   validateProjectMembership,
+  validateSprintInProject,
   validateSprintNotCompletedUnresolved,
 } from '@/lib/ticket-mutations-server'
 import {
@@ -178,6 +180,22 @@ export async function POST(
       const invalidWatchers = await validateMemberships(watcherIds, projectId)
       if (invalidWatchers.length > 0) {
         return badRequestError('All watchers must be project members')
+      }
+    }
+
+    // Validate all labelIds belong to this project (if provided)
+    if (labelIds.length > 0) {
+      const invalidLabels = await validateLabelsInProject(labelIds, projectId)
+      if (invalidLabels.length > 0) {
+        return badRequestError('Label not found or does not belong to project')
+      }
+    }
+
+    // Validate sprintId belongs to this project (if provided)
+    if (ticketData.sprintId) {
+      const sprint = await validateSprintInProject(ticketData.sprintId, projectId)
+      if (!sprint) {
+        return badRequestError('Sprint not found or does not belong to project')
       }
     }
 

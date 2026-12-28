@@ -135,8 +135,37 @@ export async function validateParentForUpdate(
 }
 
 /**
+ * Validate that a sprint belongs to a project.
+ * Returns the sprint if valid, null otherwise.
+ */
+export async function validateSprintInProject(sprintId: string, projectId: string) {
+  return db.sprint.findFirst({
+    where: { id: sprintId, projectId },
+    select: { id: true },
+  })
+}
+
+/**
+ * Validate that labels all belong to a project.
+ * Returns an array of invalid label IDs (empty if all are valid).
+ */
+export async function validateLabelsInProject(
+  labelIds: string[],
+  projectId: string,
+): Promise<string[]> {
+  if (labelIds.length === 0) return []
+
+  const validLabels = await db.label.findMany({
+    where: { projectId, id: { in: labelIds } },
+    select: { id: true },
+  })
+  const validLabelIds = new Set(validLabels.map((l) => l.id))
+  return labelIds.filter((id) => !validLabelIds.has(id))
+}
+
+/**
  * Validate that an unresolved ticket is not being assigned to a completed sprint.
- * Note: silently passes if the sprint does not exist (existence is validated elsewhere).
+ * Note: silently passes if the sprint does not exist (check validateSprintInProject first).
  * Returns an error message string if invalid, null if valid.
  */
 export async function validateSprintNotCompletedUnresolved(

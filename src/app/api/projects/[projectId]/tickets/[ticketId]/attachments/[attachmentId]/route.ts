@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server'
 import { handleApiError, notFoundError } from '@/lib/api-utils'
-import { requireAttachmentPermission, requireAuth, requireProjectByKey } from '@/lib/auth-helpers'
+import {
+  requireAttachmentPermission,
+  requireAuth,
+  requireMembership,
+  requireProjectByKey,
+} from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 
@@ -10,7 +15,7 @@ import { projectEvents } from '@/lib/events'
  * NOTE: The file on disk is intentionally NOT deleted. This allows undo-delete
  * to restore the DB record while the file still exists. Orphaned files from
  * non-undone deletes can be cleaned up by a future garbage collection process.
- * Requires ownership or attachments.manage_any permission.
+ * Requires project membership, plus ownership or attachments.manage_any permission.
  */
 export async function DELETE(
   request: Request,
@@ -20,6 +25,9 @@ export async function DELETE(
     const user = await requireAuth()
     const { projectId: projectKey, ticketId, attachmentId } = await params
     const projectId = await requireProjectByKey(projectKey)
+
+    // Uploaders may delete their own attachments, but only while they are members
+    await requireMembership(user.id, projectId)
 
     // Verify ticket exists and belongs to project
     const ticket = await db.ticket.findFirst({

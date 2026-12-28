@@ -2,7 +2,12 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { Prisma } from '@/generated/prisma/client'
 import { handleApiError, notFoundError } from '@/lib/api-utils'
-import { requireAuth, requirePermission, requireProjectByKey } from '@/lib/auth-helpers'
+import {
+  requireAuth,
+  requireMembership,
+  requirePermission,
+  requireProjectByKey,
+} from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { isValidPermission, PERMISSIONS, parsePermissions } from '@/lib/permissions'
@@ -100,6 +105,9 @@ export async function PATCH(
     const user = await requireAuth()
     const { projectId: projectKey, memberId } = await params
     const projectId = await requireProjectByKey(projectKey)
+
+    // Only members may look up or change members; the checks below decide what they may change
+    await requireMembership(user.id, projectId)
 
     // Get the target member first
     const targetMember = await db.projectMember.findFirst({
@@ -296,6 +304,9 @@ export async function DELETE(
     const user = await requireAuth()
     const { projectId: projectKey, memberId } = await params
     const projectId = await requireProjectByKey(projectKey)
+
+    // Only members may remove members (including themselves)
+    await requireMembership(user.id, projectId)
 
     // Get the target member
     const targetMember = await db.projectMember.findFirst({
