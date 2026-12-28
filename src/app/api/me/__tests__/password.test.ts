@@ -37,9 +37,16 @@ vi.mock('@/lib/totp', () => ({
   markRecoveryCodeUsed: vi.fn(),
 }))
 
+vi.mock('@/lib/events', () => ({
+  projectEvents: {
+    emitUserEvent: vi.fn(),
+  },
+}))
+
 import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
+import { projectEvents } from '@/lib/events'
 import { validatePasswordStrength, verifyPassword } from '@/lib/password'
 import { checkRateLimit } from '@/lib/rate-limit'
 
@@ -50,11 +57,12 @@ const mockCheckRateLimit = vi.mocked(checkRateLimit)
 const mockVerifyPassword = vi.mocked(verifyPassword)
 const mockValidatePassword = vi.mocked(validatePasswordStrength)
 const mockIsDemoMode = vi.mocked(isDemoMode)
+const mockEmitUserEvent = vi.mocked(projectEvents.emitUserEvent)
 
-function createRequest(body: unknown): Request {
+function createRequest(body: unknown, headers: Record<string, string> = {}): Request {
   return new Request('http://localhost:3000/api/me/password', {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   })
 }
@@ -332,6 +340,46 @@ describe('Password Change API - Session Invalidation', () => {
         passwordChangedAt: expect.any(Date),
       }),
     })
+  })
+
+  it("should tell the user's open tabs to sign out", async () => {
+    mockDb.user.update.mockResolvedValue({})
+
+    const response = await PATCH(
+      createRequest(
+        {
+          currentPassword: 'CurrentPassword123!',
+          newPassword: 'NewPassword123!',
+        },
+        { 'x-tab-id': 'tab-1' },
+      ),
+    )
+
+    expect(response.status).toBe(200)
+    expect(mockEmitUserEvent).toHaveBeenCalledTimes(1)
+    expect(mockEmitUserEvent).toHaveBeenCalledWith({
+      type: 'user.updated',
+      userId: 'user-1',
+      tabId: 'tab-1',
+      timestamp: expect.any(Number),
+      changes: { sessionInvalidated: true },
+    })
+  })
+
+  it('should not tell anyone to sign out when the change is rejected', async () => {
+    mockVerifyPassword.mockReset()
+    mockVerifyPassword.mockResolvedValueOnce(false)
+
+    const response = await PATCH(
+      createRequest({
+        currentPassword: 'WrongPassword123!',
+        newPassword: 'NewPassword123!',
+      }),
+    )
+
+    expect(response.status).toBe(401)
+    expect(mockDb.user.update).not.toHaveBeenCalled()
+    expect(mockEmitUserEvent).not.toHaveBeenCalled()
   })
 })
 
