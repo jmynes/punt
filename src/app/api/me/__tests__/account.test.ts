@@ -119,6 +119,22 @@ describe('DELETE /api/me/account', () => {
     expect(received).toEqual([])
   })
 
+  it('answers 404, not 500, when another request deleted the account first', async () => {
+    // What Prisma reports for a delete that finds no row: the same request
+    // sent twice (two tabs), the second arriving while the first commits
+    mockDb.user.delete.mockRejectedValue(
+      Object.assign(new Error('No record was found for a delete'), { code: 'P2025' }),
+    )
+    const unsubscribe = projectEvents.subscribeToUsers((event) => received.push(event))
+
+    const response = await DELETE(deleteRequest(validBody))
+    unsubscribe()
+
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: 'Not found: this item no longer exists' })
+    expect(received).toEqual([])
+  })
+
   it('refuses with a reason, not a 500, when a record still refers to the user', async () => {
     // What the database answers when a foreign key neither cascades nor sets
     // null: an install that has not applied the schema yet (pnpm db:push)

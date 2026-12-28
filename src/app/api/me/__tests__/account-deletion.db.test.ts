@@ -349,6 +349,27 @@ async function createDoomedUserWithEverything(): Promise<Record<string, FixtureR
   return rows
 }
 
+/**
+ * Resolves once `count` database sessions are waiting for a lock. A test that
+ * holds a row uses it to know that the requests it started have all got as far
+ * as that row, so what follows does not depend on how fast each one ran.
+ * (Database tests run one file at a time, and this file has the database to
+ * itself: the only sessions that can be waiting are the requests under test.)
+ */
+async function waitForBlockedSessions(count: number) {
+  for (let attempt = 0; attempt < 1000; attempt++) {
+    const [{ waiting }] = await db.$queryRaw<Array<{ waiting: number }>>`
+      SELECT count(*)::int AS waiting FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock'`
+    if (waiting >= count) return
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  throw new Error(`Timed out waiting for ${count} requests to reach the held row`)
+}
+
+/** Long enough for requests held behind a row lock on a busy machine. */
+const HELD = { timeout: 30_000, maxWait: 30_000 }
+
 function selfDeleteRequest(): Request {
   return new Request('http://localhost/api/me/account', {
     method: 'DELETE',
@@ -543,6 +564,24 @@ describe('permanently deleting a user', () => {
       expect(await db.agent.count({ where: { id: AGENT_ID } })).toBe(0)
     })
 
+    it('answers 404, not 500, to the second of two deletions of the same user at the same moment', async () => {
+      await createDoomedUserWithEverything()
+
+      // Hold the user's row until both requests have looked the user up and
+      // are waiting to delete them: the second then finds the row gone
+      const held = await db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${DOOMED_ID} FOR UPDATE`
+        const both = Promise.all([run(), run()])
+        await waitForBlockedSessions(2)
+        return { both }
+      }, HELD)
+
+      const results = (await held.both).sort((a, b) => a.status - b.status)
+      expect(results.map((result) => result.status)).toEqual([200, 404])
+      expect(results[1].body).toEqual({ error: 'Not found: this item no longer exists' })
+      expect(await db.user.count({ where: { id: DOOMED_ID } })).toBe(0)
+    }, 60_000)
+
     it('removes the rate limit counters kept under the user’s id and username', async () => {
       await createDoomedUserWithEverything()
       await db.rateLimit.createMany({
@@ -565,6 +604,23 @@ describe('permanently deleting a user', () => {
   })
 
   describe('refusals', () => {
+    // Administrators that another test file left in the shared test database
+    // must not count as "another administrator who remains"
+    let strangers: string[] = []
+
+    beforeEach(async () => {
+      const rows = await db.user.findMany({
+        where: { isSystemAdmin: true, isActive: true, NOT: { id: { startsWith: PREFIX } } },
+        select: { id: true },
+      })
+      strangers = rows.map((row) => row.id)
+      await db.user.updateMany({ where: { id: { in: strangers } }, data: { isActive: false } })
+    })
+
+    afterEach(async () => {
+      await db.user.updateMany({ where: { id: { in: strangers } }, data: { isActive: true } })
+    })
+
     it('refuses the only system administrator, with the reason, and deletes nothing', async () => {
       const rows = await createDoomedUserWithEverything()
       await db.user.update({ where: { id: DOOMED_ID }, data: { isSystemAdmin: true } })
@@ -601,63 +657,48 @@ describe('permanently deleting a user', () => {
 
     it('never lets two administrators who leave at the same moment both go', async () => {
       // Each sees the other as "the administrator that remains". Only one may leave.
-      const others = await db.user.findMany({
-        where: { isSystemAdmin: true, isActive: true },
-        select: { id: true },
+      await db.user.createMany({
+        data: [
+          {
+            id: DOOMED_ID,
+            username: DOOMED_USERNAME,
+            name: 'Admin One',
+            passwordHash: 'x',
+            isSystemAdmin: true,
+          },
+          {
+            id: ADMIN_ID,
+            username: `${PREFIX}-admin`,
+            name: 'Admin Two',
+            passwordHash: 'x',
+            isSystemAdmin: true,
+          },
+        ],
       })
-      await db.user.updateMany({
-        where: { id: { in: others.map((user) => user.id) } },
-        data: { isActive: false },
-      })
-      try {
-        await db.user.createMany({
-          data: [
-            {
-              id: DOOMED_ID,
-              username: DOOMED_USERNAME,
-              name: 'Admin One',
-              passwordHash: 'x',
-              isSystemAdmin: true,
-            },
-            {
-              id: ADMIN_ID,
-              username: `${PREFIX}-admin`,
-              name: 'Admin Two',
-              passwordHash: 'x',
-              isSystemAdmin: true,
-            },
-          ],
-        })
 
-        // requireAuth is mocked per call, so each request acts as its own user
-        const { requireAuth } = await import('@/lib/auth-helpers')
-        vi.mocked(requireAuth)
-          .mockResolvedValueOnce({ id: DOOMED_ID } as never)
-          .mockResolvedValueOnce({ id: ADMIN_ID } as never)
-        // Hold both rows until both requests have gone as far as they can, so
-        // the two deletions really do overlap: each has read the other as still
-        // present before either can delete.
-        const responses = await db.$transaction(async (tx) => {
-          await tx.$queryRaw`
+      // requireAuth is mocked per call, so each request acts as its own user
+      const { requireAuth } = await import('@/lib/auth-helpers')
+      vi.mocked(requireAuth)
+        .mockResolvedValueOnce({ id: DOOMED_ID } as never)
+        .mockResolvedValueOnce({ id: ADMIN_ID } as never)
+      // Hold both rows until both requests have gone as far as they can, so
+      // the two deletions really do overlap: each has read the other as still
+      // present before either can delete.
+      const responses = await db.$transaction(async (tx) => {
+        await tx.$queryRaw`
             SELECT "id" FROM "User" WHERE "id" IN (${DOOMED_ID}, ${ADMIN_ID}) FOR UPDATE`
-          const pending = Promise.all([
-            DELETE_ACCOUNT(selfDeleteRequest()),
-            DELETE_ACCOUNT(selfDeleteRequest()),
-          ])
-          await new Promise((resolve) => setTimeout(resolve, 400))
-          return { pending }
-        })
+        const pending = Promise.all([
+          DELETE_ACCOUNT(selfDeleteRequest()),
+          DELETE_ACCOUNT(selfDeleteRequest()),
+        ])
+        await waitForBlockedSessions(2)
+        return { pending }
+      }, HELD)
 
-        const statuses = (await responses.pending).map((response) => response.status)
-        expect(statuses.sort()).toEqual([200, 400])
-        expect(await db.user.count({ where: { id: { in: [DOOMED_ID, ADMIN_ID] } } })).toBe(1)
-      } finally {
-        await db.user.updateMany({
-          where: { id: { in: others.map((user) => user.id) } },
-          data: { isActive: true },
-        })
-      }
-    })
+      const statuses = (await responses.pending).map((response) => response.status)
+      expect(statuses.sort()).toEqual([200, 400])
+      expect(await db.user.count({ where: { id: { in: [DOOMED_ID, ADMIN_ID] } } })).toBe(1)
+    }, 60_000)
 
     it('answers 404 when an administrator deletes a user who does not exist', async () => {
       await createDoomedUserWithEverything()

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { isRecordNotFoundError, recordNotFoundResponse } from '@/lib/api-utils'
 import { db } from '@/lib/db'
 
 /**
@@ -6,8 +7,13 @@ import { db } from '@/lib/db'
  * is returned.
  */
 export type AccountDeletionRefusal =
-  /** There is no such user (any more). */
+  /** There is no such user. */
   | 'not-found'
+  /**
+   * The user was there when this deletion looked them up and was deleted by
+   * another request before it could (the same request sent twice).
+   */
+  | 'gone'
   /** The user is the only active system administrator. */
   | 'last-admin'
   /**
@@ -20,7 +26,10 @@ export type AccountDeletionRefusal =
 export type AccountDeletionResult =
   { deleted: true } | { deleted: false; reason: AccountDeletionRefusal }
 
-const REFUSALS: Record<AccountDeletionRefusal, { status: number; error: string }> = {
+const REFUSALS: Record<
+  Exclude<AccountDeletionRefusal, 'gone'>,
+  { status: number; error: string }
+> = {
   'not-found': { status: 404, error: 'User not found' },
   'last-admin': { status: 400, error: 'Cannot delete the only system administrator account' },
   'still-referenced': {
@@ -32,6 +41,8 @@ const REFUSALS: Record<AccountDeletionRefusal, { status: number; error: string }
 
 /** The response for a deletion that was refused. */
 export function accountDeletionRefused(reason: AccountDeletionRefusal): NextResponse {
+  // The same answer as every other write to a row that was deleted meanwhile
+  if (reason === 'gone') return recordNotFoundResponse()
   const { status, error } = REFUSALS[reason]
   return NextResponse.json({ error }, { status })
 }
@@ -98,6 +109,10 @@ export async function deleteUserAccount(userId: string): Promise<AccountDeletion
     if (isForeignKeyError(error)) {
       console.error('Account deletion blocked by a foreign key:', error)
       return { deleted: false, reason: 'still-referenced' }
+    }
+    if (isRecordNotFoundError(error)) {
+      // Another request deleted the user after this one had looked them up
+      return { deleted: false, reason: 'gone' }
     }
     throw error
   }
