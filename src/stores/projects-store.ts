@@ -28,6 +28,9 @@ interface ProjectsState {
   addProject: (project: ProjectSummary) => void
   updateProject: (id: string, updates: Partial<Omit<ProjectSummary, 'id'>>) => void
   removeProject: (id: string) => void
+  // Take back an optimistic update or removal that the server refused:
+  // `project` as it was, at the position it had in the list
+  restoreProject: (project: ProjectSummary, index: number) => void
 
   // Getters
   getProject: (id: string) => ProjectSummary | undefined
@@ -102,6 +105,18 @@ export const useProjectsStore = create<ProjectsState>()((set, get) => ({
     set((state) => ({
       projects: state.projects.filter((p) => p.id !== id),
     }))
+  },
+
+  restoreProject: (project, index) => {
+    logger.info('Restoring project (request failed)', { projectId: project.id })
+    set((state) => {
+      if (state.projects.some((p) => p.id === project.id)) {
+        return { projects: state.projects.map((p) => (p.id === project.id ? project : p)) }
+      }
+      const projects = [...state.projects]
+      projects.splice(Math.min(Math.max(index, 0), projects.length), 0, project)
+      return { projects }
+    })
   },
 
   getProject: (id) => {

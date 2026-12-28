@@ -6,10 +6,17 @@ import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { getDataProvider, type ProjectSummary as ProviderProjectSummary } from '@/lib/data-provider'
 import { HttpError } from '@/lib/http-error'
-import { pruneProjectCaches } from '@/lib/project-cache'
+import { forgetProjects, pruneProjectCaches } from '@/lib/project-cache'
 import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
 import { type ProjectSummary, useProjectsStore } from '@/stores/projects-store'
+
+/** A project as the store holds it now, with its position, to restore it if a request fails. */
+function snapshotStoreProject(id: string): { project: ProjectSummary; index: number } | null {
+  const { projects } = useProjectsStore.getState()
+  const index = projects.findIndex((project) => project.id === id)
+  return index === -1 ? null : { project: projects[index], index }
+}
 
 export const projectKeys = {
   all: ['projects'] as const,
@@ -52,6 +59,7 @@ export function useProjectDetail(projectKey: string) {
  * Fetch all projects for the current user and sync with Zustand store
  */
 export function useProjects() {
+  const queryClient = useQueryClient()
   const setProjects = useProjectsStore((s) => s.setProjects)
   const setLoading = useProjectsStore((s) => s.setLoading)
   const setError = useProjectsStore((s) => s.setError)
@@ -74,15 +82,16 @@ export function useProjects() {
   }, [query.data, setProjects])
 
   // A project that left the list (the user was removed from it, or it was
-  // deleted) must not keep its tickets in the persisted stores. Only a settled
+  // deleted) must not keep its tickets in the persisted stores, in the query
+  // cache or on the undo stacks. Only a settled
   // list counts: while a refetch is running the list on hand may be one step
   // behind, e.g. missing the project this tab has just created.
   const boardHydrated = useBoardStore((s) => s._hasHydrated)
   useEffect(() => {
     if (query.data && !query.isFetching && boardHydrated) {
-      pruneProjectCaches(query.data.map((project) => project.id))
+      pruneProjectCaches(query.data, queryClient)
     }
-  }, [query.data, query.isFetching, boardHydrated])
+  }, [query.data, query.isFetching, boardHydrated, queryClient])
 
   useEffect(() => {
     setLoading(query.isLoading)
@@ -159,6 +168,7 @@ export function useCreateProject() {
 export function useUpdateProject() {
   const queryClient = useQueryClient()
   const updateProjectInStore = useProjectsStore((s) => s.updateProject)
+  const restoreProjectInStore = useProjectsStore((s) => s.restoreProject)
 
   return useMutation({
     mutationFn: async ({
@@ -179,15 +189,22 @@ export function useUpdateProject() {
       await queryClient.cancelQueries({ queryKey: projectKeys.all })
 
       const previousProjects = queryClient.getQueryData<ProjectSummary[]>(projectKeys.all)
+      const inStore = snapshotStoreProject(id)
 
       // Optimistic update
       updateProjectInStore(id, data)
 
-      return { previousProjects }
+      return { previousProjects, inStore }
     },
     onError: (err, _, context) => {
       if (context?.previousProjects) {
         queryClient.setQueryData(projectKeys.all, context.previousProjects)
+      }
+      // The store was changed directly, so it has to be changed back directly:
+      // the refetch below returns the list the cache already has, and a list
+      // that did not change does not re-sync the store
+      if (context?.inStore) {
+        restoreProjectInStore(context.inStore.project, context.inStore.index)
       }
       showToast.error(err.message)
     },
@@ -210,6 +227,7 @@ export function useUpdateProject() {
 export function useDeleteProject() {
   const queryClient = useQueryClient()
   const removeProject = useProjectsStore((s) => s.removeProject)
+  const restoreProjectInStore = useProjectsStore((s) => s.restoreProject)
 
   return useMutation({
     mutationFn: async ({
@@ -232,20 +250,27 @@ export function useDeleteProject() {
       await queryClient.cancelQueries({ queryKey: projectKeys.all })
 
       const previousProjects = queryClient.getQueryData<ProjectSummary[]>(projectKeys.all)
-      const deletedProject = previousProjects?.find((p) => p.id === id)
+      const inStore = snapshotStoreProject(id)
 
       // Optimistic update
       removeProject(id)
 
-      return { previousProjects, deletedProject }
+      return { previousProjects, inStore }
     },
     onError: (err, _, context) => {
       if (context?.previousProjects) {
         queryClient.setQueryData(projectKeys.all, context.previousProjects)
       }
+      // See useUpdateProject: nothing else puts the project back in the store
+      if (context?.inStore) {
+        restoreProjectInStore(context.inStore.project, context.inStore.index)
+      }
       showToast.error(err.message)
     },
-    onSuccess: () => {
+    onSuccess: (_, { id }, context) => {
+      // The project is gone: so are its cached board, its query results and
+      // the undo entries that could only fail now
+      forgetProjects([{ id, key: context?.inStore?.project.key }], queryClient)
       showToast.success('Project deleted')
     },
     onSettled: () => {

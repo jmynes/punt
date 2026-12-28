@@ -154,6 +154,20 @@ export type AdminUndoAction =
   | MemberRemoveUndoAction
   | BulkMemberRoleUndoAction
 
+/** The project a member action belongs to; null for a user action. */
+export function getActionProjectId(action: AdminUndoAction): string | null {
+  switch (action.type) {
+    case 'memberRoleChange':
+      return action.member.projectId
+    case 'memberAdd':
+    case 'memberRemove':
+    case 'bulkMemberRoleChange':
+      return action.projectId
+    default:
+      return null
+  }
+}
+
 interface AdminUndoState {
   undoStack: AdminUndoAction[]
   redoStack: AdminUndoAction[]
@@ -199,6 +213,10 @@ interface AdminUndoState {
   // Check if undo/redo is available
   canUndo: () => boolean
   canRedo: () => boolean
+
+  // Drop the member actions of projects that are gone (deleted, or the user
+  // lost access): `isGone` is asked with each action's project id
+  removeProjectActions: (isGone: (projectId: string) => boolean) => void
 
   // Clear all history
   clear: () => void
@@ -383,6 +401,18 @@ export const useAdminUndoStore = create<AdminUndoState>((set, get) => ({
 
   canUndo: () => get().undoStack.length > 0,
   canRedo: () => get().redoStack.length > 0,
+
+  removeProjectActions: (isGone) => {
+    const keep = (action: AdminUndoAction) => {
+      const projectId = getActionProjectId(action)
+      return projectId === null || !isGone(projectId)
+    }
+    set((state) =>
+      state.undoStack.every(keep) && state.redoStack.every(keep)
+        ? state
+        : { undoStack: state.undoStack.filter(keep), redoStack: state.redoStack.filter(keep) },
+    )
+  },
 
   clear: () => set({ undoStack: [], redoStack: [] }),
 }))
