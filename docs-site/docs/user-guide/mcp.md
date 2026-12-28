@@ -330,12 +330,15 @@ Update a project.
 
 #### delete_project
 
-Delete a project and all its data.
+Delete a project and all its data. The server only deletes a project after checking the password of the account the API key belongs to: an API key alone is not enough. The assistant asks you for it; it is sent to your PUNT server with this one request and is not stored.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `key` | string | Yes | Project key |
 | `confirm` | boolean | Yes | Must be true to confirm deletion |
+| `confirmPassword` | string | Yes, in practice | Your PUNT account password. Without it the server answers "Password is required to confirm this action" |
+| `totpCode` | string | If you have 2FA | A current code from your authenticator app, or a recovery code |
+| `isRecoveryCode` | boolean | No | `true` when `totpCode` is a recovery code |
 
 ### Sprint Tools
 
