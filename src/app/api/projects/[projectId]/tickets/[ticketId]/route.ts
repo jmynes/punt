@@ -59,12 +59,9 @@ const updateTicketSchema = z.object({
   storyPoints: z.number().nullable().optional(),
   estimate: z.string().nullable().optional(),
   resolution: z.enum(RESOLUTIONS).nullable().optional(),
-  // For undo/redo operations - preserve original resolvedAt timestamp
-  resolvedAt: z
-    .string()
-    .nullable()
-    .optional()
-    .transform((val) => (val ? new Date(val) : val === null ? null : undefined)),
+  // No `resolvedAt`: when a ticket was resolved follows from its resolution
+  // (resolveResolutionColumnCoupling) and is never taken from the request.
+  // The web client still sends the field; like any unknown key it is dropped.
   startDate: z
     .string()
     .nullable()
@@ -309,7 +306,6 @@ export async function PATCH(
       existingResolution: existingTicket.resolution,
       existingColumnName: existingTicket.column.name,
       newResolution: dbUpdateData.resolution as string | null | undefined,
-      explicitResolvedAt: dbUpdateData.resolvedAt as Date | null | undefined,
       projectId,
     })
 

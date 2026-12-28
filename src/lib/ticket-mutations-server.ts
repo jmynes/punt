@@ -209,8 +209,10 @@ export interface ResolutionCouplingResult {
  * 1. Moving to a "done" column with no resolution -> auto-set resolution to "Done"
  * 2. Moving out of a "done" column -> auto-clear resolution
  * 3. Setting a resolution while not in a "done" column -> auto-move to first done column
- * 4. Setting a resolution -> set resolvedAt timestamp
+ * 4. Setting a resolution on an unresolved ticket -> set resolvedAt to now
  * 5. Clearing a resolution -> clear resolvedAt timestamp
+ *
+ * `resolvedAt` is always the server's clock: no caller can name the time.
  *
  * This logic was previously duplicated in:
  * - PATCH /api/projects/[projectId]/tickets/[ticketId] (update ticket)
@@ -221,7 +223,6 @@ export interface ResolutionCouplingResult {
  * @param params.existingResolution - The ticket's current resolution
  * @param params.existingColumnName - The ticket's current column name
  * @param params.newResolution - The resolution being set (if changing), undefined if not changing
- * @param params.explicitResolvedAt - Explicit resolvedAt value (for undo/redo)
  * @param params.projectId - Project ID (needed for finding done columns)
  * @returns Changes to apply, with undefined values meaning "no change"
  */
@@ -231,7 +232,6 @@ export async function resolveResolutionColumnCoupling(params: {
   existingResolution: string | null
   existingColumnName: string
   newResolution?: string | null
-  explicitResolvedAt?: Date | null
   projectId: string
 }): Promise<ResolutionCouplingResult> {
   const {
@@ -240,7 +240,6 @@ export async function resolveResolutionColumnCoupling(params: {
     existingResolution,
     existingColumnName,
     newResolution,
-    explicitResolvedAt,
     projectId,
   } = params
 
@@ -259,7 +258,7 @@ export async function resolveResolutionColumnCoupling(params: {
       if (targetIsDone && newResolution === undefined && !existingResolution) {
         // Moving to done column with no resolution -> auto-set "Done"
         result.resolution = 'Done'
-        result.resolvedAt = explicitResolvedAt ?? new Date()
+        result.resolvedAt = new Date()
       } else if (!targetIsDone && newResolution === undefined && existingResolution) {
         // Moving out of done column -> auto-clear resolution
         result.resolution = null
@@ -289,7 +288,7 @@ export async function resolveResolutionColumnCoupling(params: {
   if (newResolution !== undefined && result.resolution === undefined) {
     if (newResolution && !existingResolution) {
       // Resolution being set -> set resolvedAt
-      result.resolvedAt = explicitResolvedAt ?? new Date()
+      result.resolvedAt = new Date()
     } else if (newResolution === null && existingResolution) {
       // Resolution being cleared -> clear resolvedAt
       result.resolvedAt = null
