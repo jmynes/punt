@@ -5,6 +5,7 @@ import { ticketKeys } from '@/hooks/queries/use-tickets'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
+import { HttpError } from '@/lib/http-error'
 import { areServerIds } from '@/lib/temp-id'
 import { showToast } from '@/lib/toast'
 import type { AttachmentInfo } from '@/types'
@@ -33,7 +34,7 @@ export function useUploadConfig() {
     queryFn: async () => {
       const res = await apiFetch('/api/upload')
       if (!res.ok) {
-        throw new Error('Failed to fetch upload config')
+        throw new HttpError(res.status, 'Failed to fetch upload config')
       }
       return res.json()
     },
@@ -51,7 +52,7 @@ export function useTicketAttachments(projectId: string, ticketId: string) {
       const res = await apiFetch(`/api/projects/${projectId}/tickets/${ticketId}/attachments`)
       if (!res.ok) {
         const error = await res.json()
-        throw new Error(error.error || 'Failed to fetch attachments')
+        throw new HttpError(res.status, error.error || 'Failed to fetch attachments')
       }
       return res.json()
     },

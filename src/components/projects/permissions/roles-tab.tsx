@@ -84,12 +84,12 @@ import {
   useRoleDefaults,
   useUpdateRole,
 } from '@/hooks/queries/use-roles'
+import { useAdminUndo, useAdminUndoShortcuts } from '@/hooks/use-admin-undo'
 import { useCurrentUser } from '@/hooks/use-current-user'
 import { useHasPermission, useIsSystemAdmin, useMyRealPermissions } from '@/hooks/use-permissions'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { LABEL_COLORS } from '@/lib/constants'
-import { isEditableTarget } from '@/lib/keyboard-utils'
 import { PERMISSIONS } from '@/lib/permissions'
 import {
   type DefaultRoleName,
@@ -128,15 +128,7 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
   const { data: roleDefaults } = useRoleDefaults(projectId)
   const queryClient = useQueryClient()
 
-  const {
-    undo,
-    redo,
-    canUndo,
-    canRedo,
-    pushMemberAdd,
-    pushMemberRemove,
-    pushBulkMemberRoleChange,
-  } = useAdminUndoStore()
+  const { pushMemberAdd, pushMemberRemove, pushBulkMemberRoleChange } = useAdminUndoStore()
 
   const canManageRoles = useHasPermission(projectId, PERMISSIONS.MEMBERS_ADMIN)
   const isSystemAdmin = useIsSystemAdmin()
@@ -693,178 +685,9 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
     pushMemberRemove,
   ])
 
-  // Handle undo
-  const handleUndo = useCallback(async () => {
-    const action = undo()
-    if (!action) return
-
-    if (action.type === 'memberRemove' && action.projectId === projectId) {
-      try {
-        await Promise.all(
-          action.members.map(async (member) => {
-            const res = await apiFetch(`/api/projects/${projectId}/members`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'X-Tab-Id': getTabId(),
-              },
-              body: JSON.stringify({ userId: member.userId, roleId: member.roleId }),
-            })
-            if (!res.ok) throw new Error('Failed to restore member')
-          }),
-        )
-        invalidateMemberQueries()
-        showToast.success(
-          `Restored ${action.members.length} member${action.members.length !== 1 ? 's' : ''}`,
-        )
-      } catch {
-        showToast.error('Failed to restore members')
-      }
-    } else if (action.type === 'memberAdd' && action.projectId === projectId) {
-      try {
-        const currentMembers = members || []
-        await Promise.all(
-          action.members.map(async (member) => {
-            const current = currentMembers.find((m) => m.userId === member.userId)
-            if (!current) return
-            const res = await apiFetch(`/api/projects/${projectId}/members/${current.id}`, {
-              method: 'DELETE',
-              headers: { 'X-Tab-Id': getTabId() },
-            })
-            if (!res.ok) throw new Error('Failed to remove member')
-          }),
-        )
-        invalidateMemberQueries()
-        showToast.success(
-          `Removed ${action.members.length} member${action.members.length !== 1 ? 's' : ''}`,
-        )
-      } catch {
-        showToast.error('Failed to remove members')
-      }
-    } else if (action.type === 'bulkMemberRoleChange' && action.projectId === projectId) {
-      try {
-        await Promise.all(
-          action.members.map(async (member) => {
-            const res = await apiFetch(
-              `/api/projects/${projectId}/members/${member.membershipId}`,
-              {
-                method: 'PATCH',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'X-Tab-Id': getTabId(),
-                },
-                body: JSON.stringify({ roleId: member.previousRoleId }),
-              },
-            )
-            if (!res.ok) throw new Error('Failed to restore role')
-          }),
-        )
-        invalidateMemberQueries()
-        showToast.success(
-          `Restored roles for ${action.members.length} member${action.members.length !== 1 ? 's' : ''}`,
-        )
-      } catch {
-        showToast.error('Failed to restore roles')
-      }
-    }
-  }, [undo, projectId, members, invalidateMemberQueries])
-
-  // Handle redo
-  const handleRedo = useCallback(async () => {
-    const action = redo()
-    if (!action) return
-
-    if (action.type === 'memberRemove' && action.projectId === projectId) {
-      try {
-        const currentMembers = members || []
-        await Promise.all(
-          action.members.map(async (member) => {
-            const current = currentMembers.find((m) => m.userId === member.userId)
-            if (!current) return
-            const res = await apiFetch(`/api/projects/${projectId}/members/${current.id}`, {
-              method: 'DELETE',
-              headers: { 'X-Tab-Id': getTabId() },
-            })
-            if (!res.ok) throw new Error('Failed to remove member')
-          }),
-        )
-        invalidateMemberQueries()
-        showToast.success(
-          `Removed ${action.members.length} member${action.members.length !== 1 ? 's' : ''}`,
-        )
-      } catch {
-        showToast.error('Failed to remove members')
-      }
-    } else if (action.type === 'memberAdd' && action.projectId === projectId) {
-      try {
-        await Promise.all(
-          action.members.map(async (member) => {
-            const res = await apiFetch(`/api/projects/${projectId}/members`, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'X-Tab-Id': getTabId(),
-              },
-              body: JSON.stringify({ userId: member.userId, roleId: member.roleId }),
-            })
-            if (!res.ok) throw new Error('Failed to add member')
-          }),
-        )
-        invalidateMemberQueries()
-        showToast.success(
-          `Added ${action.members.length} member${action.members.length !== 1 ? 's' : ''}`,
-        )
-      } catch {
-        showToast.error('Failed to add members')
-      }
-    } else if (action.type === 'bulkMemberRoleChange' && action.projectId === projectId) {
-      try {
-        await Promise.all(
-          action.members.map(async (member) => {
-            const res = await apiFetch(
-              `/api/projects/${projectId}/members/${member.membershipId}`,
-              {
-                method: 'PATCH',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'X-Tab-Id': getTabId(),
-                },
-                body: JSON.stringify({ roleId: member.newRoleId }),
-              },
-            )
-            if (!res.ok) throw new Error('Failed to update role')
-          }),
-        )
-        invalidateMemberQueries()
-        showToast.success(
-          `Updated roles for ${action.members.length} member${action.members.length !== 1 ? 's' : ''}`,
-        )
-      } catch {
-        showToast.error('Failed to update roles')
-      }
-    }
-  }, [redo, projectId, members, invalidateMemberQueries])
-
-  // Keyboard shortcuts for undo/redo
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't handle shortcuts when typing in inputs
-      if (isEditableTarget(e)) {
-        return
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key === 'z' && !e.shiftKey) {
-        e.preventDefault()
-        if (canUndo()) handleUndo()
-      }
-      if ((e.metaKey || e.ctrlKey) && (e.key === 'y' || (e.key === 'z' && e.shiftKey))) {
-        e.preventDefault()
-        if (canRedo()) handleRedo()
-      }
-    }
-
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [handleUndo, handleRedo, canUndo, canRedo])
+  // Undo/redo (Ctrl+Z / Ctrl+Y) of this project's membership changes
+  const { handleUndo, handleRedo } = useAdminUndo({ kind: 'project', projectId })
+  useAdminUndoShortcuts(handleUndo, handleRedo)
 
   // Load role data into form
   const loadRoleData = useCallback((role: RoleWithPermissions) => {

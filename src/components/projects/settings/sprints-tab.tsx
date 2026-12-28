@@ -41,6 +41,13 @@ export function SprintsTab({ projectId, projectKey: _projectKey }: SprintsTabPro
 
   const canEditSettings = useHasPermission(projectId, PERMISSIONS.SPRINTS_MANAGE)
 
+  // The scale in effect: the project's own, or the global default when the
+  // project has none (`storyPointScale` is null then)
+  const savedScale = resolveStoryPointScale(
+    settings?.storyPointScale,
+    systemDefaults?.storyPointScale,
+  )
+
   const [formData, setFormData] = useState<FormData>({
     defaultSprintDuration: 14,
     autoCarryOverIncomplete: true,
@@ -57,10 +64,10 @@ export function SprintsTab({ projectId, projectKey: _projectKey }: SprintsTabPro
         autoCarryOverIncomplete: settings.autoCarryOverIncomplete,
         defaultStartTime: settings.defaultStartTime,
         defaultEndTime: settings.defaultEndTime,
-        storyPointScale: (settings.storyPointScale as StoryPointScale) ?? 'sequential',
+        storyPointScale: savedScale,
       })
     }
-  }, [settings])
+  }, [settings, savedScale])
 
   const hasChanges =
     settings &&
@@ -68,7 +75,7 @@ export function SprintsTab({ projectId, projectKey: _projectKey }: SprintsTabPro
       formData.autoCarryOverIncomplete !== settings.autoCarryOverIncomplete ||
       formData.defaultStartTime !== settings.defaultStartTime ||
       formData.defaultEndTime !== settings.defaultEndTime ||
-      formData.storyPointScale !== (settings.storyPointScale ?? 'sequential'))
+      formData.storyPointScale !== savedScale)
 
   const handleSave = useCallback(async () => {
     if (!canEditSettings || !hasChanges) return
@@ -78,9 +85,13 @@ export function SprintsTab({ projectId, projectKey: _projectKey }: SprintsTabPro
       autoCarryOverIncomplete: formData.autoCarryOverIncomplete,
       defaultStartTime: formData.defaultStartTime,
       defaultEndTime: formData.defaultEndTime,
-      storyPointScale: formData.storyPointScale,
+      // Sent only when it was changed: saving another setting must not turn
+      // an inherited global default into the project's own scale
+      ...(formData.storyPointScale !== savedScale && {
+        storyPointScale: formData.storyPointScale,
+      }),
     })
-  }, [canEditSettings, hasChanges, formData, updateSettings])
+  }, [canEditSettings, hasChanges, formData, savedScale, updateSettings])
 
   const handleReset = useCallback(() => {
     if (settings) {
@@ -89,10 +100,10 @@ export function SprintsTab({ projectId, projectKey: _projectKey }: SprintsTabPro
         autoCarryOverIncomplete: settings.autoCarryOverIncomplete,
         defaultStartTime: settings.defaultStartTime,
         defaultEndTime: settings.defaultEndTime,
-        storyPointScale: (settings.storyPointScale as StoryPointScale) ?? 'sequential',
+        storyPointScale: savedScale,
       })
     }
-  }, [settings])
+  }, [settings, savedScale])
 
   const isAtSystemDefaults =
     formData.defaultSprintDuration === (systemDefaults?.defaultSprintDuration ?? 14) &&

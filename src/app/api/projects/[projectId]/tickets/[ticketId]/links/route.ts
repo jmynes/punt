@@ -155,45 +155,55 @@ export async function POST(
       return badRequestError('Target ticket not found or belongs to a different project')
     }
 
-    // Check if this exact link already exists
-    const existingLink = await db.ticketLink.findFirst({
-      where: {
-        OR: [
-          { fromTicketId: ticketId, toTicketId: targetTicketId, linkType },
-          // Also check for inverse link (e.g., if A blocks B, B is_blocked_by A)
-          {
-            fromTicketId: targetTicketId,
-            toTicketId: ticketId,
-            linkType: INVERSE_LINK_TYPES[linkType],
-          },
-        ],
-      },
-    })
+    // A link and its inverse ("A blocks B", "B is blocked by A") are the same
+    // link stored as different rows, so the unique key cannot stop two
+    // requests from creating one each. The check and the insert run under a
+    // transaction-scoped advisory lock on the pair of tickets (the same key
+    // in whichever direction the link is requested), so one request sees the
+    // other's row.
+    const [firstId, secondId] = [ticketId, targetTicketId].sort()
+    const pairKey = `ticket-link:${firstId}:${secondId}`
 
-    if (existingLink) {
-      return badRequestError('This link already exists')
-    }
-
-    // Create the link
     const link = await uniqueConflictToNull(
-      db.ticketLink.create({
-        data: {
-          fromTicketId: ticketId,
-          toTicketId: targetTicketId,
-          linkType,
-        },
-        select: {
-          id: true,
-          linkType: true,
-          toTicket: {
-            select: LINKED_TICKET_SELECT,
+      db.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${pairKey}, 0))`
+
+        // Check if this exact link already exists
+        const existingLink = await tx.ticketLink.findFirst({
+          where: {
+            OR: [
+              { fromTicketId: ticketId, toTicketId: targetTicketId, linkType },
+              // Also check for inverse link (e.g., if A blocks B, B is_blocked_by A)
+              {
+                fromTicketId: targetTicketId,
+                toTicketId: ticketId,
+                linkType: INVERSE_LINK_TYPES[linkType],
+              },
+            ],
           },
-        },
+          select: { id: true },
+        })
+        if (existingLink) return null
+
+        // Create the link
+        return tx.ticketLink.create({
+          data: {
+            fromTicketId: ticketId,
+            toTicketId: targetTicketId,
+            linkType,
+          },
+          select: {
+            id: true,
+            linkType: true,
+            toTicket: {
+              select: LINKED_TICKET_SELECT,
+            },
+          },
+        })
       }),
     )
 
     if (!link) {
-      // A concurrent request created this link between the check above and this insert
       return badRequestError('This link already exists')
     }
 

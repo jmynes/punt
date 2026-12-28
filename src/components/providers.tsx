@@ -1,6 +1,6 @@
 'use client'
 
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { SessionProvider, useSession } from 'next-auth/react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { DemoInitializer } from '@/components/demo'
@@ -9,6 +9,7 @@ import { useDynamicFavicon } from '@/hooks/use-dynamic-favicon'
 import { useRealtimeUsers } from '@/hooks/use-realtime-users'
 import { setUnauthorizedListener } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
+import { createAppQueryClient } from '@/lib/query-client'
 import { handleUnauthorizedResponse, signOutToLogin } from '@/lib/session-expiry'
 
 /**
@@ -59,17 +60,7 @@ function DynamicFaviconProvider({ children }: { children: ReactNode }) {
 }
 
 export function Providers({ children }: { children: ReactNode }) {
-  const [queryClient] = useState(
-    () =>
-      new QueryClient({
-        defaultOptions: {
-          queries: {
-            staleTime: 60 * 1000, // 1 minute
-            refetchOnWindowFocus: false,
-          },
-        },
-      }),
-  )
+  const [queryClient] = useState(createAppQueryClient)
 
   // Demo mode: skip SessionProvider and RealtimeUsersProvider
   if (isDemoMode()) {

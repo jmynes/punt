@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMockFile, createMockFormData } from '@/__tests__/utils/mocks'
+import { ForbiddenError, UnauthorizedError } from '@/lib/api-errors'
+import { requireAuth } from '@/lib/auth-helpers'
 import { FilesystemStorage, InMemoryStorage } from '@/lib/file-storage'
 import { setFileStorage } from '@/lib/upload-storage'
 
@@ -182,7 +184,7 @@ describe('Upload API Route', () => {
       const data = await response.json()
 
       expect(response.status).toBe(500)
-      expect(data.error).toBe('Failed to upload file')
+      expect(data.error).toBe('Internal server error')
     })
   })
 
@@ -197,6 +199,50 @@ describe('Upload API Route', () => {
       expect(data.maxSizes.image).toBe(10 * 1024 * 1024)
       expect(data.maxSizes.video).toBe(100 * 1024 * 1024)
       expect(data.maxSizes.document).toBe(25 * 1024 * 1024)
+    })
+  })
+
+  describe('when the caller is not authenticated', () => {
+    const uploadRequest = () =>
+      new Request('http://localhost/api/upload', {
+        method: 'POST',
+        body: createMockFormData([createMockFile('test.jpg', 'image/jpeg', 1024)]),
+      })
+
+    it('POST answers 401 for a missing session or a bad API key, and stores nothing', async () => {
+      vi.mocked(requireAuth).mockRejectedValueOnce(new UnauthorizedError())
+
+      const response = await POST(uploadRequest())
+
+      expect(response.status).toBe(401)
+      expect(await response.json()).toEqual({ error: 'Unauthorized' })
+      expect(mockStorage.files.size).toBe(0)
+    })
+
+    it('POST answers 403 for a disabled account', async () => {
+      vi.mocked(requireAuth).mockRejectedValueOnce(new ForbiddenError('Account disabled'))
+
+      const response = await POST(uploadRequest())
+
+      expect(response.status).toBe(403)
+      expect(await response.json()).toEqual({ error: 'Account disabled' })
+    })
+
+    it('GET answers 401 instead of the default settings', async () => {
+      vi.mocked(requireAuth).mockRejectedValueOnce(new UnauthorizedError())
+
+      const response = await GET()
+
+      expect(response.status).toBe(401)
+      expect(await response.json()).toEqual({ error: 'Unauthorized' })
+    })
+
+    it('GET answers 403 for a disabled account', async () => {
+      vi.mocked(requireAuth).mockRejectedValueOnce(new ForbiddenError('Account disabled'))
+
+      const response = await GET()
+
+      expect(response.status).toBe(403)
     })
   })
 })

@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { demoStorage, isDemoMode } from '@/lib/demo'
+import { HttpError } from '@/lib/http-error'
 import { areServerIds } from '@/lib/temp-id'
 import { showToast } from '@/lib/toast'
 import type { LinkType, TicketLinkSummary } from '@/types'
@@ -64,7 +65,7 @@ export function useTicketLinks(
       })
       if (!res.ok) {
         const error = await res.json().catch(() => ({ error: 'Request failed' }))
-        throw new Error(error.error || `HTTP ${res.status}`)
+        throw new HttpError(res.status, error.error || `HTTP ${res.status}`)
       }
       return res.json()
     },

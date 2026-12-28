@@ -120,39 +120,56 @@ export function splitUserAction(
   }
 }
 
-interface MemberRoleUndoAction {
+export interface MemberRoleUndoAction {
   type: 'memberRoleChange'
   member: MemberRoleSnapshot
   timestamp: number
 }
 
-interface MemberAddUndoAction {
+export interface MemberAddUndoAction {
   type: 'memberAdd'
   projectId: string
   members: MemberSnapshot[]
   timestamp: number
 }
 
-interface MemberRemoveUndoAction {
+export interface MemberRemoveUndoAction {
   type: 'memberRemove'
   projectId: string
   members: MemberSnapshot[]
   timestamp: number
 }
 
-interface BulkMemberRoleUndoAction {
+export interface BulkMemberRoleUndoAction {
   type: 'bulkMemberRoleChange'
   projectId: string
   members: BulkMemberRoleSnapshot[]
   timestamp: number
 }
 
-export type AdminUndoAction =
-  | UserUndoAction
-  | MemberRoleUndoAction
-  | MemberAddUndoAction
-  | MemberRemoveUndoAction
-  | BulkMemberRoleUndoAction
+/** A project membership action (the Members and Roles tabs, the user page) */
+export type MemberUndoAction =
+  MemberRoleUndoAction | MemberAddUndoAction | MemberRemoveUndoAction | BulkMemberRoleUndoAction
+
+export type AdminUndoAction = UserUndoAction | MemberUndoAction
+
+export function isUserAction(action: AdminUndoAction): action is UserUndoAction {
+  return 'users' in action
+}
+
+/** The project a member action belongs to; null for a user action. */
+export function getActionProjectId(action: AdminUndoAction): string | null {
+  switch (action.type) {
+    case 'memberRoleChange':
+      return action.member.projectId
+    case 'memberAdd':
+    case 'memberRemove':
+    case 'bulkMemberRoleChange':
+      return action.projectId
+    default:
+      return null
+  }
+}
 
 interface AdminUndoState {
   undoStack: AdminUndoAction[]
@@ -174,9 +191,20 @@ interface AdminUndoState {
   // Redo the most recently undone action
   redo: () => AdminUndoAction | undefined
 
+  // The stacks are shared by several pages (Users, a project's Members and
+  // Roles tabs, a user's page), and a page can only apply some of the
+  // entries. takeUndo() moves the most recent entry that `matches` to the
+  // redo stack and returns it; entries that do not match stay where they are,
+  // for the page that can apply them. takeRedo() is the same the other way.
+  takeUndo: (matches: (action: AdminUndoAction) => boolean) => AdminUndoAction | undefined
+  takeRedo: (matches: (action: AdminUndoAction) => boolean) => AdminUndoAction | undefined
+
   // Swap an action on the undo stack for an updated copy (e.g. after a redo
   // returned new server data that the next undo needs)
   replaceUndoAction: (current: AdminUndoAction, next: AdminUndoAction) => void
+
+  // The same on whichever stack holds the action
+  replaceAction: (current: AdminUndoAction, next: AdminUndoAction) => void
 
   // Settle an undo() that could not be applied, or only partly. `action` is
   // the entry undo() just moved to the redo stack: `failed` (the part that was
@@ -199,6 +227,10 @@ interface AdminUndoState {
   // Check if undo/redo is available
   canUndo: () => boolean
   canRedo: () => boolean
+
+  // Drop the member actions of projects that are gone (deleted, or the user
+  // lost access): `isGone` is asked with each action's project id
+  removeProjectActions: (isGone: (projectId: string) => boolean) => void
 
   // Clear all history
   clear: () => void
@@ -323,25 +355,31 @@ export const useAdminUndoStore = create<AdminUndoState>((set, get) => ({
     }))
   },
 
-  undo: () => {
-    const state = get()
-    if (state.undoStack.length === 0) return undefined
+  undo: () => get().takeUndo(() => true),
 
-    const action = state.undoStack[state.undoStack.length - 1]
+  redo: () => get().takeRedo(() => true),
+
+  takeUndo: (matches) => {
+    const state = get()
+    const index = state.undoStack.map(matches).lastIndexOf(true)
+    if (index === -1) return undefined
+
+    const action = state.undoStack[index]
     set({
-      undoStack: state.undoStack.slice(0, -1),
+      undoStack: state.undoStack.filter((_, i) => i !== index),
       redoStack: [...state.redoStack, action],
     })
     return action
   },
 
-  redo: () => {
+  takeRedo: (matches) => {
     const state = get()
-    if (state.redoStack.length === 0) return undefined
+    const index = state.redoStack.map(matches).lastIndexOf(true)
+    if (index === -1) return undefined
 
-    const action = state.redoStack[state.redoStack.length - 1]
+    const action = state.redoStack[index]
     set({
-      redoStack: state.redoStack.slice(0, -1),
+      redoStack: state.redoStack.filter((_, i) => i !== index),
       undoStack: [...state.undoStack, action],
     })
     return action
@@ -353,6 +391,16 @@ export const useAdminUndoStore = create<AdminUndoState>((set, get) => ({
         ? { undoStack: state.undoStack.map((action) => (action === current ? next : action)) }
         : state,
     )
+  },
+
+  replaceAction: (current, next) => {
+    const swap = (stack: AdminUndoAction[]) =>
+      stack.map((action) => (action === current ? next : action))
+    set((state) => {
+      if (state.undoStack.includes(current)) return { undoStack: swap(state.undoStack) }
+      if (state.redoStack.includes(current)) return { redoStack: swap(state.redoStack) }
+      return state
+    })
   },
 
   restoreFailedUndo: (action, applied, failed) => {
@@ -383,6 +431,18 @@ export const useAdminUndoStore = create<AdminUndoState>((set, get) => ({
 
   canUndo: () => get().undoStack.length > 0,
   canRedo: () => get().redoStack.length > 0,
+
+  removeProjectActions: (isGone) => {
+    const keep = (action: AdminUndoAction) => {
+      const projectId = getActionProjectId(action)
+      return projectId === null || !isGone(projectId)
+    }
+    set((state) =>
+      state.undoStack.every(keep) && state.redoStack.every(keep)
+        ? state
+        : { undoStack: state.undoStack.filter(keep), redoStack: state.redoStack.filter(keep) },
+    )
+  },
 
   clear: () => set({ undoStack: [], redoStack: [] }),
 }))

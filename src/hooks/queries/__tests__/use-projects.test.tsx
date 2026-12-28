@@ -5,8 +5,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from '@/lib/base-path'
 import { getDataProvider } from '@/lib/data-provider'
 import { showToast } from '@/lib/toast'
+import { useAdminUndoStore } from '@/stores/admin-undo-store'
 import { useBoardStore } from '@/stores/board-store'
 import { useProjectsStore } from '@/stores/projects-store'
+import { useUndoStore } from '@/stores/undo-store'
 import {
   useCreateProject,
   useDeleteProject,
@@ -163,6 +165,32 @@ describe('useUpdateProject', () => {
     await waitFor(() => expect(result.current.isError).toBe(true))
     expect(showToast.error).toHaveBeenCalledWith('nope')
   })
+
+  it('puts the old values back in the store when the save fails', async () => {
+    // As in the app: the sidebar keeps useProjects() mounted. The list the
+    // server returns after the failure equals the cached one, so nothing
+    // re-syncs the store; the hook has to undo its own optimistic update.
+    const saved = { id: 'p1', name: 'Old', key: 'P', color: '#000', role: 'owner' }
+    provider.getProjects.mockResolvedValue([saved])
+    let refuse: (error: Error) => void = () => {}
+    provider.updateProject.mockReturnValue(
+      new Promise((_, reject) => {
+        refuse = reject
+      }),
+    )
+    const { result } = renderHook(() => ({ list: useProjects(), update: useUpdateProject() }), {
+      wrapper,
+    })
+    await waitFor(() => expect(useProjectsStore.getState().projects).toHaveLength(1))
+
+    result.current.update.mutate({ id: 'p1', name: 'New', color: '#fff', description: 'text' })
+    await waitFor(() => expect(useProjectsStore.getState().projects[0].name).toBe('New'))
+    refuse(new Error('nope'))
+
+    await waitFor(() => expect(result.current.update.isError).toBe(true))
+    await waitFor(() => expect(result.current.list.isFetching).toBe(false))
+    expect(useProjectsStore.getState().projects).toEqual([saved])
+  })
 })
 
 describe('useDeleteProject', () => {
@@ -210,6 +238,102 @@ describe('useDeleteProject', () => {
 
     await waitFor(() => expect(result.current.isError).toBe(true))
     expect(showToast.error).toHaveBeenCalledWith('cannot delete')
+  })
+
+  it('puts the project back in the store, in its place, when deletion fails', async () => {
+    const list = [
+      { id: 'p1', name: 'One', key: 'ONE', color: '#000', role: 'owner' },
+      { id: 'p2', name: 'Two', key: 'TWO', color: '#000', role: 'owner' },
+      { id: 'p3', name: 'Three', key: 'THREE', color: '#000', role: 'owner' },
+    ]
+    provider.getProjects.mockResolvedValue(list)
+    let refuse: (error: Error) => void = () => {}
+    provider.deleteProject.mockReturnValue(
+      new Promise((_, reject) => {
+        refuse = reject
+      }),
+    )
+    const { result } = renderHook(() => ({ list: useProjects(), remove: useDeleteProject() }), {
+      wrapper,
+    })
+    await waitFor(() => expect(useProjectsStore.getState().projects).toHaveLength(3))
+
+    result.current.remove.mutate({ id: 'p2', confirmPassword: 'wrong' })
+    await waitFor(() => expect(useProjectsStore.getState().projects).toHaveLength(2))
+    refuse(new Error('Incorrect password'))
+
+    await waitFor(() => expect(result.current.remove.isError).toBe(true))
+    await waitFor(() => expect(result.current.list.isFetching).toBe(false))
+    expect(useProjectsStore.getState().projects).toEqual(list)
+  })
+
+  it('forgets what the tab holds about a deleted project', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+    const sharedWrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    )
+    useProjectsStore.setState({
+      projects: [
+        { id: 'p1', name: 'One', key: 'ONE', color: '#000', role: 'owner' },
+        { id: 'p2', name: 'Two', key: 'TWO', color: '#000', role: 'owner' },
+      ],
+    })
+    for (const id of ['p1', 'p2']) {
+      queryClient.setQueryData(['tickets', 'project', id], [{ id: `${id}-t1` }])
+      queryClient.setQueryData(['members', 'project', id], [])
+    }
+    queryClient.setQueryData(['sprints', 'project', 'TWO'], [])
+    useUndoStore.setState({
+      undoStack: [
+        { action: { type: 'delete', tickets: [] }, timestamp: 1, projectId: 'p1' },
+        { action: { type: 'delete', tickets: [] }, timestamp: 2, projectId: 'p2' },
+      ],
+      redoStack: [],
+    })
+    useAdminUndoStore.getState().clear()
+    useAdminUndoStore.getState().pushMemberRemove('p2', [])
+    useBoardStore.setState({ projects: { p1: [], p2: [] }, _hasHydrated: true })
+    const { result } = renderHook(() => useDeleteProject(), { wrapper: sharedWrapper })
+
+    result.current.mutate({ id: 'p2' })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+    const keys = queryClient
+      .getQueryCache()
+      .getAll()
+      .map((query) => query.queryKey.join('/'))
+    expect(keys.filter((key) => /p2|TWO/.test(key))).toEqual([])
+    expect(keys).toContain('tickets/project/p1')
+    expect(useUndoStore.getState().undoStack.map((entry) => entry.projectId)).toEqual(['p1'])
+    expect(useAdminUndoStore.getState().undoStack).toEqual([])
+    expect(Object.keys(useBoardStore.getState().projects)).toEqual(['p1'])
+  })
+
+  it('keeps the cached data of a project whose deletion failed', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+    const sharedWrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    )
+    useProjectsStore.setState({
+      projects: [{ id: 'p2', name: 'Two', key: 'TWO', color: '#000', role: 'owner' }],
+    })
+    queryClient.setQueryData(['tickets', 'project', 'p2'], [{ id: 'p2-t1' }])
+    useUndoStore.setState({
+      undoStack: [{ action: { type: 'delete', tickets: [] }, timestamp: 2, projectId: 'p2' }],
+      redoStack: [],
+    })
+    provider.deleteProject.mockRejectedValue(new Error('Incorrect password'))
+    const { result } = renderHook(() => useDeleteProject(), { wrapper: sharedWrapper })
+
+    result.current.mutate({ id: 'p2' })
+    await waitFor(() => expect(result.current.isError).toBe(true))
+
+    expect(queryClient.getQueryData(['tickets', 'project', 'p2'])).toEqual([{ id: 'p2-t1' }])
+    expect(useUndoStore.getState().undoStack).toHaveLength(1)
   })
 })
 
@@ -291,5 +415,49 @@ describe('useProjects: cached board data follows the project list', () => {
 
     finishRefetch([projectA, projectC])
     await waitFor(() => expect(cachedProjects()).toEqual(['p-a', 'p-c']))
+  })
+})
+
+describe('useProjects: in-memory data follows the project list', () => {
+  const projectA = { id: 'p-a', name: 'A', key: 'AAA', color: '#111111' }
+  const projectB = { id: 'p-b', name: 'B', key: 'BBB', color: '#222222' }
+
+  it('forgets the queries and undo entries of a project that left the list', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    })
+    const sharedWrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    )
+    useBoardStore.setState({ projects: {}, searchQueries: {}, _hasHydrated: true })
+    provider.getProjects.mockResolvedValue([projectA, projectB])
+    const { result } = renderHook(() => useProjects(), { wrapper: sharedWrapper })
+    await waitFor(() => expect(useProjectsStore.getState().projects).toHaveLength(2))
+    await waitFor(() => expect(result.current.isFetching).toBe(false))
+
+    // The user works in both projects...
+    for (const id of ['p-a', 'p-b']) {
+      queryClient.setQueryData(['tickets', 'project', id], [{ id: `${id}-t1` }])
+    }
+    useUndoStore.setState({
+      undoStack: [
+        { action: { type: 'delete', tickets: [] }, timestamp: 1, projectId: 'p-a' },
+        { action: { type: 'delete', tickets: [] }, timestamp: 2, projectId: 'p-b' },
+      ],
+      redoStack: [],
+    })
+    useAdminUndoStore.getState().clear()
+    useAdminUndoStore.getState().pushMemberRemove('p-b', [])
+
+    // ...and is removed from B (or B is deleted) by someone else
+    provider.getProjects.mockResolvedValue([projectA])
+    await queryClient.invalidateQueries({ queryKey: ['projects'] })
+
+    await waitFor(() =>
+      expect(queryClient.getQueryData(['tickets', 'project', 'p-b'])).toBeUndefined(),
+    )
+    expect(queryClient.getQueryData(['tickets', 'project', 'p-a'])).toEqual([{ id: 'p-a-t1' }])
+    expect(useUndoStore.getState().undoStack.map((entry) => entry.projectId)).toEqual(['p-a'])
+    expect(useAdminUndoStore.getState().undoStack).toEqual([])
   })
 })

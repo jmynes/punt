@@ -451,15 +451,20 @@ export async function PATCH(
         const existing = existingMemberships.find((m) => m.projectId === project.id)
         if (!existing) {
           // Add user to projects they're not in
-          const created = await db.projectMember.create({
-            data: {
-              userId: existingUser.id,
-              projectId: project.id,
-              roleId: adminRole.id,
-            },
-            select: { id: true },
-          })
-          membershipChanges.created.push(created.id)
+          // null: another request added the user to this project since the
+          // memberships were read above. That membership is not this
+          // promotion's to undo, so it is not reported.
+          const created = await uniqueConflictToNull(
+            db.projectMember.create({
+              data: {
+                userId: existingUser.id,
+                projectId: project.id,
+                roleId: adminRole.id,
+              },
+              select: { id: true },
+            }),
+          )
+          if (created) membershipChanges.created.push(created.id)
         } else if (existing.role.name !== 'Admin' && existing.role.name !== 'Owner') {
           // Promote existing members below Admin to Admin
           await db.projectMember.update({

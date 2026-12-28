@@ -11,6 +11,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { apiFetch } from '@/lib/base-path'
+import { HttpError } from '@/lib/http-error'
 import { showToast } from '@/lib/toast'
 import { getAvatarColor, getInitials } from '@/lib/utils'
 
@@ -184,7 +185,7 @@ export function AgentList() {
     queryFn: async () => {
       const res = await apiFetch('/api/admin/agents')
       if (!res.ok) {
-        throw new Error('Failed to fetch agents')
+        throw new HttpError(res.status, 'Failed to fetch agents')
       }
       return res.json()
     },

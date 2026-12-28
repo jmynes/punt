@@ -10,6 +10,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useProjects } from '@/hooks/queries/use-projects'
 import { apiFetch } from '@/lib/base-path'
 import { demoStorage, isDemoMode } from '@/lib/demo'
+import { HttpError } from '@/lib/http-error'
 import { showToast } from '@/lib/toast'
 import { useProjectsStore } from '@/stores/projects-store'
 import { useUIStore } from '@/stores/ui-store'
@@ -62,7 +63,7 @@ export default function DashboardPage() {
 
       const res = await apiFetch('/api/dashboard/stats')
       if (!res.ok) {
-        throw new Error('Failed to fetch dashboard stats')
+        throw new HttpError(res.status, 'Failed to fetch dashboard stats')
       }
       return res.json()
     },

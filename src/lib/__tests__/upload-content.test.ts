@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  BINARY_SAMPLES,
   HTML_DOCUMENT,
   OTHER_SAMPLES,
   SVG_DOCUMENT,
@@ -107,6 +108,56 @@ describe('checkUploadContent', () => {
       ['a ZIP archive', OTHER_SAMPLES.zip, 'text/plain', 'application/zip'],
     ])('rejects %s (%#) under a default type', async (_name, build, declared, detected) => {
       expect(await check(await build(), declared)).toEqual({ ok: false, detected })
+    })
+  })
+
+  describe('text that begins like a binary signature', () => {
+    // file-type identifies these formats by their first two or three bytes
+    const TEXT_WITH_SIGNATURE: Array<[string, string]> = [
+      ['BM', 'BMW sales,2024\n318i,12\n'],
+      ['MZ', 'MZ are my initials\nNotes follow.\n'],
+      ['ID3', 'ID3 tags, explained\n'],
+      ['CWS', 'CWS,region,total\nnorth,3\n'],
+      ['%!', '%! remember to water the plants\n'],
+    ]
+
+    it.each(
+      TEXT_WITH_SIGNATURE.flatMap(([prefix, text]) =>
+        ['text/plain', 'text/csv'].map((type) => [prefix, type, text] as const),
+      ),
+    )('accepts text starting with "%s" declared as %s', async (_prefix, type, text) => {
+      expect(await check(text, type)).toEqual({ ok: true, type })
+    })
+
+    it('accepts UTF-8 text with non-ASCII characters after such a prefix', async () => {
+      expect(await check('BMW Zürich, Köln, 東京\n', 'text/csv')).toEqual({
+        ok: true,
+        type: 'text/csv',
+      })
+    })
+
+    it('accepts a long text whose multi-byte character straddles the inspected prefix', async () => {
+      const text = `BM${'é'.repeat(20_000)}`
+      expect(await check(text, 'text/plain')).toEqual({ ok: true, type: 'text/plain' })
+    })
+
+    it.each([
+      ['a NUL byte', Buffer.from('BMW sales\0,2024\n')],
+      ['a control character', Buffer.from('MZ notes\u0001\n')],
+      ['bytes that are not UTF-8', Buffer.concat([Buffer.from('BMW '), Buffer.from([0xff, 0xfe])])],
+    ])('refuses content with %s after the signature', async (_name, content) => {
+      expect((await check(content, 'text/plain')).ok).toBe(false)
+    })
+
+    it.each([
+      ['a BMP image', BINARY_SAMPLES.bmp, 'image/bmp'],
+      ['a Windows executable', BINARY_SAMPLES.exe, 'application/x-msdownload'],
+      ['an MP3 with an ID3 tag', BINARY_SAMPLES.mp3, 'audio/mpeg'],
+      ['a compressed Flash file', BINARY_SAMPLES.swf, 'application/x-shockwave-flash'],
+      ['a PostScript document', BINARY_SAMPLES.postScript, 'application/postscript'],
+    ])('still refuses %s declared as text', async (_name, build, detected) => {
+      expect(await check(build(), 'text/plain')).toEqual({ ok: false, detected })
+      expect(await check(build(), 'text/csv')).toEqual({ ok: false, detected })
     })
   })
 

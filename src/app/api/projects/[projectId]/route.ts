@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { uniqueConflictToNull } from '@/lib/api-utils'
+import {
+  isRecordNotFoundError,
+  recordNotFoundResponse,
+  uniqueConflictToNull,
+} from '@/lib/api-utils'
 import {
   requireAuth,
   requireMembership,
@@ -223,6 +227,8 @@ export async function PATCH(
         return NextResponse.json({ error: error.message }, { status: 403 })
       }
     }
+    // The row was deleted by another request after it was looked up
+    if (isRecordNotFoundError(error)) return recordNotFoundResponse()
     console.error('Failed to update project:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
@@ -379,6 +385,8 @@ export async function DELETE(
         return NextResponse.json({ error: error.message }, { status: 403 })
       }
     }
+    // The row was deleted by another request after it was looked up
+    if (isRecordNotFoundError(error)) return recordNotFoundResponse()
     console.error('Failed to delete project:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }

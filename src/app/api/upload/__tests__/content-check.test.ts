@@ -329,4 +329,96 @@ describe('POST /api/upload: content must match the declared type', () => {
     expect(response.status).toBe(400)
     expect(storedFiles()).toHaveLength(0)
   })
+
+  describe('several files in one request', () => {
+    const sample = (name: string) => {
+      const found = UPLOAD_SAMPLES.find((candidate) => candidate.name === name)
+      if (!found) throw new Error(`no sample named ${name}`)
+      return found
+    }
+
+    async function uploadAll(files: Array<{ name: string; type: string; content: Buffer }>) {
+      const response = await POST(uploadRequest(files))
+      return { status: response.status, body: await response.json() }
+    }
+
+    it('stores every file when all are valid', async () => {
+      const png = await sample('PNG').build()
+      const pdf = await sample('PDF').build()
+
+      const { status, body } = await uploadAll([
+        { name: 'a.png', type: 'image/png', content: png },
+        { name: 'b.pdf', type: 'application/pdf', content: pdf },
+      ])
+
+      expect(status).toBe(200)
+      expect(body.files).toHaveLength(2)
+      expect(storedFiles()).toHaveLength(2)
+    })
+
+    it.each([
+      [
+        'content that does not match its type',
+        { name: 'bad.png', type: 'image/png', content: Buffer.from(SVG_DOCUMENT) },
+        'File content does not match declared type',
+      ],
+      [
+        'a type that is not allowed',
+        { name: 'bad.exe', type: 'application/x-msdownload', content: Buffer.from('MZ') },
+        'File type not allowed: application/x-msdownload',
+      ],
+      [
+        'a size over the limit',
+        { name: 'bad.txt', type: 'text/plain', content: Buffer.alloc(26 * 1024 * 1024, 0x61) },
+        /File too large: bad\.txt/,
+      ],
+    ])('stores nothing when a later file has %s', async (_name, bad, error) => {
+      const good = { name: 'good.png', type: 'image/png', content: await sample('PNG').build() }
+
+      const { status, body } = await uploadAll([good, bad])
+
+      expect(status).toBe(400)
+      expect(body.error).toEqual(expect.stringMatching(error))
+      // The valid first file must not be left behind with nothing pointing at it
+      expect(storedFiles()).toHaveLength(0)
+    })
+
+    it('removes the files already written when a later write fails', async () => {
+      const writeFile = storage.writeFile.bind(storage)
+      let writes = 0
+      vi.spyOn(storage, 'writeFile').mockImplementation(async (path, buffer) => {
+        writes++
+        if (writes === 2) throw new Error('ENOSPC: no space left on device')
+        await writeFile(path, buffer)
+      })
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+
+      const { status } = await uploadAll([
+        { name: 'a.png', type: 'image/png', content: await sample('PNG').build() },
+        { name: 'b.pdf', type: 'application/pdf', content: await sample('PDF').build() },
+        { name: 'c.txt', type: 'text/plain', content: Buffer.from('never written') },
+      ])
+
+      expect(status).toBe(500)
+      expect(writes).toBe(2)
+      expect(storedFiles()).toHaveLength(0)
+    })
+  })
+
+  describe('text that begins like a binary signature', () => {
+    it.each([
+      ['text/csv', 'BMW sales,2024\n318i,12\n', 'csv'],
+      ['text/plain', 'MZ are my initials\n', 'txt'],
+      ['text/plain', 'ID3 tags, explained\n', 'txt'],
+      ['text/csv', 'CWS,region,total\n', 'csv'],
+      ['text/plain', '%! remember to water the plants\n', 'txt'],
+    ])('stores %s content "%s" as .%s', async (type, text, extension) => {
+      const { status, body } = await upload(type, text)
+
+      expect(status).toBe(200)
+      expect(body.files[0].mimetype).toBe(type)
+      expect(body.files[0].filename).toMatch(new RegExp(`\\.${extension}$`))
+      expect(storedFiles()).toHaveLength(1)
+    })
+  })
 })

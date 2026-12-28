@@ -1,0 +1,305 @@
+/**
+ * Undo and redo of admin actions: which page may apply which entry of the
+ * shared admin undo stacks, and the requests that apply one.
+ *
+ * The stacks (`admin-undo-store`) are shared by the admin Users page, every
+ * project's Members and Roles tabs and every user's page. Each page states
+ * its scope, and Ctrl+Z / Ctrl+Y on that page applies the most recent entry
+ * in that scope (see `useAdminUndo`). An entry out of scope is never taken:
+ * it stays on its stack for the page that can apply it.
+ *
+ * Applying never throws. A request that fails is reported in the outcome and
+ * its part of the entry stays undone (or not redone), so nothing is shown as
+ * done that was not.
+ */
+
+import { apiFetch } from '@/lib/base-path'
+import {
+  type AdminMembershipChanges,
+  type AdminUndoAction,
+  getActionProjectId,
+  getUndoMembershipOptions,
+  isUserAction,
+  type MemberUndoAction,
+  splitUserAction,
+  type UserUndoAction,
+  withRedoneMembershipChanges,
+} from '@/stores/admin-undo-store'
+
+export type AdminUndoDirection = 'undo' | 'redo'
+
+/** What a page can undo and redo. */
+export type AdminUndoScope =
+  /** Admin > Users: enable/disable, make/remove admin */
+  | { kind: 'users' }
+  /** A project's Members and Roles tabs: memberships of that project */
+  | { kind: 'project'; projectId: string }
+  /** A user's page: memberships of that user, in any project */
+  | { kind: 'user'; userId: string }
+
+/** Ids of the users whose membership a member action changes. */
+function memberUserIds(action: MemberUndoAction): string[] {
+  return action.type === 'memberRoleChange'
+    ? [action.member.targetUserId]
+    : action.members.map((member) => member.userId)
+}
+
+/** True when a page with `scope` can apply `action`. */
+export function isActionInScope(action: AdminUndoAction, scope: AdminUndoScope): boolean {
+  if (isUserAction(action)) return scope.kind === 'users'
+  if (scope.kind === 'project') return getActionProjectId(action) === scope.projectId
+  if (scope.kind === 'user') {
+    const userIds = memberUserIds(action)
+    return userIds.length > 0 && userIds.every((userId) => userId === scope.userId)
+  }
+  return false
+}
+
+export interface AdminUndoOutcome {
+  /** The part of the action that was applied, with what the server returned; null when nothing was */
+  applied: AdminUndoAction | null
+  /** The part that was not applied; null when everything was */
+  failed: AdminUndoAction | null
+  /** Toast for the result: a success message, or the first error with how much failed */
+  message: string
+  /** Project ids whose member lists changed */
+  projectIds: string[]
+}
+
+type RequestResult =
+  { ok: true; data: Record<string, unknown> | null } | { ok: false; error: string }
+
+/**
+ * Send one request and report the outcome instead of throwing: a rejected
+ * request (4xx/5xx) and a network error both count as a failure.
+ */
+async function send(
+  url: string,
+  method: 'POST' | 'PATCH' | 'DELETE',
+  tabId: string,
+  body?: Record<string, unknown>,
+): Promise<RequestResult> {
+  let response: Response
+  try {
+    response = await apiFetch(url, {
+      method,
+      headers: {
+        ...(body !== undefined && { 'Content-Type': 'application/json' }),
+        'X-Tab-Id': tabId,
+      },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
+    })
+  } catch {
+    return { ok: false, error: 'could not reach the server' }
+  }
+
+  const data = await response.json().catch(() => null)
+  if (!response.ok) {
+    const error = typeof data?.error === 'string' ? data.error : null
+    return { ok: false, error: error ?? `request failed (${response.status})` }
+  }
+  return { ok: true, data }
+}
+
+const plural = (count: number, noun: string) => `${count} ${noun}${count !== 1 ? 's' : ''}`
+
+const hint = (direction: AdminUndoDirection) =>
+  direction === 'undo' ? 'Ctrl+Y to redo' : 'Ctrl+Z to undo'
+
+/** The error toast: the first failure, and how many of the action's requests failed. */
+function failureMessage(
+  direction: AdminUndoDirection,
+  results: RequestResult[],
+  noun: string,
+): string | null {
+  const failures = results.filter((result) => !result.ok)
+  const first = failures[0]
+  if (!first || first.ok) return null
+  const scope = results.length === 1 ? '' : ` for ${failures.length} of ${results.length} ${noun}s`
+  return `Failed to ${direction}${scope}: ${first.error}`
+}
+
+// ============================================================================
+// User actions (Admin > Users)
+// ============================================================================
+
+interface UserStep {
+  /** The user fields the request sets */
+  updates: { isSystemAdmin?: boolean; isActive?: boolean }
+  /** Start of the success toast, e.g. "Re-enabled" in "Re-enabled 2 users" */
+  verb: string
+}
+
+/** What undoing and redoing each kind of user action sends, and how it is reported. */
+const USER_STEPS: Record<UserUndoAction['type'], Record<AdminUndoDirection, UserStep>> = {
+  userDisable: {
+    undo: { updates: { isActive: true }, verb: 'Re-enabled' },
+    redo: { updates: { isActive: false }, verb: 'Re-disabled' },
+  },
+  userEnable: {
+    undo: { updates: { isActive: false }, verb: 'Re-disabled' },
+    redo: { updates: { isActive: true }, verb: 'Re-enabled' },
+  },
+  userMakeAdmin: {
+    undo: { updates: { isSystemAdmin: false }, verb: 'Removed admin from' },
+    redo: { updates: { isSystemAdmin: true }, verb: 'Re-granted admin to' },
+  },
+  userRemoveAdmin: {
+    undo: { updates: { isSystemAdmin: true }, verb: 'Restored admin to' },
+    redo: { updates: { isSystemAdmin: false }, verb: 'Re-removed admin from' },
+  },
+}
+
+async function applyUserAction(
+  action: UserUndoAction,
+  direction: AdminUndoDirection,
+  tabId: string,
+): Promise<AdminUndoOutcome> {
+  const { updates, verb } = USER_STEPS[action.type][direction]
+  const results = await Promise.all(
+    action.users.map((user) =>
+      send(`/api/admin/users/${user.username}`, 'PATCH', tabId, {
+        ...updates,
+        skipReauth: true,
+        // Undoing "Make admin" also restores the project memberships the
+        // promotion created or changed; undoing "Remove admin" restores
+        // the flag only
+        ...(direction === 'undo' && getUndoMembershipOptions(action, user)),
+      }),
+    ),
+  )
+
+  const failedUserIds = new Set(action.users.filter((_, i) => !results[i].ok).map((u) => u.id))
+  const split = splitUserAction(action, failedUserIds)
+
+  // Redoing "Make admin" creates new memberships: record them on the
+  // action so the next undo removes these, not the ones from the first run
+  let applied = split.applied
+  if (direction === 'redo' && applied?.type === 'userMakeAdmin') {
+    applied = withRedoneMembershipChanges(
+      applied,
+      results.flatMap((result) =>
+        result.ok ? [result.data?.membershipChanges as AdminMembershipChanges | undefined] : [],
+      ),
+    )
+  }
+
+  return {
+    applied,
+    failed: split.failed,
+    message:
+      failureMessage(direction, results, 'user') ??
+      `${verb} ${plural(action.users.length, 'user')} (${hint(direction)})`,
+    projectIds: [],
+  }
+}
+
+// ============================================================================
+// Member actions (project Members and Roles tabs, user page)
+// ============================================================================
+
+const membersUrl = (projectId: string) => `/api/projects/${projectId}/members`
+const memberUrl = (projectId: string, membershipId: string) =>
+  `${membersUrl(projectId)}/${membershipId}`
+
+/** Keep the members at the positions where `keep` is true; null when none are. */
+function pickMembers<A extends Exclude<MemberUndoAction, { type: 'memberRoleChange' }>>(
+  action: A,
+  members: A['members'],
+  keep: (index: number) => boolean,
+): A | null {
+  const picked = members.filter((_, index) => keep(index))
+  return picked.length > 0 ? { ...action, members: picked } : null
+}
+
+async function applyMemberAction(
+  action: MemberUndoAction,
+  direction: AdminUndoDirection,
+  tabId: string,
+): Promise<AdminUndoOutcome> {
+  const projectId = getActionProjectId(action) as string
+  const projectIds = [projectId]
+
+  if (action.type === 'memberRoleChange') {
+    const { member } = action
+    const [roleId, roleName] =
+      direction === 'undo'
+        ? [member.previousRoleId, member.previousRoleName]
+        : [member.newRoleId, member.newRoleName]
+    const result = await send(memberUrl(projectId, member.membershipId), 'PATCH', tabId, {
+      roleId,
+    })
+    return {
+      applied: result.ok ? action : null,
+      failed: result.ok ? null : action,
+      message:
+        failureMessage(direction, [result], 'member') ??
+        `${direction === 'undo' ? 'Role reverted to' : 'Role updated to'} ${roleName} (${hint(direction)})`,
+      projectIds,
+    }
+  }
+
+  if (action.type === 'bulkMemberRoleChange') {
+    const results = await Promise.all(
+      action.members.map((member) =>
+        send(memberUrl(projectId, member.membershipId), 'PATCH', tabId, {
+          roleId: direction === 'undo' ? member.previousRoleId : member.newRoleId,
+        }),
+      ),
+    )
+    const verb = direction === 'undo' ? 'Restored roles for' : 'Updated roles for'
+    return {
+      applied: pickMembers(action, action.members, (i) => results[i].ok),
+      failed: pickMembers(action, action.members, (i) => !results[i].ok),
+      message:
+        failureMessage(direction, results, 'member') ??
+        `${verb} ${plural(action.members.length, 'member')} (${hint(direction)})`,
+      projectIds,
+    }
+  }
+
+  // memberAdd and memberRemove: one direction adds the members, the other
+  // removes them
+  const adds = (action.type === 'memberRemove') === (direction === 'undo')
+  const results = await Promise.all(
+    action.members.map((member) =>
+      adds
+        ? send(membersUrl(projectId), 'POST', tabId, {
+            userId: member.userId,
+            roleId: member.roleId,
+          })
+        : send(memberUrl(projectId, member.membershipId), 'DELETE', tabId),
+    ),
+  )
+  // A member that was added again has a new membership id: the next undo or
+  // redo of this entry has to remove that membership, not the one that is gone
+  const members = action.members.map((member, i) => {
+    const result = results[i]
+    const id = adds && result.ok ? result.data?.id : null
+    return typeof id === 'string' ? { ...member, membershipId: id } : member
+  })
+  const verb = adds ? (direction === 'undo' ? 'Restored' : 'Added') : 'Removed'
+  return {
+    applied: pickMembers(action, members, (i) => results[i].ok),
+    failed: pickMembers(action, members, (i) => !results[i].ok),
+    message:
+      failureMessage(direction, results, 'member') ??
+      `${verb} ${plural(action.members.length, 'member')} (${hint(direction)})`,
+    projectIds,
+  }
+}
+
+/**
+ * Send the requests that undo or redo `action`.
+ *
+ * @param tabId - Sent as `X-Tab-Id` so the originating tab skips its own SSE echo
+ */
+export function applyAdminAction(
+  action: AdminUndoAction,
+  direction: AdminUndoDirection,
+  tabId: string,
+): Promise<AdminUndoOutcome> {
+  return isUserAction(action)
+    ? applyUserAction(action, direction, tabId)
+    : applyMemberAction(action, direction, tabId)
+}

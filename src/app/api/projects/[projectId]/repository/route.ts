@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { Prisma } from '@/generated/prisma/client'
+import { isRecordNotFoundError, recordNotFoundResponse } from '@/lib/api-utils'
 import {
   requireAuth,
   requireMembership,
@@ -264,6 +265,8 @@ export async function PATCH(
         return NextResponse.json({ error: error.message }, { status: 403 })
       }
     }
+    // The row was deleted by another request after it was looked up
+    if (isRecordNotFoundError(error)) return recordNotFoundResponse()
     console.error('Failed to update repository config:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }

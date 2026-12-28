@@ -11,6 +11,7 @@
  * used in server-side code (API routes, server actions).
  */
 
+import { uniqueConflictToNull } from '@/lib/api-utils'
 import { db } from '@/lib/db'
 import { isCompletedColumn } from '@/lib/sprint-utils'
 
@@ -338,13 +339,18 @@ export async function trackSprintChange(
       where: { ticketId_sprintId: { ticketId, sprintId: newSprintId } },
     })
     if (!existing) {
-      await db.ticketSprintHistory.create({
-        data: {
-          ticketId,
-          sprintId: newSprintId,
-          entryType: 'added',
-        },
-      })
+      // null: a concurrent request (starting the sprint, another update of
+      // this ticket) added the row since the read above, which is the outcome
+      // wanted here
+      await uniqueConflictToNull(
+        db.ticketSprintHistory.create({
+          data: {
+            ticketId,
+            sprintId: newSprintId,
+            entryType: 'added',
+          },
+        }),
+      )
     } else if (existing.exitStatus !== null || existing.removedAt !== null) {
       // The ticket was in this sprint before and is back: there is one row per
       // ticket and sprint, so reopen it instead of leaving it closed

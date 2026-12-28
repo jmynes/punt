@@ -6,6 +6,7 @@ import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { getDataProvider, type RestoreTicketIdentity } from '@/lib/data-provider'
 import { isDemoMode } from '@/lib/demo'
+import { HttpError } from '@/lib/http-error'
 import { areServerIds } from '@/lib/temp-id'
 import {
   toCreateTicketInput,
@@ -552,7 +553,7 @@ export function useTicketSprintHistory(projectId: string, ticketId: string | und
       if (isDemoMode()) return []
       const res = await apiFetch(`/api/projects/${projectId}/tickets/${ticketId}/sprint-history`)
       if (!res.ok) {
-        throw new Error('Failed to fetch sprint history')
+        throw new HttpError(res.status, 'Failed to fetch sprint history')
       }
       return res.json()
     },

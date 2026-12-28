@@ -220,6 +220,42 @@ export function isZipFile(buffer: Buffer): boolean {
 }
 
 /**
+ * Describe the accounts of a backup whose usernames or email addresses differ
+ * only in case, or null when there are none.
+ *
+ * The database keeps both unique regardless of case (see
+ * `src/lib/custom-indexes.ts`). A backup from an install that predates those
+ * indexes can hold such a pair, and importing it would fail on the second
+ * account, after the transaction had already wiped the existing data.
+ */
+export function describeCaseCollisions(
+  users: ReadonlyArray<{ username: string; email?: string | null }>,
+): string | null {
+  const collisions = (values: string[]) => {
+    const groups = new Map<string, string[]>()
+    for (const value of values) {
+      const key = value.toLowerCase()
+      groups.set(key, [...(groups.get(key) ?? []), value])
+    }
+    return [...groups.values()].filter((group) => group.length > 1)
+  }
+
+  const usernames = collisions(users.map((user) => user.username))
+  if (usernames.length > 0) {
+    return `This backup has accounts whose usernames differ only in case (${usernames
+      .map((group) => group.join(', '))
+      .join('; ')}). Rename one of each in the system it came from and export again.`
+  }
+  const emails = collisions(users.flatMap((user) => (user.email ? [user.email] : [])))
+  if (emails.length > 0) {
+    return `This backup has accounts whose email addresses differ only in case (${emails
+      .map((group) => group.join(', '))
+      .join('; ')}). Change one of each in the system it came from and export again.`
+  }
+  return null
+}
+
+/**
  * Parses the export file content (ZIP or JSON)
  */
 export async function parseExportFile(
@@ -243,6 +279,8 @@ export async function parseExportFile(
   if (isZipFile(buffer)) {
     const result = await extractBackupJsonFromZip(buffer, password)
     if (!result.success) return result
+    const collision = describeCaseCollisions(result.parsed.data.users)
+    if (collision) return { success: false, error: collision }
     return {
       success: true,
       data: result.parsed.data,
@@ -257,6 +295,8 @@ export async function parseExportFile(
   const jsonContent = typeof content === 'string' ? content : content.toString('utf8')
   const result = parseBackupJson(jsonContent, password)
   if (!result.success) return result
+  const collision = describeCaseCollisions(result.parsed.data.users)
+  if (collision) return { success: false, error: collision }
   return {
     success: true,
     data: result.parsed.data,

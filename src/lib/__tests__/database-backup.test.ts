@@ -469,6 +469,32 @@ describe('Database Backup/Restore', () => {
         }
       })
 
+      // The database refuses two accounts whose username or email differ only
+      // in case (unique indexes on lower(...)). A backup from an install that
+      // predates those indexes can hold such a pair: say so before the import
+      // wipes anything, instead of failing halfway with a 500.
+      it.each([
+        ['username', { username: 'TESTUSER', email: 'other@example.com' }, /usernames.*testuser/i],
+        ['email', { username: 'someone-else', email: 'Test@Example.com' }, /email.*test@example/i],
+      ])(
+        'should refuse a backup with two accounts whose %s differs only in case',
+        async (_field, twin, message) => {
+          const exportFile = await createDatabaseExport('test-user-1')
+          const [original] = exportFile.data.users
+          exportFile.data.users.push({ ...original, id: 'case-twin', ...twin })
+
+          const result = await parseExportFile(JSON.stringify(exportFile))
+
+          expect(result.success).toBe(false)
+          if (!result.success) {
+            expect(result.error).toMatch(message)
+            expect(result.error).toContain(
+              twin.username === 'TESTUSER' ? original.username : String(original.email),
+            )
+          }
+        },
+      )
+
       it('should fail on invalid JSON', async () => {
         const result = await parseExportFile('not valid json')
 

@@ -8,6 +8,7 @@ import type { DatabaseStats } from '@/app/api/admin/database/stats/route'
 import { apiFetch, withBasePath } from '@/lib/base-path'
 import type { ImportResult } from '@/lib/database-import'
 import { isDemoMode } from '@/lib/demo'
+import { HttpError } from '@/lib/http-error'
 import { showToast } from '@/lib/toast'
 
 export type { DatabaseStats, ExportSizeEstimate, ImportPreview }
@@ -36,7 +37,7 @@ export function useDatabaseStats() {
 
       const res = await apiFetch('/api/admin/database/stats')
       if (!res.ok) {
-        throw new Error('Failed to fetch database stats')
+        throw new HttpError(res.status, 'Failed to fetch database stats')
       }
       return res.json()
     },
@@ -73,7 +74,7 @@ export function useExportEstimate() {
 
       const res = await apiFetch('/api/admin/database/export/estimate')
       if (!res.ok) {
-        throw new Error('Failed to fetch export estimate')
+        throw new HttpError(res.status, 'Failed to fetch export estimate')
       }
       return res.json()
     },

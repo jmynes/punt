@@ -247,7 +247,7 @@ export default defineConfig({
 
 **Important:** New database test files must be added to the `db` project's `include` pattern and the `unit` project's `exclude` pattern.
 
-The global setup (`src/__tests__/global-setup.ts`) syncs the schema to the test database before each run with a plain `prisma db push`, which never drops data. See [DEVELOPMENT.md](DEVELOPMENT.md#testing-with-a-separate-database) for how to reset the test database when a schema change is blocked.
+The global setup (`src/__tests__/global-setup.ts`) syncs the schema to the test database before each run with a plain `prisma db push`, which never drops data, and then creates the custom indexes the schema cannot express (`prisma/create-indexes.ts`: unique `lower(username)` and `lower(email)`, sprint numbers), so tests see the same constraints as a database set up with `pnpm db:push`. See [DEVELOPMENT.md](DEVELOPMENT.md#testing-with-a-separate-database) for how to reset the test database when a schema change is blocked.
 
 ## Continuous Integration
 

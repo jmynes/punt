@@ -61,9 +61,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { useAdminUndo, useAdminUndoShortcuts } from '@/hooks/use-admin-undo'
 import { useCurrentUser, useIsSystemAdmin } from '@/hooks/use-current-user'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
+import { HttpError } from '@/lib/http-error'
 import { showToast } from '@/lib/toast'
 import { cn, getAvatarColor, getInitials } from '@/lib/utils'
 import { type MemberSnapshot, useAdminUndoStore } from '@/stores/admin-undo-store'
@@ -245,7 +247,7 @@ function AddToProjectDialog({
       const res = await apiFetch(`/api/admin/users/${username}/available-projects`)
       if (!res.ok) {
         const data = await res.json()
-        throw new Error(data.error || 'Failed to fetch available projects')
+        throw new HttpError(res.status, data.error || 'Failed to fetch available projects')
       }
       return res.json()
     },
@@ -697,8 +699,7 @@ function UserProfileContent() {
   const username = params.username as string
   const currentUser = useCurrentUser()
   const { isLoading: isAdminLoading } = useIsSystemAdmin()
-  const { pushMemberRoleChange, pushMemberAdd, pushMemberRemove, undo, redo, canUndo, canRedo } =
-    useAdminUndoStore()
+  const { pushMemberRoleChange, pushMemberAdd, pushMemberRemove } = useAdminUndoStore()
 
   // Fetch user data from unified API
   const {
@@ -711,7 +712,7 @@ function UserProfileContent() {
       const res = await apiFetch(`/api/users/${username}`)
       if (!res.ok) {
         const data = await res.json()
-        throw new Error(data.error || 'Failed to fetch user')
+        throw new HttpError(res.status, data.error || 'Failed to fetch user')
       }
       return res.json()
     },
@@ -751,197 +752,13 @@ function UserProfileContent() {
     })
   }, [queryClient, username])
 
-  // Helper to perform role change API call
-  const performRoleChange = useCallback(
-    async (
-      membershipId: string,
-      projectId: string,
-      roleId: string,
-      roleName: string,
-      isUndo = false,
-    ) => {
-      const res = await apiFetch(`/api/projects/${projectId}/members/${membershipId}`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Tab-Id': getTabId(),
-        },
-        body: JSON.stringify({ roleId }),
-      })
-
-      if (!res.ok) {
-        const data = await res.json()
-        throw new Error(data.error || 'Failed to update role')
-      }
-
-      invalidateUserQueries()
-      showToast.success(isUndo ? `Role reverted to ${roleName}` : `Role updated to ${roleName}`)
-    },
-    [invalidateUserQueries],
+  // Undo/redo (Ctrl+Z / Ctrl+Y) of this user's membership changes, for
+  // admins only: the scope is this user, so an entry recorded on another
+  // user's page is never applied here
+  const { handleUndo, handleRedo } = useAdminUndo(
+    isViewerAdmin && user ? { kind: 'user', userId: user.id } : null,
   )
-
-  // Helper to add a member to a project
-  const performAddMember = useCallback(
-    async (projectId: string, userId: string, roleId: string) => {
-      const res = await apiFetch(`/api/projects/${projectId}/members`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Tab-Id': getTabId(),
-        },
-        body: JSON.stringify({ userId, roleId }),
-      })
-      if (!res.ok) {
-        const data = await res.json()
-        throw new Error(data.error || 'Failed to add member')
-      }
-      return res.json()
-    },
-    [],
-  )
-
-  // Helper to remove a member from a project
-  const performRemoveMember = useCallback(async (projectId: string, membershipId: string) => {
-    const res = await apiFetch(`/api/projects/${projectId}/members/${membershipId}`, {
-      method: 'DELETE',
-      headers: { 'X-Tab-Id': getTabId() },
-    })
-    if (!res.ok) {
-      const data = await res.json()
-      throw new Error(data.error || 'Failed to remove member')
-    }
-  }, [])
-
-  // Handle undo
-  const handleUndo = useCallback(async () => {
-    const action = undo()
-    if (!action) return
-
-    if (action.type === 'memberRoleChange') {
-      try {
-        await performRoleChange(
-          action.member.membershipId,
-          action.member.projectId,
-          action.member.previousRoleId,
-          action.member.previousRoleName,
-          true,
-        )
-      } catch (err) {
-        showToast.error(err instanceof Error ? err.message : 'Failed to undo')
-        pushMemberRoleChange(action.member)
-      }
-    } else if (action.type === 'memberAdd') {
-      try {
-        for (const member of action.members) {
-          const currentUserData = queryClient.getQueryData<UserDetails>(['user', username])
-          const currentMembership = currentUserData?.projects.find(
-            (p) => p.project.id === member.projectId,
-          )
-          if (currentMembership) {
-            await performRemoveMember(member.projectId, currentMembership.id)
-          }
-        }
-        invalidateUserQueries()
-        showToast.success('Membership removed (undo)')
-      } catch (err) {
-        showToast.error(err instanceof Error ? err.message : 'Failed to undo')
-      }
-    } else if (action.type === 'memberRemove') {
-      try {
-        for (const member of action.members) {
-          await performAddMember(member.projectId, member.userId, member.roleId)
-        }
-        invalidateUserQueries()
-        showToast.success('Membership restored (undo)')
-      } catch (err) {
-        showToast.error(err instanceof Error ? err.message : 'Failed to undo')
-      }
-    }
-  }, [
-    undo,
-    performRoleChange,
-    pushMemberRoleChange,
-    performAddMember,
-    performRemoveMember,
-    invalidateUserQueries,
-    queryClient,
-    username,
-  ])
-
-  // Handle redo
-  const handleRedo = useCallback(async () => {
-    const action = redo()
-    if (!action) return
-
-    if (action.type === 'memberRoleChange') {
-      try {
-        await performRoleChange(
-          action.member.membershipId,
-          action.member.projectId,
-          action.member.newRoleId,
-          action.member.newRoleName,
-          false,
-        )
-      } catch (err) {
-        showToast.error(err instanceof Error ? err.message : 'Failed to redo')
-      }
-    } else if (action.type === 'memberAdd') {
-      try {
-        for (const member of action.members) {
-          await performAddMember(member.projectId, member.userId, member.roleId)
-        }
-        invalidateUserQueries()
-        showToast.success('Member re-added to project')
-      } catch (err) {
-        showToast.error(err instanceof Error ? err.message : 'Failed to redo')
-      }
-    } else if (action.type === 'memberRemove') {
-      try {
-        for (const member of action.members) {
-          const currentUserData = queryClient.getQueryData<UserDetails>(['user', username])
-          const currentMembership = currentUserData?.projects.find(
-            (p) => p.project.id === member.projectId,
-          )
-          if (currentMembership) {
-            await performRemoveMember(member.projectId, currentMembership.id)
-          }
-        }
-        invalidateUserQueries()
-        showToast.success('Membership removed')
-      } catch (err) {
-        showToast.error(err instanceof Error ? err.message : 'Failed to redo')
-      }
-    }
-  }, [
-    redo,
-    performRoleChange,
-    performAddMember,
-    performRemoveMember,
-    invalidateUserQueries,
-    queryClient,
-    username,
-  ])
-
-  // Keyboard shortcuts for undo/redo (only when admin controls are visible)
-  useEffect(() => {
-    if (!isViewerAdmin) return
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0
-      const modKey = isMac ? e.metaKey : e.ctrlKey
-
-      if (modKey && e.key === 'z' && !e.shiftKey) {
-        e.preventDefault()
-        if (canUndo()) handleUndo()
-      } else if (modKey && (e.key === 'y' || (e.key === 'z' && e.shiftKey))) {
-        e.preventDefault()
-        if (canRedo()) handleRedo()
-      }
-    }
-
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [isViewerAdmin, canUndo, canRedo, handleUndo, handleRedo])
+  useAdminUndoShortcuts(handleUndo, handleRedo, isViewerAdmin)
 
   const handleToggleAdmin = async (
     confirmPassword: string,

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { handleApiError } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
 import { logger } from '@/lib/logger'
 import {
@@ -42,6 +43,23 @@ function generateFilename(originalName: string, mimeType: string): string {
   return `${baseName}-${timestamp}-${random}.${extension}`
 }
 
+interface UploadedFileInfo {
+  id: string
+  filename: string
+  originalName: string
+  mimetype: string
+  size: number
+  url: string
+  category: 'image' | 'video' | 'document'
+}
+
+/**
+ * POST /api/upload - store one or more attachment files
+ *
+ * All or nothing: every file is validated (type, content, size) before any is
+ * written, and if a write fails the files already written are removed. A
+ * request must not leave files behind that no response ever named.
+ */
 export async function POST(request: Request) {
   try {
     await requireAuth()
@@ -65,20 +83,8 @@ export async function POST(request: Request) {
       ...settings.allowedDocumentTypes,
     ]
 
-    const uploadedFiles: Array<{
-      id: string
-      filename: string
-      originalName: string
-      mimetype: string
-      size: number
-      url: string
-      category: 'image' | 'video' | 'document'
-    }> = []
-
-    // Ensure upload directory exists
-    const uploadDir = getFileStorage().join(process.cwd(), 'public', 'uploads')
-    await getFileStorage().ensureDirectoryExists(uploadDir)
-
+    // Pass 1: validate every file. Nothing is written until all have passed.
+    const accepted: Array<{ file: File; buffer: Buffer; mimeType: string }> = []
     for (const file of files) {
       logger.debug('Validating file', { name: file.name, type: file.type, size: file.size })
 
@@ -121,29 +127,45 @@ export async function POST(request: Request) {
         )
       }
 
-      // Generate unique filename based on MIME type (prevents dual extension attacks)
-      const filename = generateFilename(file.name, mimeType)
-      const filepath = getFileStorage().join(uploadDir, filename)
+      accepted.push({ file, buffer, mimeType })
+    }
 
-      // Write file to disk
-      await getFileStorage().writeFile(filepath, buffer)
+    // Pass 2: write. Ensure upload directory exists
+    const storage = getFileStorage()
+    const uploadDir = storage.join(process.cwd(), 'public', 'uploads')
+    await storage.ensureDirectoryExists(uploadDir)
 
-      // Add to uploaded files list
-      const fileInfo = {
-        id: `upload-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
-        filename,
-        originalName: file.name,
-        mimetype: mimeType,
-        size: file.size,
-        url: `/uploads/${filename}`,
-        category: getFileCategoryForMimeType(mimeType, settings),
+    const uploadedFiles: UploadedFileInfo[] = []
+    const writtenPaths: string[] = []
+    try {
+      for (const { file, buffer, mimeType } of accepted) {
+        // Generate unique filename based on MIME type (prevents dual extension attacks)
+        const filename = generateFilename(file.name, mimeType)
+        const filepath = storage.join(uploadDir, filename)
+
+        // Recorded before the write: a write that fails can leave a partial file
+        writtenPaths.push(filepath)
+        await storage.writeFile(filepath, buffer)
+
+        uploadedFiles.push({
+          id: `upload-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
+          filename,
+          originalName: file.name,
+          mimetype: mimeType,
+          size: file.size,
+          url: `/uploads/${filename}`,
+          category: getFileCategoryForMimeType(mimeType, settings),
+        })
+        logger.info('File uploaded successfully', {
+          filename,
+          originalName: file.name,
+          size: file.size,
+        })
       }
-      uploadedFiles.push(fileInfo)
-      logger.info('File uploaded successfully', {
-        filename,
-        originalName: file.name,
-        size: file.size,
-      })
+    } catch (error) {
+      // The request fails as a whole: remove what it wrote so far
+      await Promise.allSettled(writtenPaths.map((filepath) => storage.deleteFile(filepath)))
+      throw error
     }
 
     logger.info('All files uploaded successfully', { count: uploadedFiles.length })
@@ -152,18 +174,22 @@ export async function POST(request: Request) {
       files: uploadedFiles,
     })
   } catch (error) {
-    logger.error('Upload error', error instanceof Error ? error : new Error(String(error)), {
-      message: 'Failed to upload file',
-    })
-    return NextResponse.json({ error: 'Failed to upload file' }, { status: 500 })
+    // 401/403 for a failed auth check (it used to be a 500), 500 for the rest
+    return handleApiError(error, 'upload file')
   }
 }
 
 // Return allowed types for client-side validation
 export async function GET() {
+  // Only signed-in users (and API keys) read the upload settings: a failed
+  // auth check answers 401/403, not the defaults below
   try {
     await requireAuth()
+  } catch (error) {
+    return handleApiError(error, 'fetch upload config')
+  }
 
+  try {
     const config = await getUploadConfig()
     return NextResponse.json(config)
   } catch (error) {

@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { apiFetch } from '@/lib/base-path'
+import { HttpError } from '@/lib/http-error'
 import { showToast } from '@/lib/toast'
 
 interface AgentData {
@@ -161,7 +162,7 @@ export function MyAgents() {
     queryKey: ['agents', 'me'],
     queryFn: async () => {
       const res = await apiFetch('/api/me/agents')
-      if (!res.ok) throw new Error('Failed to fetch agents')
+      if (!res.ok) throw new HttpError(res.status, 'Failed to fetch agents')
       return res.json()
     },
   })

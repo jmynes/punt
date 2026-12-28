@@ -11,7 +11,7 @@ import {
   NotFoundError,
   UnauthorizedError,
 } from '@/lib/api-errors'
-import { handleApiError, isUniqueConstraintError } from '@/lib/api-utils'
+import { handleApiError, isRecordNotFoundError, isUniqueConstraintError } from '@/lib/api-utils'
 
 describe('typed API errors', () => {
   it.each([
@@ -119,5 +119,43 @@ describe('isUniqueConstraintError', () => {
     expect(isUniqueConstraintError(null)).toBe(false)
     expect(isUniqueConstraintError(undefined)).toBe(false)
     expect(isUniqueConstraintError('P2002')).toBe(false)
+  })
+})
+
+describe('a write to a row that no longer exists (Prisma P2025)', () => {
+  // The shape of PrismaClientKnownRequestError that matters here
+  const recordNotFound = Object.assign(new Error('No record was found for an update.'), {
+    code: 'P2025',
+    meta: { modelName: 'Label' },
+  })
+
+  it('isRecordNotFoundError recognises the code only', () => {
+    expect(isRecordNotFoundError(recordNotFound)).toBe(true)
+    expect(isRecordNotFoundError({ code: 'P2025' })).toBe(true)
+    expect(isRecordNotFoundError({ code: 'P2002' })).toBe(false)
+    expect(isRecordNotFoundError(new Error('No record was found for an update.'))).toBe(false)
+    expect(isRecordNotFoundError(null)).toBe(false)
+  })
+
+  it('handleApiError answers 404 instead of 500, and leaves a trace', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const response = handleApiError(recordNotFound, 'delete label')
+
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: 'Not found: this item no longer exists' })
+    expect(consoleError).not.toHaveBeenCalled()
+    expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining('delete label'))
+    consoleError.mockRestore()
+    consoleWarn.mockRestore()
+  })
+
+  it('handleApiError still answers 500 for other database errors', () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const foreignKey = Object.assign(new Error('Foreign key constraint failed'), { code: 'P2003' })
+
+    expect(handleApiError(foreignKey, 'delete label').status).toBe(500)
+    consoleError.mockRestore()
   })
 })

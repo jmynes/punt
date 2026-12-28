@@ -33,6 +33,7 @@ import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { LABEL_COLORS } from '@/lib/constants'
 import { isDemoMode } from '@/lib/demo'
+import { HttpError } from '@/lib/http-error'
 import { ALL_PERMISSIONS, type Permission } from '@/lib/permissions/constants'
 import {
   type DefaultRoleName,
@@ -137,7 +138,7 @@ export function RolePermissionsForm() {
         }
       }
       const res = await apiFetch('/api/admin/settings/roles')
-      if (!res.ok) throw new Error('Failed to fetch role settings')
+      if (!res.ok) throw new HttpError(res.status, 'Failed to fetch role settings')
       return res.json()
     },
   })
