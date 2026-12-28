@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { handleApiError, rateLimitExceeded, validationError } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
+import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import {
   generateToken,
@@ -74,10 +75,12 @@ export async function POST(request: Request) {
       })
     }
 
-    // If verifying a different email, check it's not taken
+    // If verifying a different email, check it's not taken (in any case) by
+    // another account: a user may change the case of their own address
     if (targetEmail !== user.email) {
-      const existingUser = await db.user.findUnique({
-        where: { email: targetEmail },
+      const existingUser = await db.user.findFirst({
+        where: { email: equalsIgnoreCase(targetEmail), id: { not: user.id } },
+        select: { id: true },
       })
       if (existingUser) {
         return NextResponse.json({ error: 'Email address is already in use' }, { status: 400 })

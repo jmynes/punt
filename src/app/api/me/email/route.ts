@@ -6,6 +6,7 @@ import {
   uniqueConflictToNull,
 } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
+import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import { DEMO_USER, isDemoMode } from '@/lib/demo/demo-config'
 import {
@@ -140,9 +141,11 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: 'Email is the same as current email' }, { status: 400 })
     }
 
-    // Check email uniqueness
-    const emailExists = await db.user.findUnique({
-      where: { email },
+    // Check email uniqueness, in any case. Another account's address only: a
+    // user may change the case of their own
+    const emailExists = await db.user.findFirst({
+      where: { email: equalsIgnoreCase(email), id: { not: currentUser.id } },
+      select: { id: true },
     })
     if (emailExists) {
       return NextResponse.json({ error: 'Email already in use' }, { status: 400 })
