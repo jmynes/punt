@@ -242,7 +242,6 @@ type UserInfo = {
   id: string
   username: string
   name: string
-  email: string | null
   avatar: string | null
   avatarColor: string | null
 } | null

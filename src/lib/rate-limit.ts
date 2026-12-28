@@ -26,6 +26,7 @@ export const RATE_LIMITS = {
   'me/email': { limit: 5, windowMs: 15 * 60 * 1000 }, // 5 attempts per 15 min
   'me/account/delete': { limit: 3, windowMs: 60 * 60 * 1000 }, // 3 attempts per hour
   'projects/create': { limit: 10, windowMs: 60 * 60 * 1000 }, // 10 projects per hour
+  'projects/members/add': { limit: 10, windowMs: 15 * 60 * 1000 }, // 10 wrong guesses of a user per 15 min, per person
 } as const satisfies Record<string, RateLimitConfig>
 
 export type RateLimitEndpoint = keyof typeof RATE_LIMITS

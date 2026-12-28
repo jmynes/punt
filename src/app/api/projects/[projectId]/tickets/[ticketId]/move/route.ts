@@ -94,7 +94,6 @@ export async function POST(
                 id: true,
                 username: true,
                 name: true,
-                email: true,
                 avatar: true,
                 avatarColor: true,
               },

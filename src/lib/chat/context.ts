@@ -273,7 +273,9 @@ async function getMentionedUserContext(
     return {
       username: user.name,
       name: user.name,
-      email: user.email,
+      // Someone else's email address is for system admins only: what goes
+      // into the prompt can come back out in the answer
+      email: viewer.isSystemAdmin || user.id === viewer.id ? user.email : null,
       role: null, // Role is project-specific, not available here
       assignedTicketCount: user._count.assignedTickets,
       assignedTickets: user.assignedTickets.map((t) => ({

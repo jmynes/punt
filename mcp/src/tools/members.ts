@@ -4,10 +4,66 @@ import {
   addMember as apiAddMember,
   removeMember as apiRemoveMember,
   updateMemberRole as apiUpdateMemberRole,
+  getUserProfile,
+  listMembers,
+  listProjectRoles,
+  listUsers,
+  type MemberData,
+  type RoleData,
 } from '../api-client.js'
-import { db } from '../db.js'
-import { resolveUser } from '../resolve-user.js'
+import { resolveUserAmong } from '../resolve-user.js'
 import { errorResponse, escapeMarkdown, formatDate, safeTableCell, textResponse } from '../utils.js'
+
+// Everything here goes through the API with the configured key, so the server
+// decides what that key's user may see: email addresses and the list of every
+// account are for system admins, and anyone else adds a person to a project
+// by exact username or exact email address.
+
+/**
+ * Find one member of a project by display name, first or last name, username,
+ * or (when the server sent them) email address. Exact matches first, then a
+ * substring match.
+ */
+export function findMember(
+  members: MemberData[],
+  identifier: string,
+): { member: MemberData; error?: never } | { member?: never; error: string } {
+  const input = identifier.trim().toLowerCase()
+  const fields = (m: MemberData) => {
+    const name = m.user.name.toLowerCase()
+    const parts = name.split(/\s+/)
+    return {
+      exact: [
+        name,
+        parts[0],
+        parts[parts.length - 1],
+        m.user.username?.toLowerCase(),
+        m.user.email?.toLowerCase(),
+      ],
+      loose: [name, m.user.username?.toLowerCase(), m.user.email?.toLowerCase()],
+    }
+  }
+
+  let matches = members.filter((m) => fields(m).exact.includes(input))
+  if (matches.length === 0) {
+    matches = members.filter((m) => fields(m).loose.some((value) => value?.includes(input)))
+  }
+
+  if (matches.length === 1) return { member: matches[0] }
+  if (matches.length > 1) {
+    const list = matches.map((m) => `- ${m.user.name} (username: ${m.user.username})`).join('\n')
+    return { error: `Multiple members match "${identifier}". Please clarify:\n${list}` }
+  }
+  return { error: `No member of the project matches "${identifier}"` }
+}
+
+function findRole(roles: RoleData[], name: string): RoleData | undefined {
+  return roles.find((r) => r.name.toLowerCase() === name.toLowerCase())
+}
+
+function roleNotFound(roles: RoleData[], name: string) {
+  return errorResponse(`Role not found: ${name}. Available: ${roles.map((r) => r.name).join(', ')}`)
+}
 
 export function registerMemberTools(server: McpServer) {
   // list_members - List project members
@@ -18,47 +74,32 @@ export function registerMemberTools(server: McpServer) {
       projectKey: z.string().describe('Project key (e.g., PUNT)'),
     },
     async ({ projectKey }) => {
-      const project = await db.project.findUnique({
-        where: { key: projectKey.toUpperCase() },
-        select: {
-          id: true,
-          key: true,
-          name: true,
-          members: {
-            select: {
-              id: true,
-              user: { select: { id: true, name: true, email: true } },
-              role: { select: { name: true, color: true } },
-              createdAt: true,
-            },
-            orderBy: { createdAt: 'asc' },
-          },
-        },
-      })
+      const upperKey = projectKey.toUpperCase()
+      const result = await listMembers(upperKey)
+      if (result.error) return errorResponse(result.error)
+      const members = result.data ?? []
 
-      if (!project) {
-        return errorResponse(`Project not found: ${projectKey}`)
-      }
+      // Email addresses come only with a system admin's key
+      const withEmail = members.some((m) => m.user.email)
 
       const lines: string[] = []
-      // Escape user-controlled project name
-      lines.push(`# Members of ${project.key}: ${escapeMarkdown(project.name)}`)
+      lines.push(`# Members of ${upperKey}`)
       lines.push('')
 
-      if (project.members.length === 0) {
+      if (members.length === 0) {
         lines.push('No members.')
       } else {
-        lines.push('| Name | Email | Role |')
-        lines.push('|------|-------|------|')
-        for (const m of project.members) {
+        lines.push(withEmail ? '| Name | Username | Email | Role |' : '| Name | Username | Role |')
+        lines.push(withEmail ? '|------|----------|-------|------|' : '|------|----------|------|')
+        for (const m of members) {
           // Escape user-controlled fields for safe table rendering
-          const name = safeTableCell(m.user.name, 30)
-          const email = m.user.email ? safeTableCell(m.user.email, 40) : '-'
-          const role = safeTableCell(m.role.name, 20)
-          lines.push(`| ${name} | ${email} | ${role} |`)
+          const cells = [safeTableCell(m.user.name, 30), safeTableCell(m.user.username ?? '-', 25)]
+          if (withEmail) cells.push(m.user.email ? safeTableCell(m.user.email, 40) : '-')
+          cells.push(safeTableCell(m.role.name, 20))
+          lines.push(`| ${cells.join(' | ')} |`)
         }
         lines.push('')
-        lines.push(`Total: ${project.members.length} member(s)`)
+        lines.push(`Total: ${members.length} member(s)`)
       }
 
       return textResponse(lines.join('\n'))
@@ -68,43 +109,38 @@ export function registerMemberTools(server: McpServer) {
   // add_member - Add a member to a project
   server.tool(
     'add_member',
-    'Add a user to a project',
+    "Add a user to a project. Give the person's exact username or exact email address (with a system admin's key, a name also works).",
     {
       projectKey: z.string().describe('Project key'),
-      userName: z.string().describe('User identifier (name, username, or email)'),
+      userName: z
+        .string()
+        .describe(
+          "The user's exact username or exact email address (system admins: name, username, or email)",
+        ),
       role: z.string().default('Member').describe('Role name (e.g., Owner, Admin, Member)'),
     },
     async ({ projectKey, userName, role }) => {
       const upperKey = projectKey.toUpperCase()
 
-      const project = await db.project.findUnique({
-        where: { key: upperKey },
-        select: {
-          id: true,
-          key: true,
-          roles: { select: { id: true, name: true } },
-        },
-      })
+      const roles = await listProjectRoles(upperKey)
+      if (roles.error) return errorResponse(roles.error)
+      const foundRole = findRole(roles.data ?? [], role)
+      if (!foundRole) return roleNotFound(roles.data ?? [], role)
 
-      if (!project) {
-        return errorResponse(`Project not found: ${projectKey}`)
-      }
-
-      // Find user
-      const resolved = await resolveUser(userName)
-      if (resolved.error) return resolved.error
-      const user = resolved.user
-
-      // Find role
-      const foundRole = project.roles.find((r) => r.name.toLowerCase() === role.toLowerCase())
-
-      if (!foundRole) {
-        const availableRoles = project.roles.map((r) => r.name).join(', ')
-        return errorResponse(`Role not found: ${role}. Available: ${availableRoles}`)
+      // A system admin's key can read every account, so a name can be looked
+      // up. Any other key names the person exactly and the server decides.
+      const users = await listUsers()
+      let named: { userId: string } | { identifier: string }
+      if (users.error) {
+        named = { identifier: userName.trim() }
+      } else {
+        const resolved = resolveUserAmong(users.data ?? [], userName)
+        if (resolved.error) return resolved.error
+        named = { userId: resolved.user.id }
       }
 
       // Use the API to add the member (enforces authorization)
-      const result = await apiAddMember(upperKey, { userId: user.id, roleId: foundRole.id })
+      const result = await apiAddMember(upperKey, { ...named, roleId: foundRole.id })
 
       if (result.error) {
         return errorResponse(result.error)
@@ -112,7 +148,7 @@ export function registerMemberTools(server: McpServer) {
 
       // Escape user-controlled user and role names
       return textResponse(
-        `Added **${escapeMarkdown(user.name)}** to ${project.key} as ${escapeMarkdown(foundRole.name)}`,
+        `Added **${escapeMarkdown(result.data?.user.name ?? userName)}** to ${upperKey} as ${escapeMarkdown(foundRole.name)}`,
       )
     },
   )
@@ -123,44 +159,25 @@ export function registerMemberTools(server: McpServer) {
     'Remove a user from a project',
     {
       projectKey: z.string().describe('Project key'),
-      userName: z.string().describe('User identifier (name, username, or email)'),
+      userName: z.string().describe('Member to remove (name or username)'),
     },
     async ({ projectKey, userName }) => {
       const upperKey = projectKey.toUpperCase()
 
-      const project = await db.project.findUnique({
-        where: { key: upperKey },
-        select: { id: true, key: true },
-      })
-
-      if (!project) {
-        return errorResponse(`Project not found: ${projectKey}`)
-      }
-
-      // Find user
-      const resolved = await resolveUser(userName)
-      if (resolved.error) return resolved.error
-      const user = resolved.user
-
-      // Find membership
-      const member = await db.projectMember.findUnique({
-        where: { userId_projectId: { userId: user.id, projectId: project.id } },
-        select: { id: true },
-      })
-
-      if (!member) {
-        return errorResponse(`${user.name} is not a member of ${project.key}`)
-      }
+      const members = await listMembers(upperKey)
+      if (members.error) return errorResponse(members.error)
+      const found = findMember(members.data ?? [], userName)
+      if (!found.member) return errorResponse(found.error)
 
       // Use the API to remove the member (enforces authorization)
-      const result = await apiRemoveMember(upperKey, member.id)
+      const result = await apiRemoveMember(upperKey, found.member.id)
 
       if (result.error) {
         return errorResponse(result.error)
       }
 
       // Escape user-controlled user name
-      return textResponse(`Removed **${escapeMarkdown(user.name)}** from ${project.key}`)
+      return textResponse(`Removed **${escapeMarkdown(found.member.user.name)}** from ${upperKey}`)
     },
   )
 
@@ -170,53 +187,26 @@ export function registerMemberTools(server: McpServer) {
     "Change a project member's role",
     {
       projectKey: z.string().describe('Project key'),
-      userName: z.string().describe('User identifier (name, username, or email)'),
+      userName: z.string().describe('Member whose role changes (name or username)'),
       role: z.string().describe('New role name'),
     },
     async ({ projectKey, userName, role }) => {
       const upperKey = projectKey.toUpperCase()
 
-      // Get project with roles
-      const project = await db.project.findUnique({
-        where: { key: upperKey },
-        select: {
-          id: true,
-          key: true,
-          roles: { select: { id: true, name: true } },
-        },
-      })
+      const members = await listMembers(upperKey)
+      if (members.error) return errorResponse(members.error)
+      const found = findMember(members.data ?? [], userName)
+      if (!found.member) return errorResponse(found.error)
 
-      if (!project) {
-        return errorResponse(`Project not found: ${projectKey}`)
-      }
+      const roles = await listProjectRoles(upperKey)
+      if (roles.error) return errorResponse(roles.error)
+      const newRole = findRole(roles.data ?? [], role)
+      if (!newRole) return roleNotFound(roles.data ?? [], role)
 
-      // Find user
-      const resolved = await resolveUser(userName)
-      if (resolved.error) return resolved.error
-      const user = resolved.user
-
-      // Find membership
-      const member = await db.projectMember.findUnique({
-        where: { userId_projectId: { userId: user.id, projectId: project.id } },
-        select: { id: true, role: { select: { name: true } } },
-      })
-
-      if (!member) {
-        return errorResponse(`${user.name} is not a member of ${project.key}`)
-      }
-
-      // Find new role
-      const newRole = project.roles.find((r) => r.name.toLowerCase() === role.toLowerCase())
-
-      if (!newRole) {
-        const availableRoles = project.roles.map((r) => r.name).join(', ')
-        return errorResponse(`Role not found: ${role}. Available: ${availableRoles}`)
-      }
-
-      const previousRoleName = member.role.name
+      const previousRoleName = found.member.role.name
 
       // Use the API to update the member role (enforces authorization)
-      const result = await apiUpdateMemberRole(upperKey, member.id, newRole.id)
+      const result = await apiUpdateMemberRole(upperKey, found.member.id, newRole.id)
 
       if (result.error) {
         return errorResponse(result.error)
@@ -224,7 +214,7 @@ export function registerMemberTools(server: McpServer) {
 
       // Escape user-controlled user and role names
       return textResponse(
-        `Changed **${escapeMarkdown(user.name)}**'s role in ${project.key}: ${escapeMarkdown(previousRoleName)} -> ${escapeMarkdown(newRole.name)}`,
+        `Changed **${escapeMarkdown(found.member.user.name)}**'s role in ${upperKey}: ${escapeMarkdown(previousRoleName)} -> ${escapeMarkdown(newRole.name)}`,
       )
     },
   )
@@ -232,24 +222,18 @@ export function registerMemberTools(server: McpServer) {
   // list_users - List all users in the system
   server.tool(
     'list_users',
-    'List all users in the system',
+    "List all users in the system (needs a system admin's API key)",
     {
       limit: z.coerce.number().min(1).max(100).default(50).describe('Max results'),
     },
     async ({ limit }) => {
-      const users = await db.user.findMany({
-        where: { isActive: true },
-        select: {
-          id: true,
-          username: true,
-          name: true,
-          email: true,
-          isSystemAdmin: true,
-          _count: { select: { projects: true } },
-        },
-        orderBy: { name: 'asc' },
-        take: limit,
-      })
+      const result = await listUsers()
+      if (result.error) {
+        return errorResponse(
+          `${result.error}. Only a system admin can list every user; use list_members for the members of a project.`,
+        )
+      }
+      const users = (result.data ?? []).filter((u) => u.isActive !== false).slice(0, limit)
 
       const lines: string[] = []
       lines.push('# Users')
@@ -262,7 +246,7 @@ export function registerMemberTools(server: McpServer) {
         const username = safeTableCell(u.username, 20)
         const email = u.email ? safeTableCell(u.email, 40) : '-'
         lines.push(
-          `| ${name} | ${username} | ${email} | ${u.isSystemAdmin ? 'Yes' : '-'} | ${u._count.projects} |`,
+          `| ${name} | ${username} | ${email} | ${u.isSystemAdmin ? 'Yes' : '-'} | ${u._count?.projects ?? '-'} |`,
         )
       }
       lines.push('')
@@ -272,78 +256,70 @@ export function registerMemberTools(server: McpServer) {
     },
   )
 
-  // get_user - Get a user's full profile by name, username, or email
+  // get_user - Get a user's full profile
   server.tool(
     'get_user',
-    "Look up a user's full profile by name, username, or email. Returns profile details and project memberships.",
+    "Look up a user's profile and project memberships. A system admin's key can look up anyone by name, username, or email; any other key only its own user, by username.",
     {
-      user: z.string().describe('User identifier: display name, username, or email address'),
+      user: z
+        .string()
+        .describe('Username (system admins: display name, username, or email address)'),
     },
     async ({ user: query }) => {
-      // Search across name, username, and email (case-insensitive)
-      const users = await db.user.findMany({
-        where: {
-          OR: [
-            { name: { contains: query, mode: 'insensitive' } },
-            { username: { contains: query, mode: 'insensitive' } },
-            { email: { contains: query, mode: 'insensitive' } },
-          ],
-        },
-        select: {
-          id: true,
-          username: true,
-          name: true,
-          email: true,
-          avatar: true,
-          isSystemAdmin: true,
-          isActive: true,
-          createdAt: true,
-          projects: {
-            select: {
-              role: { select: { name: true } },
-              project: {
-                select: {
-                  key: true,
-                  name: true,
-                },
-              },
-            },
-            orderBy: { project: { name: 'asc' } },
-          },
-        },
-        orderBy: { name: 'asc' },
-      })
+      // With a system admin's key, find the account among all of them. With any
+      // other key the server answers for the key's own username only.
+      let username = query.trim()
+      const all = await listUsers()
+      if (!all.error) {
+        const input = username.toLowerCase()
+        const users = (all.data ?? []).filter(
+          (u) =>
+            u.name.toLowerCase().includes(input) ||
+            u.username.toLowerCase().includes(input) ||
+            (u.email?.toLowerCase().includes(input) ?? false),
+        )
 
-      if (users.length === 0) {
+        if (users.length === 0) {
+          return errorResponse(
+            `No user found matching "${query}". Try searching by display name, username, or email.`,
+          )
+        }
+
+        // If multiple matches, return a disambiguation list
+        if (users.length > 1) {
+          const lines: string[] = []
+          lines.push(`# Multiple users match "${escapeMarkdown(query)}"`)
+          lines.push('')
+          lines.push('Please be more specific. Matching users:')
+          lines.push('')
+          lines.push('| Name | Username | Email | Active |')
+          lines.push('|------|----------|-------|--------|')
+          for (const u of users) {
+            const name = safeTableCell(u.name, 30)
+            const uname = safeTableCell(u.username, 25)
+            const email = u.email ? safeTableCell(u.email, 40) : '-'
+            const active = u.isActive === false ? 'No' : 'Yes'
+            lines.push(`| ${name} | ${uname} | ${email} | ${active} |`)
+          }
+          lines.push('')
+          lines.push(`Total: ${users.length} match(es)`)
+
+          return textResponse(lines.join('\n'))
+        }
+
+        username = users[0].username
+      }
+
+      const profile = await getUserProfile(username)
+      if (profile.error || !profile.data) {
         return errorResponse(
-          `No user found matching "${query}". Try searching by display name, username, or email.`,
+          all.error
+            ? `${profile.error ?? 'User not found'}. Without a system admin's key, only your own profile can be read (by your username).`
+            : (profile.error ?? 'User not found'),
         )
       }
 
-      // If multiple matches, return a disambiguation list
-      if (users.length > 1) {
-        const lines: string[] = []
-        lines.push(`# Multiple users match "${escapeMarkdown(query)}"`)
-        lines.push('')
-        lines.push('Please be more specific. Matching users:')
-        lines.push('')
-        lines.push('| Name | Username | Email | Active |')
-        lines.push('|------|----------|-------|--------|')
-        for (const u of users) {
-          const name = safeTableCell(u.name, 30)
-          const username = safeTableCell(u.username, 25)
-          const email = u.email ? safeTableCell(u.email, 40) : '-'
-          const active = u.isActive ? 'Yes' : 'No'
-          lines.push(`| ${name} | ${username} | ${email} | ${active} |`)
-        }
-        lines.push('')
-        lines.push(`Total: ${users.length} match(es)`)
-
-        return textResponse(lines.join('\n'))
-      }
-
-      // Exactly one match - return full profile
-      const u = users[0]
+      const u = profile.data
       const lines: string[] = []
 
       lines.push(`# ${escapeMarkdown(u.name)}`)
@@ -353,21 +329,19 @@ export function registerMemberTools(server: McpServer) {
       lines.push(`**Username:** ${escapeMarkdown(u.username)}  `)
       lines.push(`**Email:** ${u.email ? escapeMarkdown(u.email) : 'Not set'}  `)
       lines.push(`**System Admin:** ${u.isSystemAdmin ? 'Yes' : 'No'}  `)
-      lines.push(`**Active:** ${u.isActive ? 'Yes' : 'No'}  `)
-      lines.push(`**Created:** ${formatDate(u.createdAt)}  `)
+      lines.push(`**Active:** ${u.isActive === false ? 'No' : 'Yes'}  `)
+      lines.push(`**Created:** ${formatDate(new Date(u.createdAt))}  `)
       if (u.avatar) {
         lines.push(`**Avatar:** ${escapeMarkdown(u.avatar)}  `)
       }
 
       // Project memberships
       lines.push('')
+      lines.push('## Projects')
+      lines.push('')
       if (u.projects.length === 0) {
-        lines.push('## Projects')
-        lines.push('')
         lines.push('No project memberships.')
       } else {
-        lines.push('## Projects')
-        lines.push('')
         lines.push('| Project | Key | Role |')
         lines.push('|---------|-----|------|')
         for (const m of u.projects) {

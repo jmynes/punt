@@ -248,7 +248,8 @@ export interface UserSummary {
   id: string
   username: string
   name: string
-  email: string
+  /** Other people's addresses are sent to system admins only */
+  email?: string | null
   avatar: string | null
 }
 

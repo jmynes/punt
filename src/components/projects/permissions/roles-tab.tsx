@@ -244,7 +244,11 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
   const [addMemberSearch, setAddMemberSearch] = useState('')
 
   // Available users for adding to this role
-  const { data: availableUsers } = useAvailableUsers(projectId, addMemberSearch)
+  const { data: available } = useAvailableUsers(projectId, addMemberSearch)
+  const availableUsers = available?.users
+  // No list to pick from (see useAvailableUsers): a new member is named by
+  // exact username or email address
+  const addByExactName = available?.mode === 'exact'
 
   // Form state for editing
   const [editName, setEditName] = useState('')
@@ -418,12 +422,13 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
       .filter(
         (m) =>
           m.user.name.toLowerCase().includes(search) ||
+          m.user.username?.toLowerCase().includes(search) ||
           m.user.email?.toLowerCase().includes(search),
       )
       .map((m) => ({
         id: m.user.id,
         name: m.user.name,
-        email: m.user.email,
+        email: m.user.email || (m.user.username ? `@${m.user.username}` : null),
         avatar: m.user.avatar,
         avatarColor: m.user.avatarColor,
         memberId: m.id,
@@ -435,7 +440,7 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
     const newUsers = (availableUsers || []).map((u) => ({
       id: u.id,
       name: u.name,
-      email: u.email,
+      email: u.email || `@${u.username}`,
       avatar: u.avatar,
       avatarColor: u.avatarColor,
       memberId: null,
@@ -482,6 +487,42 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
         showToast.success(`Added ${userName} as ${roleName} (Ctrl+Z to undo)`)
       } catch {
         showToast.error('Failed to add member')
+      }
+    },
+    [projectId, roles, invalidateMemberQueries, pushMemberAdd],
+  )
+
+  // Add someone by their exact username or email address. The server answers
+  // a name it will not add with one fixed message, shown as it is.
+  const handleAddNamedUserToRole = useCallback(
+    async (identifier: string, roleId: string) => {
+      const roleName = roles?.find((r) => r.id === roleId)?.name || 'role'
+      try {
+        const res = await apiFetch(`/api/projects/${projectId}/members`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Tab-Id': getTabId(),
+          },
+          body: JSON.stringify({ identifier, roleId }),
+        })
+        if (!res.ok) {
+          const error = await res.json().catch(() => ({}))
+          showToast.error(error.error || 'Failed to add member')
+          return false
+        }
+        const data = await res.json()
+        const userName: string = data.user?.name ?? identifier
+        invalidateMemberQueries()
+
+        pushMemberAdd(projectId, [
+          { membershipId: data.id, projectId, userId: data.userId, userName, roleId, roleName },
+        ])
+        showToast.success(`Added ${userName} as ${roleName} (Ctrl+Z to undo)`)
+        return true
+      } catch {
+        showToast.error('Failed to add member')
+        return false
       }
     },
     [projectId, roles, invalidateMemberQueries, pushMemberAdd],
@@ -1273,75 +1314,107 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
                           <Input
                             value={addMemberSearch}
                             onChange={(e) => setAddMemberSearch(e.target.value)}
-                            placeholder="Search users to add..."
+                            placeholder={
+                              addByExactName
+                                ? 'Exact username or email address, or a member to move...'
+                                : 'Search users to add...'
+                            }
                             className="bg-zinc-800/50 border-zinc-700 hover:border-zinc-500"
                           />
-                          {addMemberSearch && searchResults.length > 0 && (
-                            <div className="absolute top-full left-0 right-0 mt-1 bg-zinc-800 border border-zinc-700 rounded-md shadow-lg z-10 max-h-48 overflow-auto">
-                              {searchResults.map((user) => (
-                                <button
-                                  key={user.id}
-                                  type="button"
-                                  onClick={() => {
-                                    if (
-                                      user.isExistingMember &&
-                                      user.memberId &&
-                                      user.currentRole
-                                    ) {
-                                      handleChangeMemberRole(
-                                        user.memberId,
-                                        user.id,
-                                        user.name,
-                                        user.currentRole.id,
-                                        selectedRoleId,
-                                      )
-                                    } else {
-                                      handleAddMemberToRole(user.id, user.name, selectedRoleId)
-                                    }
-                                    setAddMemberSearch('')
-                                  }}
-                                  className="w-full flex items-center gap-3 px-3 py-2 hover:bg-zinc-700 transition-colors text-left"
-                                >
-                                  <Avatar className="h-6 w-6">
-                                    <AvatarImage src={user.avatar || undefined} alt={user.name} />
-                                    <AvatarFallback
-                                      className="text-xs text-white"
-                                      style={{
-                                        backgroundColor:
-                                          user.avatarColor || getAvatarColor(user.id),
-                                      }}
-                                    >
-                                      {getInitials(user.name)}
-                                    </AvatarFallback>
-                                  </Avatar>
-                                  <div className="flex-1 min-w-0">
-                                    <div className="flex items-center gap-2">
-                                      <p className="text-sm text-zinc-200 truncate">{user.name}</p>
+                          {addMemberSearch.trim() &&
+                            (searchResults.length > 0 || addByExactName) && (
+                              <div className="absolute top-full left-0 right-0 mt-1 bg-zinc-800 border border-zinc-700 rounded-md shadow-lg z-10 max-h-48 overflow-auto">
+                                {searchResults.map((user) => (
+                                  <button
+                                    key={user.id}
+                                    type="button"
+                                    onClick={() => {
+                                      if (
+                                        user.isExistingMember &&
+                                        user.memberId &&
+                                        user.currentRole
+                                      ) {
+                                        handleChangeMemberRole(
+                                          user.memberId,
+                                          user.id,
+                                          user.name,
+                                          user.currentRole.id,
+                                          selectedRoleId,
+                                        )
+                                      } else {
+                                        handleAddMemberToRole(user.id, user.name, selectedRoleId)
+                                      }
+                                      setAddMemberSearch('')
+                                    }}
+                                    className="w-full flex items-center gap-3 px-3 py-2 hover:bg-zinc-700 transition-colors text-left"
+                                  >
+                                    <Avatar className="h-6 w-6">
+                                      <AvatarImage src={user.avatar || undefined} alt={user.name} />
+                                      <AvatarFallback
+                                        className="text-xs text-white"
+                                        style={{
+                                          backgroundColor:
+                                            user.avatarColor || getAvatarColor(user.id),
+                                        }}
+                                      >
+                                        {getInitials(user.name)}
+                                      </AvatarFallback>
+                                    </Avatar>
+                                    <div className="flex-1 min-w-0">
+                                      <div className="flex items-center gap-2">
+                                        <p className="text-sm text-zinc-200 truncate">
+                                          {user.name}
+                                        </p>
+                                        {user.currentRole && (
+                                          <Badge
+                                            variant="outline"
+                                            className="text-[10px] px-1.5 py-0 h-4 border-zinc-600"
+                                            style={{ color: user.currentRole.color }}
+                                          >
+                                            {user.currentRole.name}
+                                          </Badge>
+                                        )}
+                                      </div>
+                                      {user.email && (
+                                        <p className="text-xs text-zinc-500 truncate">
+                                          {user.email}
+                                        </p>
+                                      )}
                                       {user.currentRole && (
-                                        <Badge
-                                          variant="outline"
-                                          className="text-[10px] px-1.5 py-0 h-4 border-zinc-600"
-                                          style={{ color: user.currentRole.color }}
-                                        >
-                                          {user.currentRole.name}
-                                        </Badge>
+                                        <p className="text-xs text-amber-500/70 mt-0.5">
+                                          Will move from {user.currentRole.name}
+                                        </p>
                                       )}
                                     </div>
-                                    {user.email && (
-                                      <p className="text-xs text-zinc-500 truncate">{user.email}</p>
-                                    )}
-                                    {user.currentRole && (
-                                      <p className="text-xs text-amber-500/70 mt-0.5">
-                                        Will move from {user.currentRole.name}
+                                    <UserPlus className="h-4 w-4 text-zinc-500 flex-shrink-0" />
+                                  </button>
+                                ))}
+                                {addByExactName && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const added = await handleAddNamedUserToRole(
+                                        addMemberSearch.trim(),
+                                        selectedRoleId,
+                                      )
+                                      if (added) setAddMemberSearch('')
+                                    }}
+                                    className="w-full flex items-center gap-3 px-3 py-2 hover:bg-zinc-700 transition-colors text-left border-t border-zinc-700"
+                                  >
+                                    <div className="flex-1 min-w-0">
+                                      <p className="text-sm text-zinc-200 truncate">
+                                        Add &quot;{addMemberSearch.trim()}&quot;
                                       </p>
-                                    )}
-                                  </div>
-                                  <UserPlus className="h-4 w-4 text-zinc-500 flex-shrink-0" />
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                          {addMemberSearch && searchResults.length === 0 && (
+                                      <p className="text-xs text-zinc-500">
+                                        Has to be the exact username or email address of an account
+                                      </p>
+                                    </div>
+                                    <UserPlus className="h-4 w-4 text-zinc-500 flex-shrink-0" />
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          {addMemberSearch && searchResults.length === 0 && !addByExactName && (
                             <div className="absolute top-full left-0 right-0 mt-1 bg-zinc-800 border border-zinc-700 rounded-md shadow-lg z-10 px-3 py-2 text-sm text-zinc-500">
                               No users found
                             </div>

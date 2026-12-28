@@ -170,11 +170,18 @@ describe('useAvailableUsers', () => {
     mockIsDemoMode.mockReturnValue(true)
     const { result } = renderHook(() => useAvailableUsers(P), { wrapper })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(result.current.data).toEqual([])
+    expect(result.current.data).toEqual({ mode: 'browse', users: [] })
+  })
+
+  it('passes on whether there is a list to browse or a person must be named exactly', async () => {
+    mockApiFetch.mockResolvedValue(ok({ mode: 'exact', users: [] }))
+    const { result } = renderHook(() => useAvailableUsers(P), { wrapper })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(result.current.data).toEqual({ mode: 'exact', users: [] })
   })
 
   it('fetches with a search param in production, through apiFetch', async () => {
-    mockApiFetch.mockResolvedValue(ok([{ id: 'u3', name: 'U3' }]))
+    mockApiFetch.mockResolvedValue(ok({ mode: 'browse', users: [{ id: 'u3', name: 'U3' }] }))
     const { result } = renderHook(() => useAvailableUsers(P, 'alice & bob'), { wrapper })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     // An app-relative path: apiFetch adds the base path, so it must not be in here
@@ -184,7 +191,7 @@ describe('useAvailableUsers', () => {
   })
 
   it('fetches without a query string when there is no search', async () => {
-    mockApiFetch.mockResolvedValue(ok([]))
+    mockApiFetch.mockResolvedValue(ok({ mode: 'browse', users: [] }))
     const { result } = renderHook(() => useAvailableUsers(P), { wrapper })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(mockApiFetch).toHaveBeenCalledWith(`/api/projects/${P}/available-users`)
