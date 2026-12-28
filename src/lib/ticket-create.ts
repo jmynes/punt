@@ -17,6 +17,7 @@
 
 import { z } from 'zod'
 import type { Prisma } from '@/generated/prisma/client'
+import { requireAttachmentAdd } from '@/lib/attachment-permissions'
 import { type AgentContext, logTicketCreated } from '@/lib/audit'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
@@ -419,6 +420,12 @@ export async function createTicket(
   // Column, reporter, parent, assignee, watchers, labels and sprint must fit the project
   const invalid = await validateTicketCreate(data, projectId)
   if (invalid) return { invalid }
+
+  // Attaching a file is an edit of the ticket it goes on (the user's own
+  // unless a reporter was named): the same right POST .../attachments asks for
+  if (attachments.length > 0) {
+    await requireAttachmentAdd(user.id, projectId, data.reporterId ?? user.id)
+  }
 
   // The files must be uploads the server stored
   const uploads = attachments.length > 0 ? await resolveUploads(attachments) : null

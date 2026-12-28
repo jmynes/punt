@@ -239,6 +239,57 @@ describe('useUpdateProject', () => {
       expect(showToast.success).toHaveBeenCalledWith('Project updated')
     })
 
+    // Every component that calls useProjects() writes the cached list to the
+    // store when it mounts. Until the refetch after the rename has answered,
+    // that list would still say the old key: a page that mounted in between
+    // (the one the rename navigates to) took the key back, and the page found
+    // no project under the new key and left for the dashboard.
+    it('is not taken back by the cached list while the list is refetched', async () => {
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      })
+      const shared = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      )
+      provider.getProjects.mockResolvedValueOnce([saved])
+      const { result } = renderHook(
+        () => {
+          useProjects()
+          return useUpdateProject()
+        },
+        { wrapper: shared },
+      )
+      await waitFor(() => expect(useProjectsStore.getState().projects).toEqual([saved]))
+      // The refetch that follows the rename does not answer yet
+      let answerList: (list: unknown[]) => void = () => {}
+      provider.getProjects.mockReturnValue(
+        new Promise((resolve) => {
+          answerList = resolve
+        }),
+      )
+      provider.updateProject.mockResolvedValue({ ...saved, key: 'NEW' })
+
+      result.current.mutate({ id: 'p1', name: 'Old', key: 'NEW' })
+      await waitFor(() => expect(result.current.isSuccess).toBe(true))
+      expect(useProjectsStore.getState().getProjectByKey('NEW')?.id).toBe('p1')
+
+      const keys: string[] = []
+      const unsubscribe = useProjectsStore.subscribe((state) => {
+        keys.push(state.projects[0]?.key)
+      })
+      // The page under the new key mounts, with a component that reads the list
+      renderHook(() => useProjects(), { wrapper: shared })
+      await waitFor(() => expect(provider.getProjects).toHaveBeenCalledTimes(2))
+
+      expect(useProjectsStore.getState().getProjectByKey('NEW')?.id).toBe('p1')
+      answerList([{ ...saved, key: 'NEW' }])
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0))
+      unsubscribe()
+
+      expect(keys.filter((key) => key !== 'NEW')).toEqual([])
+      expect(useProjectsStore.getState().getProjectByKey('NEW')?.id).toBe('p1')
+    })
+
     it('leaves the project where it is when the server refuses it', async () => {
       useProjectsStore.setState({ projects: [saved] })
       const request = pendingUpdate()

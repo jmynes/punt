@@ -120,7 +120,7 @@ export async function logTicketCreated(
  */
 export async function logTicketFieldChange(
   ticketId: string,
-  userId: string,
+  userId: string | null,
   field: string,
   oldValue: unknown,
   newValue: unknown,
@@ -135,7 +135,7 @@ export async function logTicketFieldChange(
  * Used when a single API call modifies multiple fields (e.g., drag-move changes column + order).
  *
  * @param ticketId - The ticket being modified
- * @param userId - The user making the change
+ * @param userId - The user making the change (null: none, e.g. a webhook)
  * @param changes - Array of field changes to log
  * @param preGeneratedGroupId - Optional pre-generated group ID (useful when you need the ID before logging completes)
  * @param agent - The acting agent, when the request came through an agent's API key
@@ -143,7 +143,7 @@ export async function logTicketFieldChange(
  */
 export async function logBatchChanges(
   ticketId: string,
-  userId: string,
+  userId: string | null,
   changes: FieldChange[],
   preGeneratedGroupId?: string,
   agent?: AgentContext | null,

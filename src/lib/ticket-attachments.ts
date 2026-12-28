@@ -21,6 +21,7 @@ import { z } from 'zod'
 import type { Attachment, Prisma } from '@/generated/prisma/client'
 import { ApiError } from '@/lib/api-errors'
 import {
+  attachmentDisplayName,
   attachmentMediaType,
   findStoredUpload,
   isStoredUploadName,
@@ -34,10 +35,15 @@ import { getSystemSettings } from '@/lib/system-settings'
  * A file to attach: the name POST /api/upload stored it under. Clients send
  * back the whole entry the upload answered with (`originalName`, `size`, ...);
  * of that, only the name identifies the file. Its size and type are read from
- * the stored file, and its address follows from the name.
+ * the stored file, and its address follows from the name. `originalName` is
+ * kept as the name the attachment is shown under.
  */
 export const attachmentRequestSchema = z.object({
   filename: z.string().min(1),
+  // What the file is called where it is shown: the name the user chose
+  // for it. Display text only (see attachmentDisplayName); it never says
+  // which file this is.
+  originalName: z.string().optional(),
   // If given, it must be the address of that file: `/uploads/<filename>`
   url: z.string().min(1).optional(),
   // Only consulted for a file the server stores without a type of its own
@@ -47,8 +53,8 @@ export const attachmentRequestSchema = z.object({
 
 export type AttachmentRequest = z.infer<typeof attachmentRequestSchema>
 
-/** A stored file that can be attached, with the type it is recorded under. */
-export type ResolvedUpload = StoredUpload & { mimeType: string }
+/** A stored file that can be attached, with the type and the name it is recorded under. */
+export type ResolvedUpload = StoredUpload & { mimeType: string; displayName: string }
 
 /** The files of a request, found in the storage; `max` is the most a ticket may hold. */
 export interface ResolvedUploads {
@@ -98,7 +104,11 @@ export async function resolveUploads(
     if (files.some((file) => file.filename === stored.filename)) {
       return { invalid: `${stored.filename} is listed twice` }
     }
-    files.push({ ...stored, mimeType: attachmentMediaType(stored, item.mimeType, allowedTypes) })
+    files.push({
+      ...stored,
+      mimeType: attachmentMediaType(stored, item.mimeType, allowedTypes),
+      displayName: attachmentDisplayName(stored, item.originalName),
+    })
   }
   return { files, maxAttachmentsPerTicket: settings.maxAttachmentsPerTicket }
 }
@@ -149,7 +159,8 @@ export async function attachUploads(
   return tx.attachment.createManyAndReturn({
     data: files.map((file) => ({
       ticketId,
-      filename: file.filename,
+      // The name it is shown under. Which file it is: `url`.
+      filename: file.displayName,
       mimeType: file.mimeType,
       size: file.size,
       url: file.url,

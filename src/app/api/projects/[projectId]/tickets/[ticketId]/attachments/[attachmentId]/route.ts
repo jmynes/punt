@@ -1,11 +1,7 @@
 import { NextResponse } from 'next/server'
 import { handleApiError, notFoundError } from '@/lib/api-utils'
-import {
-  requireAttachmentPermission,
-  requireAuth,
-  requireMembership,
-  requireProjectByKey,
-} from '@/lib/auth-helpers'
+import { requireAttachmentRemoval } from '@/lib/attachment-permissions'
+import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { ATTACHMENT_UNDO_VERSION, type AttachmentUndoData, issueUndoToken } from '@/lib/undo-token'
@@ -13,7 +9,11 @@ import { ATTACHMENT_UNDO_VERSION, type AttachmentUndoData, issueUndoToken } from
 /**
  * DELETE /api/projects/[projectId]/tickets/[ticketId]/attachments/[attachmentId]
  * Remove an attachment from a ticket.
- * Requires project membership, plus ownership or attachments.manage_any permission.
+ *
+ * Requires project membership and, for an attachment the user added herself,
+ * the right to edit the ticket (`tickets.manage_any`, or `tickets.manage_own`
+ * for a ticket she created); `attachments.manage_any` removes any attachment
+ * of any ticket (see src/lib/attachment-permissions.ts).
  *
  * Answers `{ success: true, undoToken }`. The token holds the row that was
  * deleted, signed for the user who deleted it; POST .../attachments/restore
@@ -34,13 +34,12 @@ export async function DELETE(
     const { projectId: projectKey, ticketId, attachmentId } = await params
     const projectId = await requireProjectByKey(projectKey)
 
-    // Uploaders may delete their own attachments, but only while they are members
     await requireMembership(user.id, projectId)
 
     // Verify ticket exists and belongs to project
     const ticket = await db.ticket.findFirst({
       where: { id: ticketId, projectId },
-      select: { id: true },
+      select: { id: true, creatorId: true },
     })
 
     if (!ticket) {
@@ -57,8 +56,9 @@ export async function DELETE(
       return notFoundError('Attachment')
     }
 
-    // Check permission: uploader can delete own, or need attachments.manage_any
-    await requireAttachmentPermission(user.id, projectId, attachment.uploaderId, 'delete')
+    // The uploader's own while they may edit the ticket, or any with
+    // attachments.manage_any
+    await requireAttachmentRemoval(user.id, projectId, ticket.creatorId, attachment.uploaderId)
 
     // Delete only the row; the file stays in storage (see above). The row as
     // it was deleted is what an undo puts back.

@@ -368,6 +368,25 @@ describe('history cannot be removed on its own', () => {
   })
 })
 
+describe('who may take history back', () => {
+  it('only the ticket route: the shared update takes no tokens from a request body', async () => {
+    // The chat tool, the git hook and the webhook call updateTicket() with
+    // this schema's data. The tokens are a field of the route's own schema
+    // and reach updateTicket() as an option, verified against the session.
+    const { updateTicketSchema } = await import('@/lib/ticket-update')
+    expect(Object.keys(updateTicketSchema.shape)).not.toContain('activityUndoTokens')
+    expect(updateTicketSchema.safeParse({ activityUndoTokens: ['x'] }).data).toEqual({})
+
+    for (const caller of [
+      'src/lib/chat/executor.ts',
+      'src/app/api/integrations/git-hook/route.ts',
+      'src/app/api/webhooks/github/route.ts',
+    ]) {
+      expect(readFileSync(caller, 'utf8'), caller).not.toMatch(/activityUndoTokens/)
+    }
+  })
+})
+
 describe('undo after somebody else changed the same field in between', () => {
   it('restores the field as before, keeps the history and writes the reversal', async () => {
     await edit({ a: { priority: 'high' } })

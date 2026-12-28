@@ -69,6 +69,8 @@ export interface CreateTicketInput {
  */
 export interface TicketFileInput {
   filename: string
+  /** The name the user's file had: what the attachment is shown under */
+  originalName?: string
   url?: string
   mimeType?: string
 }

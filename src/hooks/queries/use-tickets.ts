@@ -119,10 +119,13 @@ export function useTicketsByProject(projectId: string, options?: { enabled?: boo
 
 /** The uploads of a ticket form as the create request names them. */
 export function filesToAttach(
-  uploads: ReadonlyArray<Pick<UploadedFileInfo, 'filename' | 'url' | 'mimetype'>> | undefined,
+  uploads:
+    | ReadonlyArray<Pick<UploadedFileInfo, 'filename' | 'originalName' | 'url' | 'mimetype'>>
+    | undefined,
 ): TicketFileInput[] {
-  return (uploads ?? []).map(({ filename, url, mimetype }) => ({
+  return (uploads ?? []).map(({ filename, originalName, url, mimetype }) => ({
     filename,
+    originalName,
     url,
     mimeType: mimetype,
   }))

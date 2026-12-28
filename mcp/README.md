@@ -48,7 +48,9 @@ pnpm --dir mcp exec tsx src/index.ts
 
 `add_ticket_link` and `remove_ticket_link` change a ticket, so they need the right to edit it: `tickets.manage_any`, or `tickets.manage_own` for a ticket the key's user created. The ticket in question is the source (`fromKey`) when adding and the ticket named by `key` when removing, which may be either end of the link. The ticket at the other end only has to be in the same project. Without that right the tool reports the API's 403. `list_ticket_links` needs project membership only.
 
-`add_attachment` uploads the file and attaches it in two API calls. The second names the stored file only (`filename` from the upload's answer): the server reads the size and type from the file it stored and refuses anything that is not an upload on this server, or a file that is already attached to a ticket. `delete_attachment` removes the attachment but keeps the stored file.
+`add_attachment` uploads the file and attaches it in two API calls. The second names the stored file only (`filename` from the upload's answer): the server reads the size and type from the file it stored and refuses anything that is not an upload on this server, or a file that is already attached to a ticket. The `filename` given to the tool is kept as the name the attachment is listed under (`list_attachments`); it is display text and never decides which file is attached or its type. `delete_attachment` removes the attachment but keeps the stored file.
+
+Attaching needs the right to edit the ticket (`tickets.manage_any`, or `tickets.manage_own` for a ticket the key's owner created), as `update_ticket` does. Removing an attachment needs the same for a file the key's owner attached; `attachments.manage_any` removes any.
 
 ### Members, users and email addresses
 

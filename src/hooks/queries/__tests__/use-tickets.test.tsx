@@ -353,6 +353,7 @@ describe('ticket mutations', () => {
       attachments: [
         {
           filename: '1700000000000-abc.png',
+          originalName: 'diagram.png',
           url: '/uploads/1700000000000-abc.png',
           mimeType: 'image/png',
         },

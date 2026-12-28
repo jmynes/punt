@@ -51,7 +51,7 @@ import { POST as CREATE } from '../route'
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
 
 const fixture = memberProject('create-att', 'CRATT')
-const { mallory, key: KEY, todoColumnId } = fixture
+const { alice, mallory, key: KEY, todoColumnId } = fixture
 
 /** A PNG file: the signature, an IHDR chunk and an IEND chunk. */
 const PNG = Buffer.from(
@@ -138,9 +138,11 @@ describe('a ticket created with files', () => {
 
     expect(status, JSON.stringify(body)).toBe(201)
     const rows = await rowsOf(body.id)
-    expect(rows.map((row) => row.filename).sort()).toEqual([image.filename, notes.filename].sort())
+    expect(rows.map((row) => row.url).sort()).toEqual([image.url, notes.url].sort())
+    // Shown under the names the user's files had
+    expect(rows.map((row) => row.filename)).toEqual(['diagram.png', 'notes.txt'])
     // What is recorded comes from the stored file, as when attaching later
-    expect(rows.find((row) => row.filename === image.filename)).toMatchObject({
+    expect(rows.find((row) => row.url === image.url)).toMatchObject({
       url: `/uploads/${image.filename}`,
       mimeType: 'image/png',
       size: PNG.length,
@@ -170,7 +172,7 @@ describe('a ticket created with files', () => {
     expect(status).toBe(400)
     expect(body.error).toBe('never-uploaded.png is not an uploaded file')
     expect(await ticketCount()).toBe(before)
-    expect(await db.attachment.count({ where: { filename: image.filename } })).toBe(0)
+    expect(await db.attachment.count({ where: { url: image.url } })).toBe(0)
     // The upload is still there for the next try
     expect((await create({ attachments: [asSent(image)] })).status).toBe(201)
   })
@@ -186,7 +188,7 @@ describe('a ticket created with files', () => {
     expect(second.status).toBe(400)
     expect(second.body.error).toBe(`${image.filename} is already attached to a ticket`)
     expect(await ticketCount()).toBe(before)
-    expect((await rowsOf(first.body.id)).map((row) => row.filename)).toEqual([image.filename])
+    expect((await rowsOf(first.body.id)).map((row) => row.url)).toEqual([image.url])
     const next = await create({ title: 'Third' })
     expect(next.body.number).toBe(first.body.number + 1)
   })
@@ -203,7 +205,7 @@ describe('a ticket created with files', () => {
 
     expect(status).toBe(400)
     expect(await ticketCount()).toBe(before)
-    expect(await db.attachment.count({ where: { filename: files[0].filename } })).toBe(0)
+    expect(await db.attachment.count({ where: { url: files[0].url } })).toBe(0)
   })
 
   it('takes nothing about a file from the request but its name', async () => {
@@ -221,6 +223,23 @@ describe('a ticket created with files', () => {
       expect.objectContaining({ url: `/uploads/${notes.filename}`, size: TEXT.length }),
     ])
     expect((await rowsOf(body.id))[0].mimeType).not.toBe('text/html')
+  })
+
+  it("asks for the right to edit the ticket, as attaching later does: not on somebody else's", async () => {
+    // A member may create a ticket in another's name (its reporter), and may
+    // edit only her own: she cannot attach files to that one afterwards
+    const image = await upload('diagram.png', 'image/png', PNG)
+    const before = await ticketCount()
+
+    const refused = await create({ reporterId: alice.id, attachments: [asSent(image)] })
+
+    expect(refused.status).toBe(403)
+    expect(await ticketCount()).toBe(before)
+    expect(await db.attachment.count({ where: { url: image.url } })).toBe(0)
+
+    // Without files that create is hers to make, and her own ticket takes the file
+    expect((await create({ reporterId: alice.id })).status).toBe(201)
+    expect((await create({ attachments: [asSent(image)] })).status).toBe(201)
   })
 
   it('undo of the create takes the files with the ticket, and redo brings both back', async () => {
