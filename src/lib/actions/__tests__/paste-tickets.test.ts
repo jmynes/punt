@@ -10,6 +10,7 @@ import { useUIStore } from '@/stores/ui-store'
 import { useUndoStore } from '@/stores/undo-store'
 import type { ColumnWithTickets, TicketWithRelations } from '@/types'
 import { pasteTickets } from '../paste-tickets'
+import { hasPendingCreate, settlePendingCreates } from '../pending-creates'
 
 vi.mock('@/hooks/queries/use-tickets', () => ({
   batchCreateTicketsAPI: vi.fn(),
@@ -203,11 +204,49 @@ describe('pasteTickets', () => {
         'Original (copy)',
         'B (copy)',
       ])
-      // A paste makes new tickets: it must not ask for anyone's number
-      expect(toCreate.every((t) => t.restore === undefined)).toBe(true)
+      // A paste makes new tickets: it asks for no id, number or date
+      for (const item of toCreate) {
+        expect(Object.keys(item).sort()).toEqual(['columnId', 'tempId', 'ticketData'])
+        expect(item.ticketData).not.toHaveProperty('id')
+        expect(item.ticketData).not.toHaveProperty('number')
+        expect(item.ticketData).not.toHaveProperty('createdAt')
+      }
     })
 
-    it('shows the numbers the server gave when they differ from the ones shown at first', async () => {
+    it('registers the tickets as being created until the server has answered', async () => {
+      let answer!: (saved: Map<string, TicketWithRelations>) => void
+      mockBatchCreate.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            answer = resolve
+          }),
+      )
+
+      const result = pasteTickets({ projectId: PROJECT_ID, columns, copiedIds: ['ticket-1'] })
+      const tempId = result.newTickets[0].ticket.id
+
+      // An undo or delete pressed now can wait for the saved ticket
+      expect(hasPendingCreate(tempId)).toBe(true)
+      const waiting = settlePendingCreates([tempId])
+
+      const saved = createMockTicket({ id: 'server-1', number: 2, columnId: 'col-1' })
+      answer(new Map([[tempId, saved]]))
+
+      expect((await waiting).get(tempId)).toBe(saved)
+      expect(hasPendingCreate(tempId)).toBe(false)
+    })
+
+    it('settles a pending ticket as not saved when the server refuses the paste', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      mockBatchCreate.mockRejectedValue(new Error('Internal server error'))
+
+      const result = pasteTickets({ projectId: PROJECT_ID, columns, copiedIds: ['ticket-1'] })
+      const tempId = result.newTickets[0].ticket.id
+
+      expect((await settlePendingCreates([tempId])).get(tempId)).toBeNull()
+    })
+
+    it('names no ticket number until the server has assigned one', async () => {
       vi.mocked(showUndoRedoToast).mockReturnValue('pasted-toast')
       // The board's highest number is 1, but numbers 2..8 were used and deleted
       mockBatchCreate.mockImplementation(async (_projectId, toCreate) => {
@@ -219,7 +258,8 @@ describe('pasteTickets', () => {
       })
 
       pasteTickets({ projectId: PROJECT_ID, columns, copiedIds: ['ticket-1'] })
-      expect(vi.mocked(showUndoRedoToast).mock.calls[0][1].description).toBe('PUNT-2')
+      // Highest on the board + 1 would be PUNT-2: a guess, and here a wrong one
+      expect(vi.mocked(showUndoRedoToast).mock.calls[0][1].description).toBe('Saving…')
 
       await vi.waitFor(() => {
         expect(showUndoRedoToast).toHaveBeenCalledTimes(2)

@@ -1,11 +1,15 @@
 import { create } from 'zustand'
-import type { TicketRestoreData } from '@/lib/actions/types'
 import type { ColumnWithTickets, LinkType, TicketWithRelations } from '@/types'
 
 interface DeletedTicket {
   ticket: TicketWithRelations
   columnId: string
-  restoreData?: TicketRestoreData
+  /**
+   * What brings the ticket back: the token the server answered the delete
+   * with. An opaque string; the server restores from it and from nothing else.
+   * Null or missing when the delete cannot be undone.
+   */
+  undoToken?: string | null
 }
 
 interface MovedTicket {
@@ -17,6 +21,8 @@ interface MovedTicket {
 interface PastedTicket {
   ticket: TicketWithRelations
   columnId: string
+  /** Set once the paste was undone (the ticket deleted): what redo restores it from */
+  undoToken?: string | null
 }
 
 interface UpdatedTicket {
@@ -66,6 +72,11 @@ export interface ActivityMeta {
   groupId?: string
   /** Ticket ID for deletion endpoint */
   ticketId?: string
+  /**
+   * The server's permission to take these entries back: `_activity.undoToken`
+   * of the response that created them. Without it they cannot be deleted.
+   */
+  undoToken?: string
 }
 
 // Different types of undoable actions
@@ -82,7 +93,13 @@ type UndoAction =
     }
   | { type: 'paste'; tickets: PastedTicket[] }
   | { type: 'update'; tickets: UpdatedTicket[] }
-  | { type: 'ticketCreate'; ticket: TicketWithRelations; columnId: string }
+  | {
+      type: 'ticketCreate'
+      ticket: TicketWithRelations
+      columnId: string
+      /** Set once the creation was undone (the ticket deleted): what redo restores it from */
+      undoToken?: string | null
+    }
   | {
       type: 'sprintMove'
       moves: SprintMovedTicket[]
@@ -293,9 +310,6 @@ interface UndoState {
 
   // Pop from redo stack (for redo)
   popRedo: () => UndoEntry | undefined
-
-  // Update the ticket in a ticketCreate entry (used after redo re-creates with new server ID)
-  updateTicketCreateEntry: (oldTicketId: string, newTicket: TicketWithRelations) => void
 
   // Clear redo stack (when a new action is performed)
   clearRedo: () => void
@@ -818,21 +832,6 @@ export const useUndoStore = create<UndoState>((set, get) => ({
     set({ redoStack: state.redoStack.slice(0, -1) })
     return item
   },
-
-  updateTicketCreateEntry: (oldTicketId, newTicket) =>
-    set((state) => {
-      const updateStack = (stack: UndoEntry[]) =>
-        stack.map((e) => {
-          if (e.action.type === 'ticketCreate' && e.action.ticket.id === oldTicketId) {
-            return { ...e, action: { ...e.action, ticket: { ...newTicket } } }
-          }
-          return e
-        })
-      return {
-        undoStack: updateStack(state.undoStack),
-        redoStack: updateStack(state.redoStack),
-      }
-    }),
 
   clearRedo: () => set({ redoStack: [] }),
 

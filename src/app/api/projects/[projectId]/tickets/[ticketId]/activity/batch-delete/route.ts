@@ -3,24 +3,23 @@ import { z } from 'zod'
 import { badRequestError, handleApiError, notFoundError, validationError } from '@/lib/api-utils'
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import { type ActivityUndoData, redeemUndoToken } from '@/lib/undo-token'
 
-const BatchDeleteSchema = z
-  .object({
-    groupId: z.string().optional(),
-    activityIds: z.array(z.string()).optional(),
-  })
-  .refine((data) => data.groupId || (data.activityIds && data.activityIds.length > 0), {
-    message: 'Must provide either groupId or activityIds',
-  })
+const BatchDeleteSchema = z.object({
+  undoToken: z.string().min(1),
+})
 
 /**
  * POST /api/projects/[projectId]/tickets/[ticketId]/activity/batch-delete
- * Delete activity entries by groupId or specific IDs.
- * Used by undo system to clean up activity entries when an action is undone.
+ * Take back the activity entries of a change that is being undone.
  *
- * Body:
- *   - groupId: Delete all activities with this group ID
- *   - activityIds: Delete specific activity entries by ID
+ * Body: `{ undoToken }`, the `_activity.undoToken` that PATCH /tickets/[ticketId]
+ * answered with. The entries to delete come from the token, which the server
+ * signed for the user who made the change: a member cannot name entries to
+ * delete, and cannot delete anyone else's.
+ *
+ * Errors: 400 not a valid token (or one for another ticket), 403 issued to
+ * another user or project, 410 expired.
  */
 export async function POST(
   request: Request,
@@ -51,33 +50,29 @@ export async function POST(
       return validationError(validation)
     }
 
-    const { groupId, activityIds } = validation.data
-
-    let deletedCount = 0
-
-    if (groupId) {
-      // Delete all entries with this groupId for this ticket
-      const result = await db.ticketActivity.deleteMany({
-        where: {
-          ticketId,
-          groupId,
-        },
-      })
-      deletedCount = result.count
-    } else if (activityIds && activityIds.length > 0) {
-      // Delete specific entries by ID (ensuring they belong to this ticket)
-      const result = await db.ticketActivity.deleteMany({
-        where: {
-          id: { in: activityIds },
-          ticketId,
-        },
-      })
-      deletedCount = result.count
-    } else {
-      return badRequestError('Must provide groupId or activityIds')
+    const undo = redeemUndoToken<ActivityUndoData>(validation.data.undoToken, {
+      kind: 'activity',
+      projectId,
+      userId: user.id,
+    })
+    if (undo.ticketId !== ticketId) {
+      return badRequestError('This undo is not valid')
     }
 
-    return NextResponse.json({ deleted: deletedCount })
+    // The entries the token names (by id, or by the group they were written
+    // under), and only while they are still this user's
+    const result = await db.ticketActivity.deleteMany({
+      where: {
+        ticketId,
+        userId: user.id,
+        OR: [
+          { id: { in: undo.activityIds } },
+          ...(undo.groupId ? [{ groupId: undo.groupId }] : []),
+        ],
+      },
+    })
+
+    return NextResponse.json({ deleted: result.count })
   } catch (error) {
     return handleApiError(error, 'delete activity entries')
   }

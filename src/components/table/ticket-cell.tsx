@@ -13,6 +13,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { getStatusIcon } from '@/lib/status-icons'
+import { formatTicketKey } from '@/lib/ticket-format'
 import { cn, getAvatarColor, getInitials } from '@/lib/utils'
 import type { LinkType, Resolution } from '@/types'
 import { INVERSE_LINK_TYPES } from '@/types'
@@ -30,7 +31,7 @@ export function TicketCell({ column, ticket, projectKey, getStatusName }: Ticket
     case 'key':
       return (
         <span className="font-mono text-sm text-zinc-400">
-          {projectKey}-{ticket.number}
+          {formatTicketKey(projectKey, ticket)}
         </span>
       )
 

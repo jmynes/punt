@@ -1,8 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMockTicket } from '@/__tests__/utils/mocks'
-import { apiFetch } from '@/lib/base-path'
-import { isDemoMode } from '@/lib/demo'
-import { demoStorage } from '@/lib/demo/demo-storage'
+import { batchDeleteTicketsAPI } from '@/hooks/queries/use-tickets'
 import { showToast } from '@/lib/toast'
 import { showUndoRedoToast } from '@/lib/undo-toast'
 import { useBoardStore } from '@/stores/board-store'
@@ -10,29 +8,36 @@ import { useProjectsStore } from '@/stores/projects-store'
 import { useSelectionStore } from '@/stores/selection-store'
 import { useUndoStore } from '@/stores/undo-store'
 import type { ColumnWithTickets, TicketWithRelations } from '@/types'
-import {
-  deleteTickets,
-  prepareTicketsForDelete,
-  restoreAttachments,
-  restoreCommentsAndLinks,
-} from '../delete-tickets'
+import { deleteTickets, prepareTicketsForDelete } from '../delete-tickets'
+import { trackPendingCreates } from '../pending-creates'
 
-vi.mock('@/lib/base-path', () => ({ apiFetch: vi.fn() }))
-vi.mock('@/lib/demo', () => ({ isDemoMode: vi.fn(() => false) }))
-vi.mock('@/lib/demo/demo-storage', () => ({ demoStorage: { deleteTicket: vi.fn() } }))
+vi.mock('@/hooks/queries/use-tickets', () => ({ batchDeleteTicketsAPI: vi.fn() }))
 vi.mock('@/lib/toast', () => ({ showToast: { error: vi.fn() } }))
 vi.mock('@/lib/undo-toast', () => ({ showUndoRedoToast: vi.fn() }))
 
-const mockApiFetch = vi.mocked(apiFetch)
-const mockIsDemoMode = vi.mocked(isDemoMode)
+const mockBatchDelete = vi.mocked(batchDeleteTicketsAPI)
 const PROJECT_ID = 'project-1'
-
-function okJson(body: unknown) {
-  return new Response(JSON.stringify(body), { status: 200 })
-}
 
 function seedColumns(tickets: TicketWithRelations[]): ColumnWithTickets[] {
   return [{ id: 'col-1', name: 'To Do', order: 0, projectId: PROJECT_ID, tickets }]
+}
+
+function boardIds() {
+  return useBoardStore
+    .getState()
+    .getColumns(PROJECT_ID)
+    .flatMap((c) => c.tickets.map((t) => t.id))
+}
+
+/** The server deletes every ticket except those listed, answering each delete with a token. */
+function serverDeletes({ except = [] as string[] } = {}) {
+  mockBatchDelete.mockImplementation(async (_projectId, ids) => ({
+    succeeded: ids.filter((id) => !except.includes(id)),
+    failed: ids.filter((id) => except.includes(id)),
+    undoTokens: new Map(
+      ids.filter((id) => !except.includes(id)).map((id) => [id, `token-for-${id}`]),
+    ),
+  }))
 }
 
 describe('prepareTicketsForDelete', () => {
@@ -58,22 +63,21 @@ describe('prepareTicketsForDelete', () => {
 
 describe('deleteTickets', () => {
   let ticket: TicketWithRelations
+  let t2: TicketWithRelations
 
   beforeEach(() => {
     vi.clearAllMocks()
-    mockIsDemoMode.mockReturnValue(false)
-    // Restore-data fetches (comments, links, activity) + DELETE all succeed.
-    mockApiFetch.mockImplementation(async (url) =>
-      String(url).includes('/activity') ? okJson({ entries: [] }) : okJson([]),
-    )
+    vi.spyOn(console, 'debug').mockImplementation(() => {})
+    serverDeletes()
 
     ticket = createMockTicket({ id: 't1', number: 1, columnId: 'col-1' })
+    t2 = createMockTicket({ id: 't2', number: 2, columnId: 'col-1' })
     useBoardStore.setState({
-      projects: { [PROJECT_ID]: seedColumns([ticket]) },
+      projects: { [PROJECT_ID]: seedColumns([ticket, t2]) },
       _hasHydrated: true,
     })
     useSelectionStore.setState({ selectedTicketIds: new Set(['t1']), copiedTicketIds: [] })
-    useUndoStore.setState({ undoStack: [], redoStack: [] })
+    useUndoStore.setState({ undoStack: [], redoStack: [], isProcessing: false })
     useProjectsStore.setState({
       projects: [{ id: PROJECT_ID, key: 'PUNT', name: 'Punt', color: '#3b82f6' }],
     })
@@ -83,36 +87,49 @@ describe('deleteTickets', () => {
     const result = await deleteTickets({ projectId: PROJECT_ID, tickets: [] })
     expect(result.success).toBe(false)
     expect(result.error).toBe('No tickets to delete')
+    expect(mockBatchDelete).not.toHaveBeenCalled()
   })
 
-  it('optimistically removes the ticket, clears selection, and pushes an undo entry', async () => {
+  it('removes the ticket, clears selection, and asks the server to delete it', async () => {
     const result = await deleteTickets({
       projectId: PROJECT_ID,
       tickets: [{ ticket, columnId: 'col-1' }],
     })
 
     expect(result.success).toBe(true)
-    const ids = useBoardStore
-      .getState()
-      .getColumns(PROJECT_ID)
-      .flatMap((c) => c.tickets.map((t) => t.id))
-    expect(ids).not.toContain('t1')
+    expect(boardIds()).toEqual(['t2'])
     expect(useSelectionStore.getState().selectedTicketIds.size).toBe(0)
-    expect(useUndoStore.getState().undoStack).toHaveLength(1)
+    expect(mockBatchDelete).toHaveBeenCalledWith(PROJECT_ID, ['t1'])
   })
 
-  it('issues a DELETE request per ticket', async () => {
-    await deleteTickets({ projectId: PROJECT_ID, tickets: [{ ticket, columnId: 'col-1' }] })
-    const deleteCalls = mockApiFetch.mock.calls.filter(([, init]) => init?.method === 'DELETE')
-    expect(deleteCalls).toHaveLength(1)
-    expect(deleteCalls[0][0]).toBe(`/api/projects/${PROJECT_ID}/tickets/t1`)
-  })
-
-  it('rolls back the optimistic removal and reports failure when the API errors', async () => {
-    mockApiFetch.mockImplementation(async (_url: string | URL | Request, init?: RequestInit) => {
-      if (init?.method === 'DELETE') return new Response(null, { status: 500 })
-      return okJson([])
+  it('keeps the undo token of each delete in the undo entry, and nothing else to restore from', async () => {
+    await deleteTickets({
+      projectId: PROJECT_ID,
+      tickets: [
+        { ticket, columnId: 'col-1' },
+        { ticket: t2, columnId: 'col-1' },
+      ],
     })
+
+    const [entry] = useUndoStore.getState().undoStack
+    expect(entry.action).toEqual({
+      type: 'delete',
+      tickets: [
+        { ticket, columnId: 'col-1', undoToken: 'token-for-t1' },
+        { ticket: t2, columnId: 'col-1', undoToken: 'token-for-t2' },
+      ],
+    })
+  })
+
+  it('makes no request other than the deletes (nothing is collected for undo beforehand)', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    await deleteTickets({ projectId: PROJECT_ID, tickets: [{ ticket, columnId: 'col-1' }] })
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(mockBatchDelete).toHaveBeenCalledTimes(1)
+  })
+
+  it('puts every ticket back and reports failure when the server deletes none', async () => {
+    serverDeletes({ except: ['t1'] })
 
     const result = await deleteTickets({
       projectId: PROJECT_ID,
@@ -122,38 +139,117 @@ describe('deleteTickets', () => {
     expect(result.success).toBe(false)
     expect(result.error).toBe('API error')
     expect(showToast.error).toHaveBeenCalledWith('Failed to delete ticket(s)')
-    // Ticket restored to the board
-    const ids = useBoardStore
-      .getState()
-      .getColumns(PROJECT_ID)
-      .flatMap((c) => c.tickets.map((t) => t.id))
-    expect(ids).toContain('t1')
+    expect(boardIds()).toContain('t1')
+    expect(useUndoStore.getState().undoStack).toHaveLength(0)
   })
 
-  it('in demo mode skips the API and deletes from demoStorage', async () => {
-    mockIsDemoMode.mockReturnValue(true)
+  it('puts back only the tickets the server did not delete, and can undo the others', async () => {
+    serverDeletes({ except: ['t2'] })
+
     const result = await deleteTickets({
       projectId: PROJECT_ID,
-      tickets: [{ ticket, columnId: 'col-1' }],
+      tickets: [
+        { ticket, columnId: 'col-1' },
+        { ticket: t2, columnId: 'col-1' },
+      ],
     })
 
     expect(result.success).toBe(true)
-    expect(demoStorage.deleteTicket).toHaveBeenCalledWith(PROJECT_ID, 't1')
-    expect(mockApiFetch).not.toHaveBeenCalled()
+    expect(result.deletedTickets).toEqual([{ ticket, columnId: 'col-1' }])
+    // t2 is still on the server, so it is back on the board; t1 is gone
+    expect(boardIds()).toEqual(['t2'])
+    expect(showToast.error).toHaveBeenCalledWith('1 of 2 tickets could not be deleted')
+    const [entry] = useUndoStore.getState().undoStack
+    expect(entry.action).toEqual({
+      type: 'delete',
+      tickets: [{ ticket, columnId: 'col-1', undoToken: 'token-for-t1' }],
+    })
+  })
+
+  it('holds the undo lock until the server has answered, then releases it', async () => {
+    let finish!: () => void
+    mockBatchDelete.mockImplementation(
+      (_projectId, ids) =>
+        new Promise((resolve) => {
+          finish = () =>
+            resolve({ succeeded: ids, failed: [], undoTokens: new Map([[ids[0], 'token']]) })
+        }),
+    )
+
+    const deleting = deleteTickets({
+      projectId: PROJECT_ID,
+      tickets: [{ ticket, columnId: 'col-1' }],
+    })
+    await vi.waitFor(() => expect(mockBatchDelete).toHaveBeenCalled())
+
+    // A Ctrl+Z pressed now cannot run: the delete has no undo entry yet, so it
+    // would undo whatever came before
+    expect(useUndoStore.getState().isProcessing).toBe(true)
+    expect(useUndoStore.getState().tryStartProcessing()).toBe(false)
+    expect(useUndoStore.getState().undoStack).toHaveLength(0)
+
+    finish()
+    await deleting
+
+    expect(useUndoStore.getState().isProcessing).toBe(false)
+    expect(useUndoStore.getState().undoStack).toHaveLength(1)
+  })
+
+  it('leaves the lock alone when an undo or redo already holds it', async () => {
+    useUndoStore.setState({ isProcessing: true })
+
+    await deleteTickets({ projectId: PROJECT_ID, tickets: [{ ticket, columnId: 'col-1' }] })
+
+    expect(useUndoStore.getState().isProcessing).toBe(true)
+  })
+
+  it('waits for a ticket that is still being created and deletes the saved ticket', async () => {
+    const placeholder = createMockTicket({ id: 'ticket-1766000000000-abc', number: 3 })
+    const saved = createMockTicket({ id: 'server-3', number: 7, columnId: 'col-1' })
+    useBoardStore.setState({
+      projects: { [PROJECT_ID]: seedColumns([ticket, placeholder]) },
+      _hasHydrated: true,
+    })
+    let finishCreate!: () => void
+    trackPendingCreates(
+      [placeholder.id],
+      new Promise((resolve) => {
+        finishCreate = () => {
+          // The paste swaps the placeholder for the saved ticket when the server answers
+          useBoardStore.getState().removeTicket(PROJECT_ID, placeholder.id)
+          useBoardStore.getState().addTicket(PROJECT_ID, 'col-1', saved)
+          resolve(new Map([[placeholder.id, saved]]))
+        }
+      }),
+    )
+
+    const deleting = deleteTickets({
+      projectId: PROJECT_ID,
+      tickets: [{ ticket: placeholder, columnId: 'col-1' }],
+    })
+    await Promise.resolve()
+    // Nothing is sent for the placeholder: the server does not know it
+    expect(mockBatchDelete).not.toHaveBeenCalled()
+
+    finishCreate()
+    await deleting
+
+    expect(mockBatchDelete).toHaveBeenCalledWith(PROJECT_ID, ['server-3'])
+    expect(boardIds()).toEqual(['t1'])
+    const [entry] = useUndoStore.getState().undoStack
+    expect(entry.action).toEqual({
+      type: 'delete',
+      tickets: [{ ticket: saved, columnId: 'col-1', undoToken: 'token-for-server-3' }],
+    })
   })
 
   it('shows a singular toast for one ticket and a plural toast for many', async () => {
     await deleteTickets({ projectId: PROJECT_ID, tickets: [{ ticket, columnId: 'col-1' }] })
     expect(showUndoRedoToast).toHaveBeenLastCalledWith(
       'error',
-      expect.objectContaining({ title: 'Ticket deleted' }),
+      expect.objectContaining({ title: 'Ticket deleted', description: 'PUNT-1' }),
     )
 
-    const t2 = createMockTicket({ id: 't2', number: 2, columnId: 'col-1' })
-    useBoardStore.setState({
-      projects: { [PROJECT_ID]: seedColumns([ticket, t2]) },
-      _hasHydrated: true,
-    })
     await deleteTickets({
       projectId: PROJECT_ID,
       tickets: [
@@ -163,7 +259,7 @@ describe('deleteTickets', () => {
     })
     expect(showUndoRedoToast).toHaveBeenLastCalledWith(
       'error',
-      expect.objectContaining({ title: '2 tickets deleted' }),
+      expect.objectContaining({ title: '2 tickets deleted', description: 'PUNT-1, PUNT-2' }),
     )
   })
 
@@ -176,134 +272,12 @@ describe('deleteTickets', () => {
     })
     expect(onComplete).toHaveBeenCalledTimes(1)
 
-    mockApiFetch.mockImplementation(async (_url: string | URL | Request, init?: RequestInit) =>
-      init?.method === 'DELETE' ? new Response(null, { status: 500 }) : okJson([]),
-    )
+    serverDeletes({ except: ['t1'] })
     await deleteTickets({
       projectId: PROJECT_ID,
       tickets: [{ ticket, columnId: 'col-1' }],
       onComplete,
     })
     expect(onComplete).toHaveBeenCalledTimes(2)
-  })
-})
-
-describe('restoreAttachments', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    mockIsDemoMode.mockReturnValue(false)
-    mockApiFetch.mockResolvedValue(new Response(null, { status: 200 }))
-  })
-
-  it('does nothing for empty or undefined attachments', async () => {
-    await restoreAttachments(PROJECT_ID, 'srv-1', undefined)
-    await restoreAttachments(PROJECT_ID, 'srv-1', [])
-    expect(mockApiFetch).not.toHaveBeenCalled()
-  })
-
-  it('does nothing in demo mode', async () => {
-    mockIsDemoMode.mockReturnValue(true)
-    await restoreAttachments(PROJECT_ID, 'srv-1', [
-      { filename: 'a.png', mimeType: 'image/png', size: 1, url: '/u/a' },
-    ])
-    expect(mockApiFetch).not.toHaveBeenCalled()
-  })
-
-  it('POSTs the attachments to the restore endpoint', async () => {
-    await restoreAttachments(PROJECT_ID, 'srv-1', [
-      { filename: 'a.png', mimeType: 'image/png', size: 1, url: '/u/a' },
-    ])
-    expect(mockApiFetch).toHaveBeenCalledWith(
-      `/api/projects/${PROJECT_ID}/tickets/srv-1/attachments`,
-      expect.objectContaining({ method: 'POST' }),
-    )
-  })
-
-  it('swallows errors', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    mockApiFetch.mockRejectedValue(new Error('boom'))
-    await expect(
-      restoreAttachments(PROJECT_ID, 'srv-1', [
-        { filename: 'a.png', mimeType: 'image/png', size: 1, url: '/u/a' },
-      ]),
-    ).resolves.toBeUndefined()
-  })
-})
-
-describe('restoreCommentsAndLinks', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    mockIsDemoMode.mockReturnValue(false)
-    mockApiFetch.mockResolvedValue(new Response(null, { status: 200 }))
-  })
-
-  it('does nothing when restoreData is undefined', async () => {
-    await restoreCommentsAndLinks(PROJECT_ID, 'srv-1', undefined)
-    expect(mockApiFetch).not.toHaveBeenCalled()
-  })
-
-  it('does nothing in demo mode', async () => {
-    mockIsDemoMode.mockReturnValue(true)
-    await restoreCommentsAndLinks(PROJECT_ID, 'srv-1', {
-      comments: [
-        {
-          content: 'hi',
-          authorId: 'u1',
-          isSystemGenerated: false,
-          source: null,
-          createdAt: '2024-01-01',
-        },
-      ],
-      links: [],
-      activities: [],
-    })
-    expect(mockApiFetch).not.toHaveBeenCalled()
-  })
-
-  it('restores comments, links, and activities via their endpoints', async () => {
-    await restoreCommentsAndLinks(
-      PROJECT_ID,
-      'srv-1',
-      {
-        comments: [
-          {
-            content: 'hi',
-            authorId: 'u1',
-            isSystemGenerated: false,
-            source: null,
-            createdAt: '2024-01-01',
-          },
-        ],
-        links: [{ linkType: 'blocks', linkedTicketId: 't2', direction: 'outward' }],
-        activities: [
-          {
-            action: 'created',
-            field: null,
-            oldValue: null,
-            newValue: null,
-            groupId: null,
-            userId: 'u1',
-            createdAt: '2024-01-01',
-          },
-        ],
-      },
-      ['auto-activity-1'],
-    )
-
-    const calledUrls = mockApiFetch.mock.calls.map(([url]) => url)
-    expect(calledUrls).toContain(`/api/projects/${PROJECT_ID}/tickets/srv-1/comments/restore`)
-    expect(calledUrls).toContain(`/api/projects/${PROJECT_ID}/tickets/srv-1/links/restore`)
-    // Activities + auto-delete go through apiFetch too (base path, 401 handling)
-    expect(calledUrls).toContain(`/api/projects/${PROJECT_ID}/tickets/srv-1/activity/batch-delete`)
-    expect(calledUrls).toContain(`/api/projects/${PROJECT_ID}/tickets/srv-1/activity/restore`)
-  })
-
-  it('skips empty sections (no comments, links, or activities)', async () => {
-    await restoreCommentsAndLinks(PROJECT_ID, 'srv-1', {
-      comments: [],
-      links: [],
-      activities: [],
-    })
-    expect(mockApiFetch).not.toHaveBeenCalled()
   })
 })

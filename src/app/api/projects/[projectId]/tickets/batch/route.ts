@@ -9,12 +9,10 @@ import { transformTicket } from '@/lib/prisma-selects'
 import {
   batchCreateTicketsSchema,
   insertTickets,
-  restoredTicketsById,
   type TicketCreateValidationContext,
-  validateRestoreIdentities,
   validateTicketCreate,
 } from '@/lib/ticket-create'
-import { TicketRestoreConflictError, ticketAllocationTransactionOptions } from '@/lib/ticket-number'
+import { ticketAllocationTransactionOptions } from '@/lib/ticket-number'
 
 /** How many "created" activity entries are written at the same time. */
 const ACTIVITY_LOG_CONCURRENCY = 5
@@ -23,13 +21,13 @@ const ACTIVITY_LOG_CONCURRENCY = 5
  * POST /api/projects/[projectId]/tickets/batch - Create several tickets at once
  * Requires the same permission as creating one ticket.
  *
- * Used by paste, redo of a paste or create, and undo of a delete. The tickets
- * are created in one transaction: all of them, or none. They are numbered in
- * request order and returned in request order.
+ * Used by paste. The tickets are created in one transaction: all of them, or
+ * none. They are numbered in request order and returned in request order.
  *
- * A ticket with `restore: { id, number }` is a deleted ticket coming back: it
- * takes its own id and number again instead of a new one. If that number or id
- * is taken, the request is refused (409) rather than renumbering the ticket.
+ * Every ticket is new: the server chooses its id, number and timestamps. A
+ * deleted ticket is brought back with POST /tickets/restore, which takes the
+ * undo token of the delete; a ticket that names an id or number to come back
+ * under (`restore`) is refused here.
  *
  * Every ticket is checked by the rules of POST /tickets. When one fails, the
  * answer is that rule's message with `index`, the position of the ticket in
@@ -48,6 +46,26 @@ export async function POST(
     await requirePermission(user.id, projectId, PERMISSIONS.TICKETS_CREATE)
 
     const body = await request.json()
+
+    // An earlier version restored deleted tickets here, under an id and number
+    // the client named. Refuse that outright rather than create a new ticket
+    // from it, so a page that still runs the old code fails visibly.
+    const claimsIdentity = Array.isArray(body?.tickets)
+      ? body.tickets.findIndex(
+          (ticket: unknown) => typeof ticket === 'object' && ticket !== null && 'restore' in ticket,
+        )
+      : -1
+    if (claimsIdentity !== -1) {
+      return NextResponse.json(
+        {
+          error:
+            'Deleted tickets cannot be restored through this endpoint. Reload the page and try again.',
+          index: claimsIdentity,
+        },
+        { status: 400 },
+      )
+    }
+
     const parsed = batchCreateTicketsSchema.safeParse(body)
 
     if (!parsed.success) {
@@ -56,16 +74,8 @@ export async function POST(
 
     const items = parsed.data.tickets
 
-    const identityError = validateRestoreIdentities(items)
-    if (identityError) {
-      return NextResponse.json({ error: identityError }, { status: 400 })
-    }
-
     // Every ticket must pass before any is created
-    const context: TicketCreateValidationContext = {
-      restoredInRequest: restoredTicketsById(items),
-      cache: new Map(),
-    }
+    const context: TicketCreateValidationContext = { cache: new Map() }
     for (let index = 0; index < items.length; index++) {
       const invalid = await validateTicketCreate(items[index], projectId, context)
       if (invalid) {
@@ -73,18 +83,10 @@ export async function POST(
       }
     }
 
-    let tickets: Awaited<ReturnType<typeof insertTickets>>
-    try {
-      tickets = await db.$transaction(
-        (tx) => insertTickets(tx, user, projectId, items),
-        ticketAllocationTransactionOptions(items.length),
-      )
-    } catch (error) {
-      if (error instanceof TicketRestoreConflictError) {
-        return NextResponse.json({ error: error.message }, { status: 409 })
-      }
-      throw error
-    }
+    const tickets = await db.$transaction(
+      (tx) => insertTickets(tx, user, projectId, items),
+      ticketAllocationTransactionOptions(items.length),
+    )
 
     // Log each ticket's creation in the audit trail, a few at a time
     const activityIds = new Array<string | null>(tickets.length).fill(null)

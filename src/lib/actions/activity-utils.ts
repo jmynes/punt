@@ -5,8 +5,9 @@ import type { ActivityMeta } from '@/stores/undo-store'
 
 /**
  * Delete activity entries for an undone action.
- * Sends a request to the batch-delete endpoint to remove activity entries
- * that were created by the original action.
+ * Sends the action's undo token to the batch-delete endpoint, which removes
+ * the activity entries the original action created. The server deletes what
+ * the token names and nothing else, so without a token there is nothing to ask.
  *
  * @param projectKey - The project key (e.g., "PUNT")
  * @param activityMeta - The activity metadata from the undo entry
@@ -15,15 +16,10 @@ export async function deleteActivityEntries(
   projectKey: string,
   activityMeta: ActivityMeta,
 ): Promise<void> {
-  const { ticketId, groupId, activityIds } = activityMeta
+  const { ticketId, undoToken } = activityMeta
 
-  // Need ticketId for the API endpoint
-  if (!ticketId) {
-    return
-  }
-
-  // Need either groupId or activityIds to delete
-  if (!groupId && (!activityIds || activityIds.length === 0)) {
+  // Need ticketId for the API endpoint, and the token that names the entries
+  if (!ticketId || !undoToken) {
     return
   }
 
@@ -36,10 +32,7 @@ export async function deleteActivityEntries(
         'Content-Type': 'application/json',
         'X-Tab-Id': getTabId(),
       },
-      body: JSON.stringify({
-        groupId,
-        activityIds,
-      }),
+      body: JSON.stringify({ undoToken }),
     })
   } catch (error) {
     // Log but don't throw - activity cleanup should never block the undo operation
@@ -52,14 +45,16 @@ export async function deleteActivityEntries(
  * Returns the _activity field if present, otherwise undefined.
  */
 export function extractActivityMeta(
-  response: { _activity?: { activityIds?: string[]; groupId?: string | null } },
+  response: {
+    _activity?: { activityIds?: string[]; groupId?: string | null; undoToken?: string | null }
+  },
   ticketId: string,
 ): ActivityMeta | undefined {
   if (!response._activity) {
     return undefined
   }
 
-  const { activityIds, groupId } = response._activity
+  const { activityIds, groupId, undoToken } = response._activity
 
   // Only return meta if there's something to track
   if ((!activityIds || activityIds.length === 0) && !groupId) {
@@ -70,5 +65,6 @@ export function extractActivityMeta(
     ticketId,
     activityIds: activityIds ?? [],
     groupId: groupId ?? undefined,
+    ...(undoToken ? { undoToken } : {}),
   }
 }

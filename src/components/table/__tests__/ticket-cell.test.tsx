@@ -57,6 +57,20 @@ describe('TicketCell', () => {
       )
       expect(screen.getByText('PROJ-42')).toBeInTheDocument()
     })
+
+    it('should not show the guessed number of a ticket that is still being created', () => {
+      const ticket = createMockTicket({ id: 'temp-1766000000000', number: 42 })
+      render(
+        <TicketCell
+          column={createColumn('key')}
+          ticket={ticket}
+          projectKey="PROJ"
+          getStatusName={mockGetStatusName}
+        />,
+      )
+      expect(screen.getByText('PROJ-…')).toBeInTheDocument()
+      expect(screen.queryByText('PROJ-42')).not.toBeInTheDocument()
+    })
   })
 
   describe('title column', () => {

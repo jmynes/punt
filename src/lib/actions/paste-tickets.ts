@@ -12,6 +12,7 @@ import { useUIStore } from '@/stores/ui-store'
 import { useUndoStore } from '@/stores/undo-store'
 import type { ColumnWithTickets, TicketWithRelations } from '@/types'
 import { discardFailedCreates } from './failed-creates'
+import { trackPendingCreates } from './pending-creates'
 import type { ActionOptions, PasteResult, TicketWithColumn } from './types'
 
 /**
@@ -124,15 +125,13 @@ export function pasteTickets(params: PasteTicketsParams): PasteResult {
     boardStore.addTicket(projectId, columnId, newTicket)
   }
   // Show informational toast (undo via Ctrl+Z). It reports the paste before
-  // the server has answered, with the numbers the tickets are shown under.
+  // the server has answered: the tickets have no numbers yet, so it names none.
   const pastedToastTitle =
     newTickets.length === 1 ? 'Ticket pasted' : `${newTickets.length} tickets pasted`
-  const describeKeys = (tickets: TicketWithRelations[]) => tickets.map(formatTicketId).join(', ')
-  const optimisticKeys = describeKeys(newTickets.map(({ ticket }) => ticket))
 
   const pastedToastId = showUndoRedoToast('success', {
     title: pastedToastTitle,
-    description: optimisticKeys,
+    description: 'Saving…',
     duration: toastDuration,
   })
 
@@ -141,7 +140,7 @@ export function pasteTickets(params: PasteTicketsParams): PasteResult {
   const pasteEntry = useUndoStore.getState().undoStack.at(-1)
 
   // Persist to database: one request that saves every ticket or none
-  ;(async () => {
+  const saved = (async (): Promise<Map<string, TicketWithRelations>> => {
     try {
       const ticketsToCreate = newTickets.map(({ ticket, columnId }) => ({
         tempId: ticket.id,
@@ -178,17 +177,14 @@ export function pasteTickets(params: PasteTicketsParams): PasteResult {
         }
       }
 
-      // Numbers are never reused, so the server's can be higher than the ones
-      // guessed from the board: correct the toast when they are
-      const savedKeys = describeKeys(savedTickets)
-      if (savedKeys !== optimisticKeys) {
-        showUndoRedoToast('success', {
-          id: pastedToastId,
-          title: pastedToastTitle,
-          description: savedKeys,
-          duration: toastDuration,
-        })
-      }
+      // The tickets have their numbers now: name them
+      showUndoRedoToast('success', {
+        id: pastedToastId,
+        title: pastedToastTitle,
+        description: savedTickets.map(formatTicketId).join(', '),
+        duration: toastDuration,
+      })
+      return serverTickets
     } catch (error) {
       console.error('Failed to persist pasted tickets:', error)
       // Nothing was saved: take the tickets off the board and say so
@@ -204,8 +200,16 @@ export function pasteTickets(params: PasteTicketsParams): PasteResult {
       if (pasteEntry) {
         useUndoStore.getState().discardEntry(pasteEntry)
       }
+      return new Map()
     }
   })()
+
+  // Until the server has answered, the tickets exist only under placeholder
+  // ids. An undo or delete in that moment waits for this.
+  trackPendingCreates(
+    newTickets.map(({ ticket }) => ticket.id),
+    saved,
+  )
 
   // Update selection to select newly pasted tickets
   const selectionStore = useSelectionStore.getState()
