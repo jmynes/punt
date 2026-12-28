@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
+import { projectEvents } from '@/lib/events'
 import { hashPassword, validatePasswordStrength, verifyPassword } from '@/lib/password'
 import { checkRateLimit, getClientIp } from '@/lib/rate-limit'
 import {
@@ -164,6 +165,7 @@ export async function PATCH(request: Request) {
     }
 
     // Hash and update password, set passwordChangedAt to invalidate existing sessions
+    // (every session that signed in before now, including the one making this request)
     const newPasswordHash = await hashPassword(newPassword)
     await db.user.update({
       where: { id: currentUser.id },
@@ -171,6 +173,16 @@ export async function PATCH(request: Request) {
         passwordHash: newPasswordHash,
         passwordChangedAt: new Date(),
       },
+    })
+
+    // Emit SSE event so the user's other open tabs sign out
+    const tabId = request.headers.get('x-tab-id') || undefined
+    projectEvents.emitUserEvent({
+      type: 'user.updated',
+      userId: currentUser.id,
+      tabId,
+      timestamp: Date.now(),
+      changes: { sessionInvalidated: true },
     })
 
     return NextResponse.json({ success: true, message: 'Password changed successfully' })

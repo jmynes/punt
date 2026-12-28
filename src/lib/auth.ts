@@ -141,6 +141,15 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     async jwt({ token, user }) {
       if (user) {
         token.id = user.id
+        // Set once, at sign-in, and never moved. Session invalidation compares
+        // against this instead of `iat`: Auth.js re-encodes the session cookie
+        // with a fresh `iat` on every response (the proxy does so without
+        // looking at the database), so `iat` says nothing about when the
+        // credentials were last checked.
+        token.signedInAt = Date.now()
+      } else if (token.invalidated) {
+        // Once invalidated, a token is never looked up and repopulated again
+        return token
       }
 
       // Fetch additional user data
@@ -170,11 +179,14 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           return { ...token, id: undefined, invalidated: true }
         }
 
-        // Check if password was changed after token was issued
-        if (dbUser.passwordChangedAt && token.iat) {
-          const passwordChangedAtSeconds = Math.floor(dbUser.passwordChangedAt.getTime() / 1000)
-          // If password was changed after token was issued, invalidate session
-          if (passwordChangedAtSeconds > (token.iat as number)) {
+        // Invalidate sessions that signed in before passwordChangedAt, which is
+        // set by a password change, a password reset and an admin 2FA reset.
+        // Tokens issued before the `signedInAt` claim existed cannot show when
+        // they signed in, so for a user with a passwordChangedAt they are
+        // invalidated as well.
+        if (dbUser.passwordChangedAt) {
+          const signedInAt = typeof token.signedInAt === 'number' ? token.signedInAt : null
+          if (signedInAt === null || dbUser.passwordChangedAt.getTime() > signedInAt) {
             // Return empty token to force re-authentication
             return { ...token, id: undefined, invalidated: true }
           }
