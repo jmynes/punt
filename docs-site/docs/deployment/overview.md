@@ -23,7 +23,7 @@ PUNT requires **Node.js 22.22.1 or later** (enforced in `package.json` and `.nod
 Check your version:
 ```bash
 node --version
-# Should output v20.x.x or higher
+# Should output v22.22.1 or higher
 ```
 
 ### Package Manager

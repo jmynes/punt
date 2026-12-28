@@ -1,6 +1,7 @@
 /**
  * System settings helper for fetching and managing global configuration.
- * Provides cached access to system-wide settings like file upload limits and branding.
+ * Reads system-wide settings like file upload limits and branding from the database
+ * on every call: nothing is cached here, so a change applies to the next request.
  */
 
 import { type BrandingSettings, DEFAULT_BRANDING } from '@/lib/branding'
