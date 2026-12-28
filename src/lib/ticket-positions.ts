@@ -142,8 +142,11 @@ export async function placeTickets(
 
 /**
  * Move one ticket to the bottom of another column and write `data` with it,
- * in one transaction: a status change made outside the ticket routes (commit
- * hooks, the chat assistant). `data` must not contain `order`.
+ * in one transaction: a status change made outside the ticket routes. Only
+ * the GitHub webhook still uses it; the chat assistant and the git hook
+ * change a ticket with `updateTicket()` (`src/lib/ticket-update.ts`), which
+ * also couples the resolution, logs the change and keeps the sprint history.
+ * `data` must not contain `order`.
  */
 export async function moveTicketToColumn(
   client: Pick<PrismaClient, '$transaction'>,

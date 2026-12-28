@@ -6,10 +6,9 @@ import { isAllowed } from '@/lib/api-errors'
 import { handleApiError, validationError } from '@/lib/api-utils'
 import { requireTicketPermission } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
-import { projectEvents } from '@/lib/events'
 import { parseCommitMessage, type TicketAction } from '@/lib/git-hooks'
 import { isCompletedColumn } from '@/lib/sprint-utils'
-import { moveTicketToColumn } from '@/lib/ticket-positions'
+import { findTicketForUpdate, updateTicket } from '@/lib/ticket-update'
 
 /**
  * Hash an MCP API key using SHA-256
@@ -29,6 +28,11 @@ function hashMcpKey(apiKey: string): string {
  * - "close": Move ticket to Done column and set resolution
  * - "reference": Add commit info to ticket (future: comments)
  * - "in_progress": Move ticket to In Progress column
+ *
+ * "close" and "in_progress" are a change of the ticket's status, made with
+ * `updateTicket` (src/lib/ticket-update.ts) like the same change through
+ * PATCH tickets/[ticketId]: the resolution follows the column, the move is
+ * logged in the ticket's activity and the project's open boards are told.
  *
  * The endpoint acts for the owner of the API key. "close" and "in_progress"
  * edit the ticket, so they need what editing it through the API needs
@@ -126,6 +130,27 @@ async function findInProgressColumn(projectId: string) {
   // Look for common "in progress" column names
   const inProgressPatterns = ['in progress', 'in-progress', 'doing', 'working', 'active']
   return columns.find((col) => inProgressPatterns.includes(col.name.toLowerCase()))
+}
+
+/**
+ * Change the status of a ticket the way PATCH tickets/[ticketId] does for
+ * `{ columnId }`: to the bottom of the column, with the resolution that goes
+ * with it (set to "Done" in a Done column, cleared outside one), an activity
+ * entry and the `ticket.moved` event. The caller has checked the right to
+ * edit the ticket.
+ *
+ * @returns why the ticket was not moved, or null when it was
+ */
+async function moveToColumn(
+  projectId: string,
+  ticketId: string,
+  columnId: string,
+  userId: string,
+): Promise<string | null> {
+  const existing = await findTicketForUpdate(projectId, ticketId)
+  if (!existing) return 'Ticket no longer exists'
+  const updated = await updateTicket({ id: userId }, projectId, existing, { columnId })
+  return 'invalid' in updated ? updated.invalid : null
 }
 
 /**
@@ -249,20 +274,10 @@ async function processTicketAction(
 
       // Only update if not already done
       if (!isCompletedColumn(ticket.column.name)) {
-        // To the bottom of the column, ranked by the shared position rule
-        await moveTicketToColumn(db, project.id, ticket.id, doneColumn.id, {
-          resolution: 'Done',
-          resolvedAt: new Date(),
-        })
-
-        // Emit SSE event
-        projectEvents.emitTicketEvent({
-          type: 'ticket.moved',
-          projectId: project.id,
-          ticketId: ticket.id,
-          userId,
-          timestamp: Date.now(),
-        })
+        const refused = await moveToColumn(project.id, ticket.id, doneColumn.id, userId)
+        if (refused) {
+          return { ticketKey, action, success: false, message: refused, ticketId: ticket.id }
+        }
       }
 
       return {
@@ -295,20 +310,10 @@ async function processTicketAction(
         currentColName === 'doing'
 
       if (!isAlreadyInProgress && !isCompletedColumn(ticket.column.name)) {
-        // To the bottom of the column; clear the resolution if it was done
-        await moveTicketToColumn(db, project.id, ticket.id, inProgressColumn.id, {
-          resolution: null,
-          resolvedAt: null,
-        })
-
-        // Emit SSE event
-        projectEvents.emitTicketEvent({
-          type: 'ticket.moved',
-          projectId: project.id,
-          ticketId: ticket.id,
-          userId,
-          timestamp: Date.now(),
-        })
+        const refused = await moveToColumn(project.id, ticket.id, inProgressColumn.id, userId)
+        if (refused) {
+          return { ticketKey, action, success: false, message: refused, ticketId: ticket.id }
+        }
       }
 
       return {

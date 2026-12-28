@@ -284,7 +284,7 @@ describe('create_ticket does what POST /tickets does', () => {
 })
 
 describe('update_ticket does what PATCH /tickets/<id> does', () => {
-  it('a status change: tells the open boards the ticket moved, and logs both changes as one group', async () => {
+  it('a status change: tells the open boards the ticket moved, and logs the changes as one group', async () => {
     await grant(CHATTER, ['tickets.manage_any'])
 
     const result = await executeTool(
@@ -304,6 +304,13 @@ describe('update_ticket does what PATCH /tickets/<id> does', () => {
     ])
     const entries = await activity(THEIRS)
     expect(entries).toEqual([
+      // A ticket moved to Done is resolved, as through the ticket API
+      expect.objectContaining({
+        action: 'resolution_changed',
+        field: 'resolution',
+        oldValue: null,
+        newValue: 'Done',
+      }),
       expect.objectContaining({ action: 'moved', field: 'status', userId: CHATTER }),
       expect.objectContaining({
         action: 'updated',
@@ -313,10 +320,12 @@ describe('update_ticket does what PATCH /tickets/<id> does', () => {
       }),
     ])
     // The column is stored the way the timeline renders it
-    expect(JSON.parse(entries[0].oldValue ?? '')).toMatchObject({ name: 'To Do' })
-    expect(JSON.parse(entries[0].newValue ?? '')).toMatchObject({ name: 'Done' })
+    expect(JSON.parse(entries[1].oldValue ?? '')).toMatchObject({ name: 'To Do' })
+    expect(JSON.parse(entries[1].newValue ?? '')).toMatchObject({ name: 'Done' })
     expect(entries[0].groupId).toBeTruthy()
     expect(entries[1].groupId).toBe(entries[0].groupId)
+    expect(entries[2].groupId).toBe(entries[0].groupId)
+    expect(await ticket(THEIRS)).toMatchObject({ columnId: DONE, resolution: 'Done' })
   })
 
   it('an edit that moves nothing: ticket.updated and one activity entry', async () => {

@@ -3,8 +3,9 @@
  *
  * These helpers consolidate validation and business logic that was
  * previously duplicated across multiple API routes:
- * - POST /api/projects/[projectId]/tickets (create)
- * - PATCH /api/projects/[projectId]/tickets/[ticketId] (update)
+ * - POST /api/projects/[projectId]/tickets (create, `@/lib/ticket-create`)
+ * - PATCH /api/projects/[projectId]/tickets/[ticketId] (update,
+ *   `@/lib/ticket-update`, which the chat tool and the git hook call too)
  * - PATCH /api/projects/[projectId]/tickets (batch move)
  *
  * IMPORTANT: This module imports from '@/lib/db' and should only be
