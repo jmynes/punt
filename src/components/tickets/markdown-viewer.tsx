@@ -16,6 +16,7 @@ import { useRouter } from 'next/navigation'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import '@mdxeditor/editor/style.css'
 import { oneDark } from '@codemirror/theme-one-dark'
+import { displayImageUrl } from '@/lib/image-url'
 import type { ChecklistItem } from '@/lib/markdown-checklist'
 import {
   hasChecklistItems,
@@ -25,6 +26,9 @@ import {
 import { linkifyMentions, linkifyTicketReferences } from '@/lib/ticket-references'
 import { DraggableChecklist } from './draggable-checklist'
 import { ReadOnlyCodeBlock } from './readonly-code-block'
+
+/** Where an image of the text is requested from (see `displayImageUrl`). */
+const previewImage = async (src: string) => displayImageUrl(src)
 
 interface MarkdownViewerProps {
   markdown: string
@@ -106,7 +110,9 @@ export const MarkdownViewer = React.memo(function MarkdownViewer({
       listsPlugin(),
       quotePlugin(),
       linkPlugin(),
-      imagePlugin(),
+      // The text stores an uploaded image by its app-relative URL: the base
+      // path is added here, when it is shown
+      imagePlugin({ imagePreviewHandler: previewImage }),
       tablePlugin(),
       thematicBreakPlugin(),
       codeBlockPlugin({
