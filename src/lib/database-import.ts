@@ -6,8 +6,6 @@
  * Supports ZIP archives with files and plain JSON.
  */
 
-import { mkdir, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
 import JSZip from 'jszip'
 import {
   type InvitationRole,
@@ -32,11 +30,14 @@ import {
   ExportDataSchema,
   type ExportOptionsType,
 } from '@/lib/schemas/database-export'
+import { getUploadRoot } from '@/lib/serve-upload'
 import { backfillSprintNumbers } from '@/lib/sprint-number'
+import { isStoredUploadName, storedUploadName } from '@/lib/stored-uploads'
 import { syncTicketNumberCounter } from '@/lib/ticket-number'
 import { placeTickets } from '@/lib/ticket-positions'
 import { decryptTotpSecret, reencryptTotpSecret } from '@/lib/totp'
 import { backfillUploadRecords, markUploadRecordsBackfilled } from '@/lib/upload-backfill'
+import { getFileStorage } from '@/lib/upload-storage'
 
 export interface ImportResult {
   success: boolean
@@ -66,6 +67,11 @@ export interface ImportResult {
     avatarsRestored: number
     avatarsMissing: number
     missingFiles: string[]
+    /**
+     * Files the backup names that were not written because the name is not
+     * one a stored upload or avatar can have (see `restoreDestination`)
+     */
+    rejectedFiles: string[]
   }
   twoFactorResets: string[]
 }
@@ -327,26 +333,48 @@ export function isExportEncrypted(content: string | Buffer): boolean {
   }
 }
 
+/** Where avatars are served from, and the folder of the uploads directory they are in. */
+const AVATAR_URL_PREFIX = '/uploads/avatars/'
+
 /**
- * Restores files from a ZIP archive to the filesystem
+ * Where below the uploads directory a file of a backup is restored to, as
+ * path segments, or null when it must not be written at all.
+ *
+ * The URL comes from the backup, so it is trusted no more than a request: an
+ * attachment is restored only as `/uploads/<name>` and an avatar only as
+ * `/uploads/avatars/<name>`, where `<name>` is a name the upload routes can
+ * have given a file (`isStoredUploadName`: no folder, no parent directory, no
+ * hidden file, no more than 255 characters). Anything else (a path outside
+ * the uploads directory, a subfolder, an attachment that names an avatar)
+ * is refused.
+ */
+export function restoreDestination(url: string, kind: 'attachment' | 'avatar'): string[] | null {
+  if (kind === 'attachment') {
+    const name = storedUploadName(url)
+    return name ? [name] : null
+  }
+  if (!url.startsWith(AVATAR_URL_PREFIX)) return null
+  const name = url.slice(AVATAR_URL_PREFIX.length)
+  return isStoredUploadName(name) ? ['avatars', name] : null
+}
+
+/**
+ * Restores files from a ZIP archive to the uploads directory. A file whose
+ * URL is not one `restoreDestination` accepts is skipped and listed in
+ * `rejectedFiles`.
  */
 async function restoreFilesFromZip(
   zipBuffer: Buffer,
   data: ExportData,
   options?: ExportOptionsType,
-): Promise<{
-  attachmentsRestored: number
-  attachmentsMissing: number
-  avatarsRestored: number
-  avatarsMissing: number
-  missingFiles: string[]
-}> {
-  const result = {
+): Promise<ImportResult['files']> {
+  const result: ImportResult['files'] = {
     attachmentsRestored: 0,
     attachmentsMissing: 0,
     avatarsRestored: 0,
     avatarsMissing: 0,
-    missingFiles: [] as string[],
+    missingFiles: [],
+    rejectedFiles: [],
   }
 
   const zip = await JSZip.loadAsync(zipBuffer)
@@ -361,51 +389,56 @@ async function restoreFilesFromZip(
     }
   })
 
+  const storage = getFileStorage()
+  const uploadRoot = getUploadRoot()
+
+  /** Write one file of the archive; says whether it was restored, missing or refused. */
+  const restore = async (
+    url: string,
+    kind: 'attachment' | 'avatar',
+  ): Promise<'restored' | 'missing' | 'rejected'> => {
+    const destination = restoreDestination(url, kind)
+    if (!destination) {
+      result.rejectedFiles.push(url)
+      return 'rejected'
+    }
+    const zipFile = fileMap.get(url)
+    if (!zipFile) {
+      result.missingFiles.push(url)
+      return 'missing'
+    }
+    try {
+      const fileBuffer = await zipFile.async('nodebuffer')
+      const directory = storage.join(uploadRoot, ...destination.slice(0, -1))
+      await storage.ensureDirectoryExists(directory)
+      await storage.writeFile(
+        storage.join(directory, destination[destination.length - 1]),
+        fileBuffer,
+      )
+      return 'restored'
+    } catch (_err) {
+      result.missingFiles.push(url)
+      return 'missing'
+    }
+  }
+
   // Restore attachment files
   if (options?.includeAttachments) {
     for (const attachment of data.attachments) {
-      if (attachment.url) {
-        const zipFile = fileMap.get(attachment.url)
-        if (zipFile) {
-          try {
-            const fileBuffer = await zipFile.async('nodebuffer')
-            const destPath = join(process.cwd(), 'public', attachment.url.slice(1))
-            await mkdir(dirname(destPath), { recursive: true })
-            await writeFile(destPath, fileBuffer)
-            result.attachmentsRestored++
-          } catch (_err) {
-            result.attachmentsMissing++
-            result.missingFiles.push(attachment.url)
-          }
-        } else {
-          result.attachmentsMissing++
-          result.missingFiles.push(attachment.url)
-        }
-      }
+      if (!attachment.url) continue
+      const outcome = await restore(attachment.url, 'attachment')
+      if (outcome === 'restored') result.attachmentsRestored++
+      if (outcome === 'missing') result.attachmentsMissing++
     }
   }
 
   // Restore avatar files
   if (options?.includeAvatars) {
     for (const user of data.users) {
-      if (user.avatar) {
-        const zipFile = fileMap.get(user.avatar)
-        if (zipFile) {
-          try {
-            const fileBuffer = await zipFile.async('nodebuffer')
-            const destPath = join(process.cwd(), 'public', user.avatar.slice(1))
-            await mkdir(dirname(destPath), { recursive: true })
-            await writeFile(destPath, fileBuffer)
-            result.avatarsRestored++
-          } catch (_err) {
-            result.avatarsMissing++
-            result.missingFiles.push(user.avatar)
-          }
-        } else {
-          result.avatarsMissing++
-          result.missingFiles.push(user.avatar)
-        }
-      }
+      if (!user.avatar) continue
+      const outcome = await restore(user.avatar, 'avatar')
+      if (outcome === 'restored') result.avatarsRestored++
+      if (outcome === 'missing') result.avatarsMissing++
     }
   }
 
@@ -487,12 +520,13 @@ export async function importDatabase(
     agents: 0,
   }
 
-  let files = {
+  let files: ImportResult['files'] = {
     attachmentsRestored: 0,
     attachmentsMissing: 0,
     avatarsRestored: 0,
     avatarsMissing: 0,
-    missingFiles: [] as string[],
+    missingFiles: [],
+    rejectedFiles: [],
   }
 
   // Re-encrypt or validate TOTP secrets for portability across servers

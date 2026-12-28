@@ -109,6 +109,16 @@ async function main() {
     }
   }
 
+  if (result.files.rejectedFiles.length > 0) {
+    console.log('')
+    console.log(
+      `Warning: ${result.files.rejectedFiles.length} files were skipped (not a path an upload or avatar can have)`,
+    )
+    for (const file of result.files.rejectedFiles.slice(0, 10)) {
+      console.log(`  - ${file}`)
+    }
+  }
+
   // 2FA resets
   if (result.twoFactorResets.length > 0) {
     console.log('')
