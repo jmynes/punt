@@ -17,14 +17,15 @@
  * undo is served again.
  *
  * A file without a project gets one in exactly one way: its uploader puts it
- * on a ticket, by saving a description or comment that embeds it
- * (`claimEmbeddedUploads`). Nobody else can, and a file that has a project
- * keeps it.
+ * on a ticket, by attaching it (`claimUploadsToAttach`) or by saving a
+ * description or comment that embeds it (`claimEmbeddedUploads`). Nobody else
+ * can, and a file that has a project keeps it.
  *
  * IMPORTANT: server-side only.
  */
 
 import type { Prisma } from '@/generated/prisma/client'
+import { ApiError } from '@/lib/api-errors'
 import { db } from '@/lib/db'
 import { type ProjectViewer, visibleProjectsWhere } from '@/lib/project-visibility'
 import { extractUploadPaths, uploadPathFromUrl } from '@/lib/upload-paths'
@@ -63,6 +64,49 @@ export async function recordUploads(
   if (paths.length === 0) return
   await db.upload.createMany({
     data: paths.map((path) => ({ path, uploaderId, projectId })),
+  })
+}
+
+/**
+ * The check before stored files are attached to a ticket of `projectId`, in
+ * the transaction that attaches them.
+ *
+ * Each file must belong to that project, or to no project and have been
+ * uploaded by `userId`, who attaches it: such a file is given to the project
+ * here. Any other file (another project's, somebody else's, one with no
+ * Upload row) is refused with the answer a name that matches no file gets, so
+ * that a name tells its holder nothing about a file they cannot see. The same
+ * for everybody, system admins included: a file stays with one project.
+ *
+ * @param tx the transaction that writes the attachment rows
+ * @param filenames the stored names of the files (`findStoredUpload`)
+ * @throws ApiError 400 naming the first file that may not be attached
+ */
+export async function claimUploadsToAttach(
+  tx: Prisma.TransactionClient,
+  filenames: readonly string[],
+  userId: string,
+  projectId: string,
+): Promise<void> {
+  if (filenames.length === 0) return
+
+  const uploads = await tx.upload.findMany({
+    where: {
+      path: { in: [...filenames] },
+      OR: [{ projectId }, { projectId: null, uploaderId: userId }],
+    },
+    select: { path: true },
+  })
+  const allowed = new Set(uploads.map((upload) => upload.path))
+  const refused = filenames.find((filename) => !allowed.has(filename))
+  if (refused !== undefined) {
+    // The wording of the attachment route for a file that does not exist
+    throw new ApiError(400, `${refused} is not an uploaded file`)
+  }
+
+  await tx.upload.updateMany({
+    where: { path: { in: [...filenames] }, projectId: null, uploaderId: userId },
+    data: { projectId },
   })
 }
 

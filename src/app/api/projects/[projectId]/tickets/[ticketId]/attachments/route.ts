@@ -14,6 +14,7 @@ import {
   storedUploadUrl,
 } from '@/lib/stored-uploads'
 import { getSystemSettings } from '@/lib/system-settings'
+import { claimUploadsToAttach } from '@/lib/upload-access'
 
 /**
  * A file to attach: the name POST /api/upload stored it under. Clients send
@@ -162,6 +163,16 @@ export async function POST(
         tx,
         ticketId,
         files.map((file) => file.filename),
+      )
+
+      // Only files of this project, or the caller's own without a project
+      // (which become this project's). First, so that nothing below answers
+      // for a file the caller cannot see.
+      await claimUploadsToAttach(
+        tx,
+        files.map((file) => file.filename),
+        user.id,
+        projectId,
       )
 
       const attached =
