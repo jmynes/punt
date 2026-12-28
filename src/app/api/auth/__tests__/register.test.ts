@@ -12,12 +12,9 @@ vi.mock('@/lib/db', () => ({
   },
 }))
 
-vi.mock('@/lib/rate-limit', () => ({
-  consumeRateLimit: vi
-    .fn()
-    .mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() }),
-  getClientIp: vi.fn().mockReturnValue('127.0.0.1'),
-}))
+vi.mock('@/lib/rate-limit', async () =>
+  (await import('@/__tests__/utils/rate-limit-mock')).mockRateLimitModule(),
+)
 
 import { db } from '@/lib/db'
 
