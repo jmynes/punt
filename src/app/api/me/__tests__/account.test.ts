@@ -1,0 +1,111 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('@/lib/db', () => ({
+  db: {
+    user: { findUnique: vi.fn(), count: vi.fn(), delete: vi.fn() },
+    session: { deleteMany: vi.fn() },
+  },
+}))
+vi.mock('@/lib/auth-helpers', () => ({ requireAuth: vi.fn() }))
+vi.mock('@/lib/rate-limit', () => ({
+  consumeRateLimit: vi
+    .fn()
+    .mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() }),
+  getClientIp: vi.fn().mockReturnValue('127.0.0.1'),
+}))
+vi.mock('@/lib/password', () => ({ verifyPassword: vi.fn() }))
+vi.mock('@/lib/demo/demo-config', () => ({ isDemoMode: vi.fn(() => false) }))
+
+import { requireAuth } from '@/lib/auth-helpers'
+import { db } from '@/lib/db'
+import { projectEvents, type UserEvent } from '@/lib/events'
+import { verifyPassword } from '@/lib/password'
+import { DELETE } from '../account/route'
+
+// biome-ignore lint/suspicious/noExplicitAny: partial mock for testing
+const mockDb = vi.mocked(db) as any
+const USER_ID = 'account-test-user'
+
+function deleteRequest(body: unknown, tabId?: string): Request {
+  return new Request('http://localhost:3000/api/me/account', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json', ...(tabId && { 'X-Tab-Id': tabId }) },
+    body: JSON.stringify(body),
+  })
+}
+
+const validBody = { password: 'CurrentPassword1', confirmation: 'DELETE MY ACCOUNT' }
+
+describe('DELETE /api/me/account', () => {
+  let received: UserEvent[]
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(requireAuth).mockResolvedValue({ id: USER_ID } as never)
+    vi.mocked(verifyPassword).mockResolvedValue(true)
+    mockDb.user.findUnique.mockResolvedValue({
+      passwordHash: 'hash',
+      totpEnabled: false,
+      totpSecret: null,
+      totpRecoveryCodes: null,
+      isSystemAdmin: false,
+    })
+    mockDb.user.delete.mockResolvedValue({ id: USER_ID })
+    mockDb.session.deleteMany.mockResolvedValue({ count: 0 })
+    received = []
+  })
+
+  it("deletes the account and tells the user's other tabs to sign out", async () => {
+    // The tab that asked signs itself out; the user's other tabs and browsers
+    // only learn it from this notice, which also ends their event streams.
+    const unsubscribe = projectEvents.subscribeToUsers((event) => received.push(event))
+    const closeStream = vi.fn()
+    const unregister = projectEvents.registerStream({ userId: USER_ID, close: closeStream })
+
+    const response = await DELETE(deleteRequest(validBody, 'tab-that-asked'))
+    unsubscribe()
+    unregister()
+
+    expect(response.status).toBe(200)
+    expect(mockDb.user.delete).toHaveBeenCalledWith({ where: { id: USER_ID } })
+    expect(received).toHaveLength(1)
+    expect(received[0]).toMatchObject({
+      type: 'user.updated',
+      userId: USER_ID,
+      tabId: 'tab-that-asked',
+      changes: { sessionInvalidated: true },
+    })
+    expect(closeStream).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends no notice when the password is wrong', async () => {
+    vi.mocked(verifyPassword).mockResolvedValue(false)
+    const unsubscribe = projectEvents.subscribeToUsers((event) => received.push(event))
+
+    const response = await DELETE(deleteRequest(validBody))
+    unsubscribe()
+
+    expect(response.status).toBe(401)
+    expect(mockDb.user.delete).not.toHaveBeenCalled()
+    expect(received).toEqual([])
+  })
+
+  it('sends no notice when the only system administrator tries to leave', async () => {
+    mockDb.user.findUnique.mockResolvedValue({
+      passwordHash: 'hash',
+      totpEnabled: false,
+      totpSecret: null,
+      totpRecoveryCodes: null,
+      isSystemAdmin: true,
+    })
+    mockDb.user.count.mockResolvedValue(1)
+    const unsubscribe = projectEvents.subscribeToUsers((event) => received.push(event))
+
+    const response = await DELETE(deleteRequest(validBody))
+    unsubscribe()
+
+    expect(response.status).toBe(400)
+    expect(mockDb.user.delete).not.toHaveBeenCalled()
+    expect(received).toEqual([])
+  })
+})

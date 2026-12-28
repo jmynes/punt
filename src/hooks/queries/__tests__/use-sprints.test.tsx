@@ -2,9 +2,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ticketKeys } from '@/hooks/queries/use-tickets'
 import { getDataProvider } from '@/lib/data-provider'
 import { showToast } from '@/lib/toast'
 import {
+  sprintKeys,
   useActiveSprint,
   useCompleteSprint,
   useCreateSprint,
@@ -202,5 +204,102 @@ describe('useExtendSprint end-date calculation', () => {
     result.current.mutate({ sprintId: 'nope', days: 7 })
     await waitFor(() => expect(result.current.isError).toBe(true))
     expect(showToast.error).toHaveBeenCalledWith('Sprint not found')
+  })
+})
+
+// Every ticket embeds its sprint's name, status and dates (the Sprint column of
+// the backlog table, the sprint filter, PQL). Other tabs refetch tickets when
+// the sprint event arrives; the tab that made the change skips its own events
+// (X-Tab-Id), so the mutation itself has to refresh them.
+describe('sprint mutations refresh ticket data in the tab that made the change', () => {
+  function setup() {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
+    })
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    const clientWrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    )
+    return {
+      clientWrapper,
+      invalidated: () => invalidate.mock.calls.map(([filters]) => filters?.queryKey),
+    }
+  }
+
+  it('renaming a sprint refetches the tickets', async () => {
+    const { clientWrapper, invalidated } = setup()
+    const { result } = renderHook(() => useUpdateSprint(P), { wrapper: clientWrapper })
+
+    result.current.mutate({ sprintId: 's1', name: 'Renamed' })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+    expect(invalidated()).toContainEqual(sprintKeys.byProject(P))
+    expect(invalidated()).toContainEqual(ticketKeys.byProject(P))
+  })
+
+  it('starting a sprint refetches the tickets', async () => {
+    const { clientWrapper, invalidated } = setup()
+    const { result } = renderHook(() => useStartSprint(P), { wrapper: clientWrapper })
+
+    result.current.mutate({ sprintId: 's1' })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+    expect(invalidated()).toContainEqual(ticketKeys.byProject(P))
+  })
+
+  it('reopening a sprint refetches the tickets', async () => {
+    const { clientWrapper, invalidated } = setup()
+    const { result } = renderHook(() => useReopenSprint(P), { wrapper: clientWrapper })
+
+    result.current.mutate('s1')
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+    expect(invalidated()).toContainEqual(ticketKeys.byProject(P))
+  })
+
+  it('deleting a sprint refetches the tickets (they went to the backlog)', async () => {
+    const { clientWrapper, invalidated } = setup()
+    const { result } = renderHook(() => useDeleteSprint(P), { wrapper: clientWrapper })
+
+    result.current.mutate('s1')
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+    expect(invalidated()).toContainEqual(ticketKeys.byProject(P))
+    expect(invalidated()).toContainEqual(sprintKeys.active(P))
+  })
+
+  it('extending a sprint refetches the tickets (they embed its end date)', async () => {
+    provider.extendSprint.mockResolvedValue({ id: 's1', endDate: new Date('2024-06-01') })
+    const { clientWrapper, invalidated } = setup()
+    const { result } = renderHook(() => useExtendSprint(P), { wrapper: clientWrapper })
+
+    result.current.mutate({ sprintId: 's1', days: 7, newEndDate: new Date('2024-06-01') })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+    expect(invalidated()).toContainEqual(ticketKeys.byProject(P))
+  })
+
+  it('completing a sprint still refetches the tickets', async () => {
+    provider.completeSprint.mockResolvedValue({
+      id: 's1',
+      ticketDisposition: { carriedOver: [], movedToBacklog: [], completed: [] },
+    })
+    const { clientWrapper, invalidated } = setup()
+    const { result } = renderHook(() => useCompleteSprint(P), { wrapper: clientWrapper })
+
+    result.current.mutate({ sprintId: 's1', options: { action: 'close_keep' } as never })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+    expect(invalidated()).toContainEqual(ticketKeys.byProject(P))
+  })
+
+  it('creating a sprint does not (a new sprint holds no tickets)', async () => {
+    const { clientWrapper, invalidated } = setup()
+    const { result } = renderHook(() => useCreateSprint(P), { wrapper: clientWrapper })
+
+    result.current.mutate({ name: 'S1' })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+    expect(invalidated()).not.toContainEqual(ticketKeys.byProject(P))
   })
 })

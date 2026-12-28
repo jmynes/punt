@@ -12,12 +12,16 @@
  *   - `signOutToLogin()` is called directly when the server announces the
  *     rejection over SSE (see `useRealtimeUsers`).
  *
+ * `logOut()` is the user-initiated counterpart ("Log out" in the header). Both
+ * drop the project data cached in this browser (see `project-cache.ts`).
+ *
  * Client-only: imports `next-auth/react`.
  */
 
 import { signOut } from 'next-auth/react'
 import { basePath, withBasePath } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
+import { clearProjectCaches } from '@/lib/project-cache'
 
 /**
  * Pages that are reachable without a session (keep in sync with the
@@ -79,6 +83,8 @@ async function performSignOutToLogin(): Promise<void> {
   } catch {
     return
   }
+  // The tickets cached in localStorage belonged to the session that just ended
+  clearProjectCaches()
   navigation.assign(
     withBasePath(`/login?callbackUrl=${encodeURIComponent(`${pathname}${search}`)}`),
   )
@@ -95,6 +101,16 @@ export function signOutToLogin(): Promise<void> {
     signOutInFlight = null
   })
   return signOutInFlight
+}
+
+/**
+ * Sign out because the user asked to ("Log out"): end the session, drop the
+ * project data cached in this browser and go to the login page.
+ */
+export async function logOut(): Promise<void> {
+  await signOut({ redirect: false })
+  clearProjectCaches()
+  navigation.assign(withBasePath('/login'))
 }
 
 /**

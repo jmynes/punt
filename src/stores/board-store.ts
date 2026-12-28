@@ -278,6 +278,10 @@ interface BoardState {
 
   // Remove a ticket
   removeTicket: (projectId: string, ticketId: string) => void
+
+  // Forget everything cached for these projects (the user lost access to them,
+  // they were deleted, or the user signed out)
+  removeProjects: (projectIds: string[]) => void
 }
 
 export const useBoardStore = create<BoardState>()(
@@ -814,6 +818,31 @@ export const useBoardStore = create<BoardState>()(
           }))
           return {
             projects: { ...state.projects, [projectId]: newColumns },
+          }
+        }),
+
+      removeProjects: (projectIds) =>
+        set((state) => {
+          const gone = new Set(projectIds)
+          const cached = [...Object.keys(state.projects), ...Object.keys(state.searchQueries)]
+          if (!cached.some((projectId) => gone.has(projectId))) return state
+          logger.info('Removing cached projects', { projectIds })
+
+          // Per-column settings are keyed by column id: collect the columns of
+          // the projects being removed while their data is still here
+          const goneColumnIds = new Set<string>()
+          for (const [projectId, columns] of Object.entries(state.projects)) {
+            if (!gone.has(projectId) || !isValidColumns(columns)) continue
+            for (const column of columns) goneColumnIds.add(column.id)
+          }
+          const withoutKeys = <T>(record: Record<string, T>, keys: Set<string>) =>
+            Object.fromEntries(Object.entries(record).filter(([key]) => !keys.has(key)))
+
+          return {
+            projects: withoutKeys(state.projects, gone),
+            searchQueries: withoutKeys(state.searchQueries, gone),
+            collapsedColumns: withoutKeys(state.collapsedColumns, goneColumnIds),
+            columnSorts: withoutKeys(state.columnSorts, goneColumnIds),
           }
         }),
     }),

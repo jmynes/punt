@@ -1,7 +1,8 @@
 import { signOut } from 'next-auth/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { isDemoMode } from '@/lib/demo'
-import { handleUnauthorizedResponse, navigation, signOutToLogin } from '../session-expiry'
+import { useBoardStore } from '@/stores/board-store'
+import { handleUnauthorizedResponse, logOut, navigation, signOutToLogin } from '../session-expiry'
 
 vi.mock('next-auth/react', () => ({ signOut: vi.fn().mockResolvedValue(undefined) }))
 vi.mock('@/lib/demo', () => ({ isDemoMode: vi.fn(() => false) }))
@@ -163,6 +164,38 @@ describe('signOutToLogin', () => {
 
     expect(mockSignOut).not.toHaveBeenCalled()
     expect(assign).not.toHaveBeenCalled()
+  })
+
+  it('clears the project data cached for the session that ended', async () => {
+    useBoardStore.setState({ projects: { p1: [] }, _hasHydrated: true })
+
+    await signOutToLogin()
+
+    // Tickets of a disabled or deleted account must not stay in localStorage
+    expect(useBoardStore.getState().projects).toEqual({})
+  })
+
+  it('keeps the cached data when signing out failed (the session may still be there)', async () => {
+    useBoardStore.setState({ projects: { p1: [] }, _hasHydrated: true })
+    mockSignOut.mockRejectedValue(new Error('network'))
+
+    await signOutToLogin()
+
+    expect(assign).not.toHaveBeenCalled()
+    expect(Object.keys(useBoardStore.getState().projects)).toEqual(['p1'])
+  })
+})
+
+describe('logOut', () => {
+  it('signs out, clears the cached project data and goes to the login page', async () => {
+    useBoardStore.setState({ projects: { p1: [] }, _hasHydrated: true })
+
+    await logOut()
+
+    expect(mockSignOut).toHaveBeenCalledWith({ redirect: false })
+    expect(useBoardStore.getState().projects).toEqual({})
+    // No callbackUrl: the user chose to leave
+    expect(assign).toHaveBeenCalledWith('/login')
   })
 })
 

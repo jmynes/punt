@@ -8,6 +8,7 @@ import { Button, LoadingButton } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { apiFetch } from '@/lib/base-path'
+import { clearProjectCaches } from '@/lib/project-cache'
 import { getSafeRedirectUrl } from '@/lib/url-validation'
 
 type LoginStep = 'credentials' | '2fa'
@@ -36,6 +37,14 @@ export function LoginForm() {
   // Store credentials for 2FA step
   const [savedUsername, setSavedUsername] = useState('')
   const [savedPassword, setSavedPassword] = useState('')
+
+  // Nobody is signed in when this page renders (the proxy sends signed-in
+  // users back to the app), so project data cached by an earlier session has
+  // no owner here. Every way out of a session ends on this page: log out, a
+  // rejected session, a wiped database, an expired cookie.
+  useEffect(() => {
+    clearProjectCaches()
+  }, [])
 
   // Redirect to /setup if no users exist (fresh install)
   useEffect(() => {

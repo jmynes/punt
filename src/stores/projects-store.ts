@@ -34,6 +34,20 @@ interface ProjectsState {
   getProjectByKey: (key: string) => ProjectSummary | undefined
 }
 
+/** True when two summaries show the same project with the same field values. */
+function isSameProject(a: ProjectSummary, b: ProjectSummary): boolean {
+  return (
+    a.id === b.id &&
+    a.name === b.name &&
+    a.key === b.key &&
+    a.color === b.color &&
+    (a.description ?? null) === (b.description ?? null) &&
+    a.role === b.role &&
+    a._count?.tickets === b._count?.tickets &&
+    a._count?.members === b._count?.members
+  )
+}
+
 export const useProjectsStore = create<ProjectsState>()((set, get) => ({
   projects: [],
   isLoading: true,
@@ -41,12 +55,17 @@ export const useProjectsStore = create<ProjectsState>()((set, get) => ({
 
   setProjects: (projects) => {
     const { projects: current, isLoading, error } = get()
-    // Skip update if state is already correct and data unchanged
+    // Skip the update when the store already says what the server says. Every
+    // component that calls useProjects() syncs the same list, so without this
+    // a page load sets the store dozens of times (PUNT-249). The comparison
+    // has to look at the fields, not only the ids: a project renamed in
+    // another tab arrives as the same ids with a different name.
     if (
       !isLoading &&
       error === null &&
       (current === projects ||
-        (current.length === projects.length && current.every((p, i) => p.id === projects[i].id)))
+        (current.length === projects.length &&
+          current.every((project, index) => isSameProject(project, projects[index]))))
     ) {
       return
     }

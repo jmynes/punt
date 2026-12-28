@@ -597,6 +597,12 @@ export async function DELETE(
       }
     }
 
+    // Either way the user's session is rejected from now on. Tell their open
+    // tabs to sign out (as PATCH does when it disables a user) instead of
+    // leaving them on a UI whose next API call answers 401; emitting this also
+    // ends the event streams they hold open.
+    const tabId = request.headers.get('X-Tab-Id') || undefined
+
     if (permanent) {
       // Hard delete: remove all sessions first, then delete user
       await db.session.deleteMany({
@@ -605,12 +611,26 @@ export async function DELETE(
       await db.user.delete({
         where: { id: existingUser.id },
       })
+      projectEvents.emitUserEvent({
+        type: 'user.updated',
+        userId: existingUser.id,
+        tabId,
+        timestamp: Date.now(),
+        changes: { sessionInvalidated: true },
+      })
       return NextResponse.json({ success: true, action: 'deleted' })
     } else {
       // Soft delete: deactivate the user
       await db.user.update({
         where: { id: existingUser.id },
         data: { isActive: false },
+      })
+      projectEvents.emitUserEvent({
+        type: 'user.updated',
+        userId: existingUser.id,
+        tabId,
+        timestamp: Date.now(),
+        changes: { isActive: false, sessionInvalidated: true },
       })
       return NextResponse.json({ success: true, action: 'disabled' })
     }

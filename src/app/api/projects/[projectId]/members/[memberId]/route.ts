@@ -19,6 +19,12 @@ const updateMemberSchema = z.object({
   overrides: z.array(z.string()).nullable().optional(),
 })
 
+/** True when both lists hold the same permissions, in any order. */
+function samePermissions(a: readonly string[], b: readonly string[]): boolean {
+  const set = new Set(a)
+  return set.size === new Set(b).size && b.every((permission) => set.has(permission))
+}
+
 /**
  * GET /api/projects/[projectId]/members/[memberId] - Get a single member
  * Requires project membership
@@ -116,6 +122,7 @@ export async function PATCH(
         id: true,
         userId: true,
         roleId: true,
+        overrides: true,
         role: { select: { name: true, position: true } },
       },
     })
@@ -252,9 +259,9 @@ export async function PATCH(
     const rolePermissions = parsePermissions(member.role.permissions)
     const overridePermissions = parsePermissions(member.overrides)
 
-    // Emit SSE event for role change
+    // Emit SSE events for what changed
+    const tabId = request.headers.get('X-Tab-Id') || undefined
     if (roleId !== undefined && roleId !== targetMember.roleId) {
-      const tabId = request.headers.get('X-Tab-Id') || undefined
       projectEvents.emitMemberEvent({
         type: 'member.role.updated',
         memberId: member.id,
@@ -269,6 +276,23 @@ export async function PATCH(
           previousRoleId: targetMember.roleId,
           previousRoleName: targetMember.role.name,
         },
+      })
+    }
+
+    // Overrides grant permissions on top of the role: the member's open tabs
+    // have to refetch what they may do
+    if (
+      overrides !== undefined &&
+      !samePermissions(parsePermissions(targetMember.overrides), overridePermissions)
+    ) {
+      projectEvents.emitMemberEvent({
+        type: 'member.overrides.updated',
+        memberId: member.id,
+        targetUserId: member.userId,
+        projectId,
+        userId: user.id,
+        tabId,
+        timestamp: Date.now(),
       })
     }
 

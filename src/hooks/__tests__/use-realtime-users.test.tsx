@@ -68,7 +68,7 @@ function connect() {
 }
 
 const memberEvent = (
-  type: 'member.added' | 'member.removed' | 'member.role.updated',
+  type: 'member.added' | 'member.removed' | 'member.role.updated' | 'member.overrides.updated',
   targetUserId: string,
   tabId: string | undefined = OTHER_TAB,
 ) => ({
@@ -170,6 +170,17 @@ describe('useRealtimeUsers', () => {
       expect(showToast.info).not.toHaveBeenCalled()
     })
 
+    it("a change to the user's permission overrides refetches their own permissions", () => {
+      const { source, invalidated } = connect()
+
+      act(() => source.emit(memberEvent('member.overrides.updated', ME)))
+
+      expect(invalidated()).toContainEqual(permissionKeys.myPermissions(P))
+      expect(invalidated()).toContainEqual(permissionKeys.myPermissions('PUNT'))
+      expect(invalidated()).toContainEqual(memberKeys.byProject(P))
+      expect(showToast.info).not.toHaveBeenCalled()
+    })
+
     it('being added to a project refetches the project list', () => {
       const { source, invalidated } = connect()
 
@@ -182,19 +193,21 @@ describe('useRealtimeUsers', () => {
   })
 
   describe('member events about somebody else', () => {
-    it.each(['member.added', 'member.removed', 'member.role.updated'] as const)(
-      '%s refreshes member data but not own permissions or projects',
-      (type) => {
-        const { source, invalidated } = connect()
+    it.each([
+      'member.added',
+      'member.removed',
+      'member.role.updated',
+      'member.overrides.updated',
+    ] as const)('%s refreshes member data but not own permissions or projects', (type) => {
+      const { source, invalidated } = connect()
 
-        act(() => source.emit(memberEvent(type, SOMEONE_ELSE)))
+      act(() => source.emit(memberEvent(type, SOMEONE_ELSE)))
 
-        expect(invalidated()).toContainEqual(memberKeys.byProject(P))
-        expect(invalidated()).not.toContainEqual(permissionKeys.myPermissions(P))
-        expect(invalidated()).not.toContainEqual(projectKeys.all)
-        expect(showToast.info).not.toHaveBeenCalled()
-      },
-    )
+      expect(invalidated()).toContainEqual(memberKeys.byProject(P))
+      expect(invalidated()).not.toContainEqual(permissionKeys.myPermissions(P))
+      expect(invalidated()).not.toContainEqual(projectKeys.all)
+      expect(showToast.info).not.toHaveBeenCalled()
+    })
   })
 
   it('ignores a member event that this tab caused (X-Tab-Id echo)', () => {
@@ -239,6 +252,85 @@ describe('useRealtimeUsers', () => {
       act(() => source.fail())
 
       expect(handleUnauthorizedResponse).toHaveBeenCalledWith('/api/users/events')
+    })
+  })
+
+  describe('role events', () => {
+    const roleEvent = (type: string, projectId = P, tabId: string | undefined = OTHER_TAB) => ({
+      type,
+      projectId,
+      roleId: 'r1',
+      userId: 'admin-1',
+      tabId,
+      timestamp: 1,
+    })
+
+    // What a role grants (role.updated, reset to defaults) and where it ranks
+    // (role.reordered) decide what its members may do. The sidebar shows the
+    // project's settings links on every page, so this cannot wait for the
+    // per-project stream that only project pages open.
+    it.each(['role.updated', 'role.created', 'role.deleted', 'role.reordered'])(
+      "%s refetches the user's own permissions in that project",
+      (type) => {
+        const { source, invalidated } = connect()
+
+        act(() => source.emit(roleEvent(type)))
+
+        expect(invalidated()).toContainEqual(permissionKeys.myPermissions(P))
+        expect(invalidated()).toContainEqual(permissionKeys.myPermissions('PUNT'))
+      },
+    )
+
+    it('still refetches own permissions when this tab made the change', () => {
+      // Nothing else updates the editor's own permissions, e.g. an Admin
+      // editing the Admin role. Only the cached role list is skipped as an echo.
+      const { source, invalidated } = connect()
+
+      act(() => source.emit(roleEvent('role.updated', P, getTabId())))
+
+      expect(invalidated()).toEqual([
+        permissionKeys.myPermissions(P),
+        permissionKeys.myPermissions('PUNT'),
+      ])
+    })
+
+    it('leaves the session, the project list and other caches alone', () => {
+      const { source, invalidated } = connect()
+
+      act(() => source.emit(roleEvent('role.updated', 'some-other-project')))
+
+      expect(invalidated()).toEqual([permissionKeys.myPermissions('some-other-project')])
+      expect(updateSession).not.toHaveBeenCalled()
+      expect(showToast.info).not.toHaveBeenCalled()
+    })
+  })
+
+  describe("the current user's system admin flag", () => {
+    it.each([true, false])(
+      'isSystemAdmin: %s refreshes the session and everything derived from it',
+      (isSystemAdmin) => {
+        const { source, invalidated } = connect()
+
+        act(() => source.emit(userEvent(ME, { isSystemAdmin })))
+
+        // The session carries the flag (useIsSystemAdmin, admin navigation)
+        expect(updateSession).toHaveBeenCalledTimes(1)
+        // Promotion adds the user to every project; either way the project list
+        // and the per-project permissions (which include isSystemAdmin) change
+        expect(invalidated()).toContainEqual(projectKeys.all)
+        expect(invalidated()).toContainEqual(['permissions'])
+        expect(signOutToLogin).not.toHaveBeenCalled()
+      },
+    )
+
+    it("does not refresh the session for another user's admin flag", () => {
+      const { source, invalidated } = connect()
+
+      act(() => source.emit(userEvent(SOMEONE_ELSE, { isSystemAdmin: true })))
+
+      expect(updateSession).not.toHaveBeenCalled()
+      expect(invalidated()).not.toContainEqual(projectKeys.all)
+      expect(invalidated()).not.toContainEqual(['permissions'])
     })
   })
 

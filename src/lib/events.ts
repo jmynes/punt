@@ -65,7 +65,8 @@ export type SettingsEventType = 'settings.roles.updated'
 /**
  * Event types for member operations
  */
-export type MemberEventType = 'member.added' | 'member.removed' | 'member.role.updated'
+export type MemberEventType =
+  'member.added' | 'member.removed' | 'member.role.updated' | 'member.overrides.updated'
 
 /**
  * Event types for database operations
@@ -202,7 +203,7 @@ export interface SettingsEvent {
 export interface MemberEvent {
   type: MemberEventType
   memberId: string
-  targetUserId: string // The user whose role changed
+  targetUserId: string // The user whose membership changed
   projectId: string
   userId: string // The user who made the change
   tabId?: string // Optional tab ID for self-skip
@@ -228,6 +229,21 @@ export interface DatabaseEvent {
   timestamp: number
 }
 
+/**
+ * Which of a user's open event streams to close:
+ *   - 'all': every stream (the session is no longer valid)
+ *   - 'projects': every per-project stream (project access must be re-checked)
+ *   - { projectId }: the streams of one project (the user left that project)
+ */
+export type StreamScope = 'all' | 'projects' | { projectId: string }
+
+/** An open SSE response, findable by the user it was opened for. */
+interface OpenStream {
+  userId: string
+  projectId?: string // Set for per-project streams only
+  close: () => void
+}
+
 // Global channel for project-level events (visible to all authenticated users)
 const PROJECTS_GLOBAL_CHANNEL = 'projects:global'
 // Global channel for user profile events (visible to all authenticated users)
@@ -240,6 +256,8 @@ const SETTINGS_GLOBAL_CHANNEL = 'settings:global'
 const MEMBERS_GLOBAL_CHANNEL = 'members:global'
 // Global channel for database events (visible to all authenticated users)
 const DATABASE_GLOBAL_CHANNEL = 'database:global'
+// Global channel for role events (visible to all authenticated users)
+const ROLES_GLOBAL_CHANNEL = 'roles:global'
 
 /**
  * Event emitter for real-time updates
@@ -249,6 +267,7 @@ const DATABASE_GLOBAL_CHANNEL = 'database:global'
 class ProjectEventEmitter extends EventEmitter {
   private userConnectionCounts: Map<string, number> = new Map()
   private projectConnectionCounts: Map<string, number> = new Map()
+  private openStreams: Set<OpenStream> = new Set()
 
   constructor() {
     super()
@@ -294,6 +313,53 @@ class ProjectEventEmitter extends EventEmitter {
   }
 
   /**
+   * Register an open event stream so it can be closed when its user loses
+   * access (see `closeUserStreams`). `close` must stop delivery synchronously
+   * and be safe to call more than once. Returns an unregister function.
+   */
+  registerStream(stream: OpenStream): () => void {
+    this.openStreams.add(stream)
+    return () => {
+      this.openStreams.delete(stream)
+    }
+  }
+
+  /**
+   * Close a user's open event streams. Access is only checked when a stream is
+   * opened, so anything that takes access away has to end the streams that
+   * were opened under it; a client that still has access simply reconnects and
+   * is checked again. Returns the number of streams closed.
+   */
+  closeUserStreams(userId: string, scope: StreamScope = 'all'): number {
+    let closed = 0
+    // Copy first: close() unregisters the stream from the set being walked
+    for (const stream of [...this.openStreams]) {
+      if (stream.userId !== userId) continue
+      if (scope === 'projects' && stream.projectId === undefined) continue
+      if (typeof scope === 'object' && stream.projectId !== scope.projectId) continue
+      this.openStreams.delete(stream)
+      try {
+        stream.close()
+      } catch {
+        // One stream failing to close must not keep the others open
+      }
+      closed++
+    }
+    return closed
+  }
+
+  /**
+   * Number of open streams registered for a user
+   */
+  getUserStreamCount(userId: string): number {
+    let count = 0
+    for (const stream of this.openStreams) {
+      if (stream.userId === userId) count++
+    }
+    return count
+  }
+
+  /**
    * Emit a ticket event to all subscribers of a project
    */
   emitTicketEvent(event: TicketEvent) {
@@ -308,10 +374,23 @@ class ProjectEventEmitter extends EventEmitter {
   }
 
   /**
-   * Emit a role event to all subscribers of a project
+   * Emit a role event to all subscribers of a project, and on the global role
+   * channel: what a role grants decides what its members may do, and their
+   * tabs must hear of it on any page (the user stream carries it), not only on
+   * the project pages that hold the project stream open.
    */
   emitRoleEvent(event: RoleEvent) {
     this.emit(`project:${event.projectId}`, event)
+    this.emit(ROLES_GLOBAL_CHANNEL, event)
+  }
+
+  /**
+   * Subscribe to role events of every project (global channel)
+   * Returns an unsubscribe function
+   */
+  subscribeToRoles(callback: (event: RoleEvent) => void): () => void {
+    this.on(ROLES_GLOBAL_CHANNEL, callback)
+    return () => this.off(ROLES_GLOBAL_CHANNEL, callback)
   }
 
   /**
@@ -375,7 +454,17 @@ class ProjectEventEmitter extends EventEmitter {
    * Emit a user profile event to all subscribers (global channel)
    */
   emitUserEvent(event: UserEvent) {
+    // Deliver first, so the user's own tabs still get the notice that tells
+    // them to sign out; then end what that user was streaming.
     this.emit(USERS_GLOBAL_CHANNEL, event)
+    if (event.changes?.sessionInvalidated || event.changes?.isActive === false) {
+      // Disabled, deleted or password changed: no stream of theirs may go on
+      this.closeUserStreams(event.userId, 'all')
+    } else if (event.changes?.isSystemAdmin === false) {
+      // System admins can open any project's stream. After a demotion the
+      // per-project streams reconnect and membership is checked again.
+      this.closeUserStreams(event.userId, 'projects')
+    }
   }
 
   /**
@@ -452,6 +541,11 @@ class ProjectEventEmitter extends EventEmitter {
    */
   emitMemberEvent(event: MemberEvent) {
     this.emit(MEMBERS_GLOBAL_CHANNEL, event)
+    if (event.type === 'member.removed') {
+      // The removed user must stop receiving that project's events now, not
+      // when their tab happens to close
+      this.closeUserStreams(event.targetUserId, { projectId: event.projectId })
+    }
   }
 
   /**

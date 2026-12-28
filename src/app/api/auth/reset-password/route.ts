@@ -9,6 +9,7 @@ import {
 } from '@/lib/api-utils'
 import { db } from '@/lib/db'
 import { hashToken, isTokenExpired } from '@/lib/email'
+import { projectEvents } from '@/lib/events'
 import { hashPassword, validatePasswordStrength } from '@/lib/password'
 import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
 
@@ -165,6 +166,15 @@ export async function POST(request: Request) {
         },
       }),
     ])
+
+    // passwordChangedAt rejects every session the user had. Tell their open
+    // tabs to sign out; emitting this also ends the event streams they hold open.
+    projectEvents.emitUserEvent({
+      type: 'user.updated',
+      userId: resetToken.userId,
+      timestamp: Date.now(),
+      changes: { sessionInvalidated: true },
+    })
 
     return NextResponse.json({
       message: 'Password has been reset successfully',

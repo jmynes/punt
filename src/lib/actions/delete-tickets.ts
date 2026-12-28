@@ -108,7 +108,7 @@ async function fetchActivitiesForTicket(
 ): Promise<ActivityForRestore[]> {
   try {
     // Fetch all activities (no pagination limit for restore)
-    const res = await fetch(
+    const res = await apiFetch(
       `/api/projects/${projectId}/tickets/${ticketId}/activity?limit=1000&type=activity`,
     )
     if (!res.ok) return []
@@ -264,7 +264,7 @@ export async function restoreCommentsAndLinks(
   // before restoring original activities with their correct timestamps
   if (activityIdsToDelete && activityIdsToDelete.length > 0) {
     try {
-      const deleteRes = await fetch(
+      const deleteRes = await apiFetch(
         `/api/projects/${projectId}/tickets/${serverTicketId}/activity/batch-delete`,
         {
           method: 'POST',
@@ -284,7 +284,7 @@ export async function restoreCommentsAndLinks(
   const activitiesToRestore = activities ?? []
   if (activitiesToRestore.length > 0) {
     try {
-      const restoreRes = await fetch(
+      const restoreRes = await apiFetch(
         `/api/projects/${projectId}/tickets/${serverTicketId}/activity/restore`,
         {
           method: 'POST',

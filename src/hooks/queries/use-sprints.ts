@@ -1,6 +1,6 @@
 'use client'
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ticketKeys } from '@/hooks/queries/use-tickets'
 import { getTabId } from '@/hooks/use-realtime'
 import { getDataProvider } from '@/lib/data-provider'
@@ -106,6 +106,18 @@ export function useNextSprintNumber(projectId: string, enabled = true) {
 }
 
 /**
+ * Refetch the project's tickets after a change to one of its sprints.
+ *
+ * Every ticket embeds its sprint's name, status and dates (the Sprint column,
+ * the sprint filter, PQL), and deleting a sprint moves its tickets. Other tabs
+ * refetch when the sprint event arrives (see useRealtime); the tab that made
+ * the change skips its own events, so its mutations refetch here.
+ */
+function invalidateTicketsOfSprint(queryClient: QueryClient, projectId: string) {
+  queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(projectId) })
+}
+
+/**
  * Create a new sprint
  */
 export function useCreateSprint(projectId: string) {
@@ -174,6 +186,7 @@ export function useUpdateSprint(projectId: string) {
       queryClient.invalidateQueries({ queryKey: sprintKeys.byProject(projectId) })
       queryClient.invalidateQueries({ queryKey: sprintKeys.detail(projectId, sprintId) })
       queryClient.invalidateQueries({ queryKey: sprintKeys.active(projectId) })
+      invalidateTicketsOfSprint(queryClient, projectId)
     },
     onError: (err) => {
       showToast.error(err.message)
@@ -196,6 +209,9 @@ export function useDeleteSprint(projectId: string) {
     onSuccess: () => {
       showToast.success('Sprint deleted')
       queryClient.invalidateQueries({ queryKey: sprintKeys.byProject(projectId) })
+      queryClient.invalidateQueries({ queryKey: sprintKeys.active(projectId) })
+      // The deleted sprint's tickets went to the backlog
+      invalidateTicketsOfSprint(queryClient, projectId)
     },
     onError: (err) => {
       showToast.error(err.message)
@@ -230,6 +246,7 @@ export function useStartSprint(projectId: string) {
       showToast.success('Sprint started')
       queryClient.invalidateQueries({ queryKey: sprintKeys.byProject(projectId) })
       queryClient.invalidateQueries({ queryKey: sprintKeys.active(projectId) })
+      invalidateTicketsOfSprint(queryClient, projectId)
     },
     onError: (err) => {
       showToast.error(err.message)
@@ -312,6 +329,7 @@ export function useReopenSprint(projectId: string) {
       showToast.success('Sprint reopened')
       queryClient.invalidateQueries({ queryKey: sprintKeys.byProject(projectId) })
       queryClient.invalidateQueries({ queryKey: sprintKeys.active(projectId) })
+      invalidateTicketsOfSprint(queryClient, projectId)
     },
     onError: (err) => {
       showToast.error(err.message)
@@ -357,6 +375,7 @@ export function useExtendSprint(projectId: string) {
       showToast.success(`Sprint extended until ${endDateStr}`)
       queryClient.invalidateQueries({ queryKey: sprintKeys.byProject(projectId) })
       queryClient.invalidateQueries({ queryKey: sprintKeys.active(projectId) })
+      invalidateTicketsOfSprint(queryClient, projectId)
     },
     onError: (err) => {
       showToast.error(err.message)

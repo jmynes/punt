@@ -141,7 +141,7 @@ export function useRemoveAttachment() {
       attachmentId: string
     }) => {
       if (isDemoMode()) return {}
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/projects/${projectId}/tickets/${ticketId}/attachments/${attachmentId}`,
         {
           method: 'DELETE',

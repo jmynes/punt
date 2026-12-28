@@ -1,75 +1,26 @@
 import { requireAuth } from '@/lib/auth-helpers'
-import { type DatabaseEvent, type ProjectEvent, projectEvents } from '@/lib/events'
+import { projectEvents } from '@/lib/events'
+import { createEventStreamResponse } from '@/lib/sse-stream'
 
 /**
  * GET /api/projects/events - Server-Sent Events endpoint for project list changes
  * Streams real-time project create/update/delete events to connected clients
  * Requires authentication (any authenticated user can listen)
+ * The stream ends when the user's session is invalidated (see sse-stream.ts)
  */
 export async function GET(request: Request) {
   try {
     const user = await requireAuth()
 
-    const encoder = new TextEncoder()
-
-    const stream = new ReadableStream({
-      start(controller) {
-        // Send initial connection event
-        controller.enqueue(
-          encoder.encode(`data: ${JSON.stringify({ type: 'connected', userId: user.id })}\n\n`),
-        )
-
-        // Subscribe to global project events
-        const handleProjectEvent = (event: ProjectEvent) => {
-          try {
-            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
-          } catch {
-            // Stream may be closed, ignore
-          }
-        }
-
-        // Subscribe to database events (wipe operations)
-        const handleDatabaseEvent = (event: DatabaseEvent) => {
-          try {
-            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
-          } catch {
-            // Stream may be closed, ignore
-          }
-        }
-
-        const unsubscribeProjects = projectEvents.subscribeToProjects(handleProjectEvent)
-        const unsubscribeDatabase = projectEvents.subscribeToDatabase(handleDatabaseEvent)
-
-        // Send keepalive comment every 30 seconds to prevent timeout
-        const keepaliveInterval = setInterval(() => {
-          try {
-            controller.enqueue(encoder.encode(`: keepalive\n\n`))
-          } catch {
-            // Stream may be closed, ignore
-          }
-        }, 30000)
-
-        // Cleanup on client disconnect
-        request.signal.addEventListener('abort', () => {
-          unsubscribeProjects()
-          unsubscribeDatabase()
-          clearInterval(keepaliveInterval)
-          try {
-            controller.close()
-          } catch {
-            // Already closed
-          }
-        })
-      },
-    })
-
-    return new Response(stream, {
-      headers: {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache, no-transform',
-        Connection: 'keep-alive',
-        'X-Accel-Buffering': 'no', // Disable nginx buffering
-      },
+    return createEventStreamResponse({
+      request,
+      userId: user.id,
+      connected: { type: 'connected', userId: user.id },
+      // Global project events and database events (wipe operations)
+      subscribe: (send) => [
+        projectEvents.subscribeToProjects(send),
+        projectEvents.subscribeToDatabase(send),
+      ],
     })
   } catch (error) {
     if (error instanceof Error) {

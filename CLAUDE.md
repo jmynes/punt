@@ -134,8 +134,9 @@ Events are broadcast via Server-Sent Events for multi-tab/multi-user sync.
 - `sprint.created`, `sprint.updated`, `sprint.started`, `sprint.completed`, `sprint.reopened`, `sprint.deleted` - All but `sprint.created` also refetch tickets (tickets move between sprints server-side and embed their sprint's name/status)
 - `column.created`, `column.updated`, `column.deleted`, `column.reordered` - Board column changes (`column.deleted` also refetches tickets, which move to another column)
 - `project.created`, `project.updated`, `project.deleted`
-- `member.added`, `member.removed`, `member.role.updated` - Project membership changes. When the target is the current user, their own permissions and project list are refetched; a removed member is redirected off the project pages
-- `user.updated` - `isActive: false` or `sessionInvalidated` for the current user signs that tab out
+- `role.created`, `role.updated`, `role.deleted`, `role.reordered` - Role changes. Sent on the project stream (role list) and on the user stream, where every tab refetches the current user's own permissions in that project
+- `member.added`, `member.removed`, `member.role.updated`, `member.overrides.updated` - Project membership changes (`member.overrides.updated`: per-member permission overrides). When the target is the current user, their own permissions and project list are refetched; a removed member is redirected off the project pages
+- `user.updated` - `isActive: false` or `sessionInvalidated` for the current user signs that tab out; `isSystemAdmin` for the current user refreshes the session, project list and permissions
 - `branding.updated` - Logo/app name changes
 - `database.wiped` - Full database wipe or import (forces sign out on all tabs)
 - `database.projects.wiped` - All projects wiped (invalidates all queries)
@@ -144,6 +145,8 @@ Events are broadcast via Server-Sent Events for multi-tab/multi-user sync.
 - `src/lib/events.ts` - In-memory event emitter with `subscribeToProject()`, `emitTicketEvent()`, `emitProjectEvent()`, `emitLabelEvent()`, `emitSprintEvent()`, `emitColumnEvent()`, `emitMemberEvent()`, `emitDatabaseEvent()`
 - `src/hooks/use-realtime.ts` (per-project stream), `src/hooks/use-realtime-projects.ts` (project list), `src/hooks/use-realtime-users.ts` (users, members, branding) - Client handlers
 - `src/lib/session-expiry.ts` - Rejected-session handling: `apiFetch` reports every 401 to `handleUnauthorizedResponse()`, which checks `/api/auth/session` and, if the session is really gone, signs out and redirects to `/login?callbackUrl=<current path>` (a 401 for a wrong confirmation password leaves the session alone). `signOutToLogin()` is the shared exit for the SSE notices above and for a session that comes back without a user (`RealtimeUsersProvider`)
+- `src/lib/sse-stream.ts` - `createEventStreamResponse()`, the SSE response shared by the three events routes; registers each stream under its user (and project) so it can be closed
+- Access is checked when a stream opens, so whatever takes access away also ends the streams opened under it: `emitMemberEvent()` closes the removed user's streams for that project on `member.removed`; `emitUserEvent()` closes all of a user's streams on `sessionInvalidated` or `isActive: false`, and their project streams on `isSystemAdmin: false`. A route that disables, deletes or signs out a user must emit `user.updated` with `changes: { sessionInvalidated: true }`
 - Events include `tabId` (via `X-Tab-Id` header) to skip echoing back to originating client
 - 30-second keepalive comments prevent connection timeout
 - `X-Accel-Buffering: no` header disables nginx buffering
@@ -296,8 +299,9 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 | `src/lib/api-utils.ts` | API response helpers (`handleApiError`, `validationError`, `notFoundError`), unique-constraint races (`isUniqueConstraintError`, `uniqueConflictToNull`) |
 | `src/lib/api-errors.ts` | Typed errors thrown by the auth helpers (`UnauthorizedError` 401, `ForbiddenError` 403, `NotFoundError` 404); `handleApiError` maps them |
 | `src/lib/temp-id.ts` | Optimistic placeholder ids: `isTempId()`, `areServerIds()` for a query's `enabled` |
-| `src/lib/base-path.ts` | Subpath deployment support: `withBasePath()`, `apiFetch()` (also reports 401s, see `setUnauthorizedListener()`), `assetUrl()` |
-| `src/lib/session-expiry.ts` | `handleUnauthorizedResponse()`, `signOutToLogin()`: send a tab whose session was rejected to the login page |
+| `src/lib/base-path.ts` | Subpath deployment support: `withBasePath()`, `apiFetch()` (also reports 401s, see `setUnauthorizedListener()`), `assetUrl()`. Client code must reach the API through `apiFetch()`, never a bare `fetch()` (enforced by `src/__tests__/no-bare-fetch.test.ts`) |
+| `src/lib/session-expiry.ts` | `handleUnauthorizedResponse()`, `signOutToLogin()`: send a tab whose session was rejected to the login page. `logOut()`: user-initiated sign-out |
+| `src/lib/project-cache.ts` | `pruneProjectCaches()` / `clearProjectCaches()`: drop project data persisted in localStorage when a project leaves the user's list (`useProjects`) or the session ends |
 | `src/lib/prisma-selects.ts` | Shared select clauses, `transformTicket()` |
 | `src/lib/project-visibility.ts` | `visibleProjectsWhere(user)`: Prisma filter for the projects a user can see (members; system admins see all). Use it for any query that reads across projects |
 | `src/lib/upload-content.ts` | `checkUploadContent()`: attachment content must match its declared MIME type; returns the type to store the file as |

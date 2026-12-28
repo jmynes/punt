@@ -188,6 +188,29 @@ punt.example.com {
 
 Caddy automatically handles HTTPS and headers.
 
+### HTTP/2 and Real-Time Connections
+
+PUNT keeps its pages in sync over Server-Sent Events. Every open tab holds
+long-lived connections for this: two on any page (user events and the project
+list) and a third on project pages (board, backlog, sprints, a ticket, project
+settings).
+
+Browsers allow only **six HTTP/1.1 connections per host**, shared by all tabs.
+Two project tabs already use all six, and from then on every other request in
+any tab (page loads, saves, a third tab) waits until a tab is closed. HTTP/2
+carries all requests of a host over one connection, so the limit does not apply.
+
+Browsers only speak HTTP/2 over HTTPS, so serve PUNT through a reverse proxy
+that terminates TLS with HTTP/2 enabled. The hop from the proxy to PUNT can stay
+HTTP/1.1.
+
+- **Caddy** enables HTTP/2 (and HTTP/3) by default.
+- **nginx**: add `http2 on;` to the HTTPS server block (nginx 1.25.1 or later;
+  on older versions use `listen 443 ssl http2;`).
+
+Opening PUNT directly at `http://host:3000` is HTTP/1.1 and is fine for trying
+it out in a single tab.
+
 ## Security Checklist
 
 Before deploying to production:

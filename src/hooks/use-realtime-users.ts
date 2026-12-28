@@ -1,6 +1,6 @@
 'use client'
 
-import { useQueryClient } from '@tanstack/react-query'
+import { type QueryClient, useQueryClient } from '@tanstack/react-query'
 import { useSession } from 'next-auth/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { brandingKeys } from '@/hooks/queries/use-branding'
@@ -11,7 +11,14 @@ import { permissionKeys } from '@/hooks/use-permissions'
 import { getTabId } from '@/hooks/use-realtime'
 import { withBasePath } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
-import type { AgentEvent, BrandingEvent, MemberEvent, SettingsEvent, UserEvent } from '@/lib/events'
+import type {
+  AgentEvent,
+  BrandingEvent,
+  MemberEvent,
+  RoleEvent,
+  SettingsEvent,
+  UserEvent,
+} from '@/lib/events'
 import { handleUnauthorizedResponse, signOutToLogin } from '@/lib/session-expiry'
 import { showToast } from '@/lib/toast'
 import { useProjectsStore } from '@/stores/projects-store'
@@ -23,6 +30,9 @@ const RECONNECT_BACKOFF_MULTIPLIER = 2
 
 const USERS_EVENTS_PATH = '/api/users/events'
 
+// Prefix of every permissionKeys.myPermissions(projectId) query
+const ALL_PERMISSIONS_KEY = ['permissions'] as const
+
 export type RealtimeStatus = 'connecting' | 'connected' | 'disconnected' | 'error'
 
 interface ConnectedEvent {
@@ -31,7 +41,19 @@ interface ConnectedEvent {
 }
 
 type SSEEvent =
-  UserEvent | BrandingEvent | SettingsEvent | MemberEvent | AgentEvent | ConnectedEvent
+  UserEvent | BrandingEvent | SettingsEvent | MemberEvent | RoleEvent | AgentEvent | ConnectedEvent
+
+/**
+ * Refetch what the current user may do in a project. Views key that query by
+ * project id or, before the project list has loaded, by project key.
+ */
+function invalidateMyPermissions(queryClient: QueryClient, projectId: string) {
+  queryClient.invalidateQueries({ queryKey: permissionKeys.myPermissions(projectId) })
+  const project = useProjectsStore.getState().getProject(projectId)
+  if (project) {
+    queryClient.invalidateQueries({ queryKey: permissionKeys.myPermissions(project.key) })
+  }
+}
 
 /**
  * Hook for real-time user profile synchronization via Server-Sent Events
@@ -101,17 +123,47 @@ export function useRealtimeUsers(enabled = true): RealtimeStatus {
           return
         }
 
+        // Role events: what a role grants (or where it ranks) decides what its
+        // members may do. Refetch the current user's own permissions in that
+        // project, on whatever page this tab is (the sidebar shows the project's
+        // settings links everywhere). This also runs for the tab that made the
+        // change: nothing else updates the editor's own permissions, and the
+        // role list itself is handled by the project stream (useRealtime).
+        if (
+          data.type === 'role.created' ||
+          data.type === 'role.updated' ||
+          data.type === 'role.deleted' ||
+          data.type === 'role.reordered'
+        ) {
+          invalidateMyPermissions(queryClient, data.projectId)
+          return
+        }
+
         // Skip events from this tab (already handled optimistically)
         if (data.tabId && data.tabId === tabId) return
 
         // Handle user profile updates
         if (data.type === 'user.updated') {
-          // Only refresh session if the update is for the current user
-          // (Admin status changes for other users don't need session refresh)
-          // Note: We don't have access to current user ID here, so we only
-          // refresh session for profile changes (name, avatar) not admin status
-          if (data.changes?.name !== undefined || data.changes?.avatar !== undefined) {
+          // The current user's own system admin flag changed. The session carries
+          // it (admin navigation, useIsSystemAdmin), so the session is refreshed.
+          const ownAdminFlagChanged =
+            currentUserId === data.userId && data.changes?.isSystemAdmin !== undefined
+
+          // Profile changes (name, avatar) are refreshed for any user's event
+          if (
+            data.changes?.name !== undefined ||
+            data.changes?.avatar !== undefined ||
+            ownAdminFlagChanged
+          ) {
             updateSession()
+          }
+
+          // A promotion also adds the user to every project, and each project's
+          // permissions answer includes the flag: refetch the project list and
+          // the user's permissions in every project.
+          if (ownAdminFlagChanged) {
+            queryClient.invalidateQueries({ queryKey: projectKeys.all })
+            queryClient.invalidateQueries({ queryKey: ALL_PERMISSIONS_KEY })
           }
 
           // Notify MCP tab of key changes via DOM event
@@ -195,11 +247,12 @@ export function useRealtimeUsers(enabled = true): RealtimeStatus {
           queryClient.invalidateQueries({ queryKey: ['admin', 'settings', 'roles'] })
         }
 
-        // Handle member events (added, removed, role updated)
+        // Handle member events (added, removed, role or overrides updated)
         if (
           data.type === 'member.added' ||
           data.type === 'member.removed' ||
-          data.type === 'member.role.updated'
+          data.type === 'member.role.updated' ||
+          data.type === 'member.overrides.updated'
         ) {
           // Invalidate the user details query if viewing that user's profile
           queryClient.invalidateQueries({ queryKey: ['admin', 'users', data.targetUserId] })
@@ -216,16 +269,12 @@ export function useRealtimeUsers(enabled = true): RealtimeStatus {
           // their project is gone from the list, as they do when it is deleted.
           if (data.targetUserId === currentUserId) {
             const project = useProjectsStore.getState().getProject(data.projectId)
-            queryClient.invalidateQueries({
-              queryKey: permissionKeys.myPermissions(data.projectId),
-            })
-            if (project) {
-              // Some views key the query by project key before the list has loaded
-              queryClient.invalidateQueries({
-                queryKey: permissionKeys.myPermissions(project.key),
-              })
+            invalidateMyPermissions(queryClient, data.projectId)
+            // Overrides only change permissions; the rest changes the project
+            // list too (membership, or the role shown with each project)
+            if (data.type !== 'member.overrides.updated') {
+              queryClient.invalidateQueries({ queryKey: projectKeys.all })
             }
-            queryClient.invalidateQueries({ queryKey: projectKeys.all })
 
             // Tell a removed member why they are leaving the page. A deleted project
             // takes its memberships with it; that is not a removal.

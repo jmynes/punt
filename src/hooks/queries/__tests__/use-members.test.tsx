@@ -173,13 +173,20 @@ describe('useAvailableUsers', () => {
     expect(result.current.data).toEqual([])
   })
 
-  it('fetches with a search param in production', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(ok([{ id: 'u3', name: 'U3' }]))
-    vi.stubGlobal('fetch', fetchMock)
-    const { result } = renderHook(() => useAvailableUsers(P, 'alice'), { wrapper })
+  it('fetches with a search param in production, through apiFetch', async () => {
+    mockApiFetch.mockResolvedValue(ok([{ id: 'u3', name: 'U3' }]))
+    const { result } = renderHook(() => useAvailableUsers(P, 'alice & bob'), { wrapper })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    const calledUrl = String(fetchMock.mock.calls[0][0])
-    expect(calledUrl).toContain(`/api/projects/${P}/available-users`)
-    expect(calledUrl).toContain('search=alice')
+    // An app-relative path: apiFetch adds the base path, so it must not be in here
+    expect(mockApiFetch).toHaveBeenCalledWith(
+      `/api/projects/${P}/available-users?search=alice+%26+bob`,
+    )
+  })
+
+  it('fetches without a query string when there is no search', async () => {
+    mockApiFetch.mockResolvedValue(ok([]))
+    const { result } = renderHook(() => useAvailableUsers(P), { wrapper })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(mockApiFetch).toHaveBeenCalledWith(`/api/projects/${P}/available-users`)
   })
 })
