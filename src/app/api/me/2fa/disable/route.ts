@@ -8,12 +8,7 @@ import { isDemoMode } from '@/lib/demo/demo-config'
 import { projectEvents } from '@/lib/events'
 import { verifyPassword } from '@/lib/password'
 import { consumeRateLimit } from '@/lib/rate-limit'
-import {
-  decryptTotpSecret,
-  markRecoveryCodeUsed,
-  verifyRecoveryCode,
-  verifyTotpToken,
-} from '@/lib/totp'
+import { verifyAndConsumeSecondFactor } from '@/lib/second-factor'
 
 const disableSchema = z.object({
   password: z.string().min(1, 'Password is required'),
@@ -49,7 +44,7 @@ export async function POST(request: Request) {
     // Verify the user's password
     const user = await db.user.findUnique({
       where: { id: currentUser.id },
-      select: { passwordHash: true, totpEnabled: true, totpSecret: true, totpRecoveryCodes: true },
+      select: { passwordHash: true, totpEnabled: true },
     })
 
     if (!user?.passwordHash) {
@@ -71,33 +66,21 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Incorrect password' }, { status: 401 })
     }
 
-    // Try TOTP code first, then fall back to recovery code
-    let isValid = false
-
-    if (user.totpSecret) {
-      try {
-        const secret = decryptTotpSecret(user.totpSecret)
-        isValid = verifyTotpToken(totpCode, secret)
-      } catch {
-        // Not a valid TOTP token (e.g. wrong length), will try recovery code
-      }
-    }
-
-    if (!isValid && user.totpRecoveryCodes) {
-      const recoveryIndex = await verifyRecoveryCode(totpCode, user.totpRecoveryCodes)
-      if (recoveryIndex >= 0) {
-        // Mark recovery code as used before disabling (in case disable fails)
-        const updatedCodes = markRecoveryCodeUsed(user.totpRecoveryCodes, recoveryIndex)
-        await db.user.update({
-          where: { id: currentUser.id },
-          data: { totpRecoveryCodes: updatedCodes },
-        })
-        isValid = true
-      }
-    }
-
-    if (!isValid) {
-      return NextResponse.json({ error: 'Invalid two-factor authentication code' }, { status: 401 })
+    // The form does not say which kind of code it sends: it is tried as an
+    // authenticator code first, then as a recovery code. Verifying a code and
+    // using it up is one atomic step, shared by every route: one code
+    // authorises one request (see second-factor.ts)
+    const secondFactor = await verifyAndConsumeSecondFactor(currentUser.id, totpCode, 'either')
+    if (!secondFactor.ok) {
+      return NextResponse.json(
+        {
+          error:
+            secondFactor.reason === 'replayed'
+              ? 'This code was already used. Please wait for a new code.'
+              : 'Invalid two-factor authentication code',
+        },
+        { status: 401 },
+      )
     }
 
     // Disable 2FA and clear all TOTP data

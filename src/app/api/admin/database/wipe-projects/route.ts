@@ -14,12 +14,7 @@ import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { verifyPassword } from '@/lib/password'
-import {
-  decryptTotpSecret,
-  markRecoveryCodeUsed,
-  verifyRecoveryCode,
-  verifyTotpToken,
-} from '@/lib/totp'
+import { reauthSecondFactorError, verifyAndConsumeSecondFactor } from '@/lib/second-factor'
 
 const WipeProjectsRequestSchema = z.object({
   // Current admin's password for verification
@@ -43,7 +38,6 @@ async function verifyReauth(
       passwordHash: true,
       totpEnabled: true,
       totpSecret: true,
-      totpRecoveryCodes: true,
     },
   })
 
@@ -62,30 +56,15 @@ async function verifyReauth(
       return NextResponse.json({ error: '2FA code required', requires2fa: true }, { status: 401 })
     }
 
-    if (isRecoveryCode) {
-      // Verify recovery code
-      if (!user.totpRecoveryCodes) {
-        return NextResponse.json({ error: 'No recovery codes available' }, { status: 401 })
-      }
-
-      const codeIndex = await verifyRecoveryCode(totpCode, user.totpRecoveryCodes)
-      if (codeIndex === -1) {
-        return NextResponse.json({ error: 'Invalid recovery code' }, { status: 401 })
-      }
-
-      // Mark recovery code as used
-      const updatedCodes = markRecoveryCodeUsed(user.totpRecoveryCodes, codeIndex)
-      await db.user.update({
-        where: { id: userId },
-        data: { totpRecoveryCodes: updatedCodes },
-      })
-    } else {
-      // Verify TOTP code
-      const secret = decryptTotpSecret(user.totpSecret)
-      const isValidTotp = verifyTotpToken(totpCode, secret)
-      if (!isValidTotp) {
-        return NextResponse.json({ error: 'Invalid 2FA code' }, { status: 401 })
-      }
+    // Verifying a code and using it up is one atomic step, shared by every
+    // route: one code authorises one request (see second-factor.ts)
+    const secondFactor = await verifyAndConsumeSecondFactor(
+      userId,
+      totpCode,
+      isRecoveryCode ? 'recovery' : 'totp',
+    )
+    if (!secondFactor.ok) {
+      return reauthSecondFactorError(secondFactor)
     }
   }
 

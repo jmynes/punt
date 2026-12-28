@@ -24,12 +24,18 @@ type Callbacks = NonNullable<NextAuthConfig['callbacks']>
 const captured = vi.hoisted(() => ({ config: undefined as unknown }))
 
 // Capture the config auth.ts passes to NextAuth() so its callbacks can be called directly
-vi.mock('next-auth', () => ({
-  default: (config: unknown) => {
-    captured.config = config
-    return { handlers: {}, auth: vi.fn(), signIn: vi.fn(), signOut: vi.fn() }
-  },
-}))
+vi.mock('next-auth', () => {
+  class CredentialsSignin extends Error {
+    code = 'credentials'
+  }
+  return {
+    CredentialsSignin,
+    default: (config: unknown) => {
+      captured.config = config
+      return { handlers: {}, auth: vi.fn(), signIn: vi.fn(), signOut: vi.fn() }
+    },
+  }
+})
 
 vi.mock('@/lib/db', () => ({
   db: {
@@ -318,6 +324,123 @@ describe('session invalidation (PUNT-445)', () => {
 
       advance(1000)
       expect((await apiRequest(cookie)).userId).toBeNull()
+    })
+  })
+
+  describe('the passwordChangedAt a sign-in was verified against (PUNT-452)', () => {
+    /**
+     * Sign in the way authorize() reports it since PUNT-452: the user carries
+     * the passwordChangedAt of the row whose password hash was checked (0 for
+     * "never changed"). `signIn()` above, without it, is a token from before.
+     */
+    async function signInVerifiedAgainst(passwordChangedAt: Date | null): Promise<JWT> {
+      const jwt = callbacks().jwt as unknown as (params: {
+        token: JWT
+        user: { id: string; name: string; email: string | null; passwordChangedAt: number }
+        trigger: 'signIn'
+      }) => Promise<JWT | null>
+      const token = await jwt({
+        token: { name: 'Test User', email: null, sub: USER_ID },
+        user: {
+          id: USER_ID,
+          name: 'Test User',
+          email: null,
+          passwordChangedAt: passwordChangedAt?.getTime() ?? 0,
+        },
+        trigger: 'signIn',
+      })
+      if (!token) throw new Error('sign-in did not produce a token')
+      return reissue(token)
+    }
+
+    function currentPasswordChangedAt() {
+      if (!dbUser) throw new Error('no user')
+      return dbUser.passwordChangedAt
+    }
+
+    it('rejects a sign-in that a password change overtook, although it is stamped later than the change', async () => {
+      // authorize() checked the old password...
+      const verifiedAgainst = currentPasswordChangedAt()
+      // ...the change committed...
+      advance(5)
+      changePassword()
+      // ...and then the session was built.
+      advance(5)
+      let cookie = await signInVerifiedAgainst(verifiedAgainst)
+
+      expect(cookie.signedInAt).toBeGreaterThan(currentPasswordChangedAt()?.getTime() as number)
+      expect(cookie).toMatchObject({ invalidated: true })
+      for (let request = 1; request <= 4; request++) {
+        advance(1000)
+        const next = await apiRequest(cookie)
+        expect(next.userId, `request ${request}`).toBeNull()
+        cookie = next.cookie
+      }
+    })
+
+    it('rejects an overtaken sign-in for a user who had changed their password before', async () => {
+      changePassword()
+      advance(60_000)
+      const verifiedAgainst = currentPasswordChangedAt()
+      advance(5)
+      changePassword()
+      advance(5)
+
+      const cookie = await signInVerifiedAgainst(verifiedAgainst)
+
+      expect((await apiRequest(cookie)).userId).toBeNull()
+    })
+
+    it('keeps a session that was verified against the current password', async () => {
+      let neverChanged = await signInVerifiedAgainst(currentPasswordChangedAt())
+      for (let request = 1; request <= 3; request++) {
+        advance(1000)
+        const next = await apiRequest(neverChanged)
+        expect(next.userId, `request ${request}`).toBe(USER_ID)
+        neverChanged = next.cookie
+      }
+
+      changePassword()
+      advance(1000)
+      let afterChange = await signInVerifiedAgainst(currentPasswordChangedAt())
+      for (let request = 1; request <= 3; request++) {
+        advance(1000)
+        const next = await apiRequest(afterChange)
+        expect(next.userId, `request ${request}`).toBe(USER_ID)
+        afterChange = next.cookie
+      }
+      // The older session went with the change
+      expect((await apiRequest(neverChanged)).userId).toBeNull()
+    })
+
+    it('rejects the session for good once the password changes', async () => {
+      let cookie = await signInVerifiedAgainst(currentPasswordChangedAt())
+
+      advance(2000)
+      changePassword()
+
+      for (let request = 1; request <= 4; request++) {
+        advance(1000)
+        const next = await apiRequest(cookie)
+        expect(next.userId, `request ${request}`).toBeNull()
+        cookie = next.cookie
+      }
+    })
+
+    it('carries the claim through re-issued cookies and the session endpoint', async () => {
+      changePassword()
+      const changedAt = currentPasswordChangedAt()?.getTime()
+      advance(1000)
+      let cookie = await signInVerifiedAgainst(currentPasswordChangedAt())
+      expect(cookie.passwordChangedAt).toBe(changedAt)
+
+      advance(5000)
+      cookie = (await apiRequest(cookie)).cookie
+      advance(5000)
+      const refreshed = await sessionEndpointRequest(cookie)
+
+      expect(refreshed.userId).toBe(USER_ID)
+      expect(refreshed.cookie?.passwordChangedAt).toBe(changedAt)
     })
   })
 

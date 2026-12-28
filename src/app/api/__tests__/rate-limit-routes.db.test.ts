@@ -8,7 +8,7 @@
 
 import bcrypt from 'bcryptjs'
 import { generateSync } from 'otplib'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Prisma } from '@/generated/prisma/client'
 import { db } from '@/lib/db'
 import { RATE_LIMITS, type RateLimitEndpoint } from '@/lib/rate-limit'
@@ -26,7 +26,6 @@ const WRONG_PASSWORD = 'wrong-password'
 const session = vi.hoisted(() => ({
   user: null as { id: string; isSystemAdmin: boolean; isActive: boolean } | null,
 }))
-const totpReplay = vi.hoisted(() => ({ force: false }))
 
 vi.mock('@/lib/auth-helpers', () => ({
   requireAuth: vi.fn(async () => {
@@ -39,16 +38,6 @@ vi.mock('@/lib/auth-helpers', () => ({
     return session.user
   }),
 }))
-
-// Real TOTP, except that a test can force "this code was already used".
-vi.mock('@/lib/totp', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/lib/totp')>()
-  return {
-    ...actual,
-    isTotpReplay: (lastUsedAt: Date | null | undefined) =>
-      totpReplay.force || actual.isTotpReplay(lastUsedAt),
-  }
-})
 
 import { POST as ADMIN_EMAIL_TEST } from '@/app/api/admin/settings/email/test/route'
 import { POST as ADMIN_CREATE_USER } from '@/app/api/admin/users/route'
@@ -172,7 +161,10 @@ beforeEach(async () => {
     },
   })
   session.user = null
-  totpReplay.force = false
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 describe('documented limits', () => {
@@ -338,7 +330,13 @@ describe('two-factor login verification counts failures only', () => {
   })
 
   it('does not count a valid code that was already used', async () => {
-    totpReplay.force = true
+    // Mark as used every window whose code the verifier can accept while this
+    // test runs: up to the one after next, in case the clock crosses a boundary.
+    const currentWindowStart = Math.floor(Date.now() / 30_000) * 30_000
+    await db.user.update({
+      where: { id: TOTP_USER_ID },
+      data: { totpLastUsedAt: new Date(currentWindowStart + 60_000) },
+    })
 
     const result = await statuses(8, () => totpLogin(generateSync({ secret: totpSecret })))
 
@@ -639,11 +637,16 @@ describe('a request under the limit still does its job, and is counted once', ()
     await db.user.update({ where: { id: TOTP_USER_ID }, data: { totpEnabled: false } })
     signInAs(TOTP_USER_ID)
     const code = () => generateSync({ secret: totpSecret })
+    // One authenticator code authorises one action, so each of these needs the
+    // code of a later 30-second window than the one before it.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const waitForNextCode = () => vi.setSystemTime(Date.now() + 30_000)
 
     const enabled = await ME_2FA_VERIFY(request('POST', { code: code() }))
     const regenerated = await ME_2FA_REGENERATE(
       request('POST', { password: PASSWORD, totpCode: code() }),
     )
+    waitForNextCode()
     const disabled = await ME_2FA_DISABLE(request('POST', { password: PASSWORD, totpCode: code() }))
 
     expect(enabled.status).toBe(200)

@@ -12,13 +12,8 @@ import { isDemoMode } from '@/lib/demo/demo-config'
 import { projectEvents } from '@/lib/events'
 import { verifyPassword } from '@/lib/password'
 import { PERMISSIONS } from '@/lib/permissions'
+import { reauthSecondFactorError, verifyAndConsumeSecondFactor } from '@/lib/second-factor'
 import { getSystemSettings } from '@/lib/system-settings'
-import {
-  decryptTotpSecret,
-  markRecoveryCodeUsed,
-  verifyRecoveryCode,
-  verifyTotpToken,
-} from '@/lib/totp'
 
 const updateProjectSchema = z.object({
   name: z.string().min(1).optional(),
@@ -277,7 +272,6 @@ export async function DELETE(
           passwordHash: true,
           totpEnabled: true,
           totpSecret: true,
-          totpRecoveryCodes: true,
         },
       })
 
@@ -298,27 +292,15 @@ export async function DELETE(
           )
         }
 
-        if (body.isRecoveryCode) {
-          if (!currentUser.totpRecoveryCodes) {
-            return NextResponse.json({ error: 'No recovery codes available' }, { status: 401 })
-          }
-
-          const codeIndex = await verifyRecoveryCode(body.totpCode, currentUser.totpRecoveryCodes)
-          if (codeIndex === -1) {
-            return NextResponse.json({ error: 'Invalid recovery code' }, { status: 401 })
-          }
-
-          const updatedCodes = markRecoveryCodeUsed(currentUser.totpRecoveryCodes, codeIndex)
-          await db.user.update({
-            where: { id: user.id },
-            data: { totpRecoveryCodes: updatedCodes },
-          })
-        } else {
-          const secret = decryptTotpSecret(currentUser.totpSecret)
-          const isValidTotp = verifyTotpToken(body.totpCode, secret)
-          if (!isValidTotp) {
-            return NextResponse.json({ error: 'Invalid 2FA code' }, { status: 401 })
-          }
+        // Verifying a code and using it up is one atomic step, shared by every
+        // route: one code authorises one request (see second-factor.ts)
+        const secondFactor = await verifyAndConsumeSecondFactor(
+          user.id,
+          body.totpCode,
+          body.isRecoveryCode ? 'recovery' : 'totp',
+        )
+        if (!secondFactor.ok) {
+          return reauthSecondFactorError(secondFactor)
         }
       }
     }

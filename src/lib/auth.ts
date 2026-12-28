@@ -1,17 +1,11 @@
-import NextAuth from 'next-auth'
+import NextAuth, { CredentialsSignin } from 'next-auth'
 import Credentials from 'next-auth/providers/credentials'
 import { z } from 'zod'
 import { authConfig } from '@/lib/auth.config'
 import { db } from '@/lib/db'
 import { verifyPassword } from '@/lib/password'
-import { clearRateLimit } from '@/lib/rate-limit'
-import {
-  decryptTotpSecret,
-  isTotpReplay,
-  markRecoveryCodeUsed,
-  verifyRecoveryCode,
-  verifyTotpToken,
-} from '@/lib/totp'
+import { clearRateLimit, consumeRateLimit, getClientIp } from '@/lib/rate-limit'
+import { verifyAndConsumeSecondFactor } from '@/lib/second-factor'
 
 const loginSchema = z.object({
   username: z.string().min(1),
@@ -19,6 +13,15 @@ const loginSchema = z.object({
   totpCode: z.string().optional(),
   isRecoveryCode: z.string().optional(), // "true" or undefined (credentials are always strings)
 })
+
+/**
+ * Thrown by authorize() when a sign-in attempt is refused by the rate limit.
+ * Unlike a plain Error, Auth.js passes the `code` of a CredentialsSignin on to
+ * the client, so the login form can say "too many attempts".
+ */
+class SignInRateLimited extends CredentialsSignin {
+  code = 'rate_limited'
+}
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   ...authConfig,
@@ -34,7 +37,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         totpCode: { label: 'TOTP Code', type: 'text' },
         isRecoveryCode: { label: 'Is Recovery Code', type: 'text' },
       },
-      async authorize(credentials) {
+      async authorize(credentials, request) {
         const parsed = loginSchema.safeParse(credentials)
 
         if (!parsed.success) {
@@ -52,6 +55,23 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           where: { username: { equals: normalizedUsername, mode: 'insensitive' } },
         })
 
+        // The login form asks /api/auth/check-2fa and /api/auth/2fa/verify first,
+        // and those are rate limited, but nothing makes a client go through them:
+        // this callback can be posted to directly. So the same limits are
+        // enforced here, on the same counters (same key: the username if the
+        // account exists, otherwise the client), counting failures only. A slot
+        // is taken before anything is checked and given back once the attempt
+        // turns out not to be a failed guess, so the form's own sequence
+        // (pre-check, then this) is never counted twice.
+        const loginLimit = await consumeRateLimit(
+          user ? user.username : getClientIp(request),
+          'auth/login',
+          { countOnly: 'failures' },
+        )
+        if (!loginLimit.allowed) {
+          throw new SignInRateLimited()
+        }
+
         if (!user || !user.passwordHash) {
           return null
         }
@@ -67,6 +87,9 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           return null
         }
 
+        // The password is right: not a failed attempt
+        await loginLimit.refund()
+
         // Check if 2FA is enabled
         if (user.totpEnabled && user.totpSecret) {
           // If no TOTP code provided, signal that 2FA is required
@@ -75,59 +98,48 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
             throw new Error('2FA_REQUIRED')
           }
 
-          // Rate limiting is handled by /api/auth/2fa/verify which is called before signIn
-          // This allows for proper JSON error responses instead of NextAuth's wrapped errors
+          const codeLimit = await consumeRateLimit(user.username, 'auth/2fa', {
+            countOnly: 'failures',
+          })
+          if (!codeLimit.allowed) {
+            throw new SignInRateLimited()
+          }
 
+          // This is the only step of a sign-in that uses a code up: the
+          // /api/auth/2fa/verify pre-check only looks. Verifying and consuming
+          // are one atomic step, so concurrent sign-ins with the same code
+          // cannot both succeed.
           const useRecoveryCode = isRecoveryCode === 'true'
+          const secondFactor = await verifyAndConsumeSecondFactor(
+            user.id,
+            useRecoveryCode ? totpCode.toUpperCase().trim() : totpCode,
+            useRecoveryCode ? 'recovery' : 'totp',
+          )
 
-          if (useRecoveryCode) {
-            // Verify recovery code
-            if (!user.totpRecoveryCodes) {
-              return null
-            }
-
-            const normalizedCode = totpCode.toUpperCase().trim()
-            const matchIndex = await verifyRecoveryCode(normalizedCode, user.totpRecoveryCodes)
-            if (matchIndex === -1) {
-              throw new Error('INVALID_2FA_CODE')
-            }
-
-            // Mark recovery code as used. This is the only step of a sign-in that
-            // consumes a code: the /api/auth/2fa/verify pre-check only verifies it.
-            // The write applies only while the stored codes are still the ones
-            // verified above, so concurrent sign-ins with the same code cannot
-            // both succeed and a concurrent change is never overwritten.
-            const updatedCodes = markRecoveryCodeUsed(user.totpRecoveryCodes, matchIndex)
-            const consumed = await db.user.updateMany({
-              where: { id: user.id, totpRecoveryCodes: { equals: user.totpRecoveryCodes } },
-              data: { totpRecoveryCodes: updatedCodes },
-            })
-            if (consumed.count === 0) {
-              throw new Error('INVALID_2FA_CODE')
-            }
-          } else {
-            // Verify TOTP code
-            const secret = decryptTotpSecret(user.totpSecret)
-            const isValid = verifyTotpToken(totpCode, secret)
-
-            if (!isValid) {
-              throw new Error('INVALID_2FA_CODE')
-            }
-
-            // Replay protection: reject if the same time window was already used
-            if (isTotpReplay(user.totpLastUsedAt)) {
-              throw new Error('2FA_CODE_ALREADY_USED')
+          if (!secondFactor.ok) {
+            switch (secondFactor.reason) {
+              case 'replayed':
+                // A correct code presented again is not a guess
+                await codeLimit.refund()
+                throw new Error('2FA_CODE_ALREADY_USED')
+              case 'no-recovery-codes':
+              case 'not-enabled':
+                // Nothing to guess at
+                await codeLimit.refund()
+                return null
+              default:
+                // A wrong code, or one that is not even six digits: counted
+                throw new Error('INVALID_2FA_CODE')
             }
           }
+
+          await codeLimit.refund()
         }
 
-        // Update last login timestamp (and TOTP replay marker if 2FA was verified)
+        // Update last login timestamp
         await db.user.update({
           where: { id: user.id },
-          data: {
-            lastLoginAt: new Date(),
-            ...(user.totpEnabled && totpCode ? { totpLastUsedAt: new Date() } : {}),
-          },
+          data: { lastLoginAt: new Date() },
         })
 
         // Clear rate limits on successful login
@@ -139,6 +151,10 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
           email: user.email,
           name: user.name,
           image: user.avatar,
+          // What the password was verified against, for the jwt callback: a
+          // password change that commits after this point must not leave the
+          // session being signed in here valid. 0 stands for "never changed".
+          passwordChangedAt: user.passwordChangedAt?.getTime() ?? 0,
         }
       },
     }),
@@ -154,6 +170,14 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         // looking at the database), so `iat` says nothing about when the
         // credentials were last checked.
         token.signedInAt = Date.now()
+        // The passwordChangedAt of the row authorize() verified the password
+        // against (0 for "never changed"). `signedInAt` alone cannot tell when a
+        // password change commits between authorize() and this callback: such a
+        // session is stamped later than the change although it was
+        // authenticated with the old password.
+        if (typeof user.passwordChangedAt === 'number') {
+          token.passwordChangedAt = user.passwordChangedAt
+        }
       } else if (token.invalidated) {
         // Once invalidated, a token is never looked up and repopulated again
         return token
@@ -197,6 +221,18 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
             // Return empty token to force re-authentication
             return { ...token, id: undefined, invalidated: true }
           }
+        }
+
+        // A token that records which passwordChangedAt its sign-in was verified
+        // against is valid only while that is still the user's value. This
+        // catches a change that landed while the sign-in was in progress, which
+        // the comparison above cannot see. Tokens from before this claim existed
+        // do not carry it and are judged by the comparison above alone.
+        if (
+          typeof token.passwordChangedAt === 'number' &&
+          token.passwordChangedAt !== (dbUser.passwordChangedAt?.getTime() ?? 0)
+        ) {
+          return { ...token, id: undefined, invalidated: true }
         }
 
         token.name = dbUser.name
@@ -246,6 +282,8 @@ declare module 'next-auth' {
   }
 
   interface User {
+    /** Set by authorize(): epoch ms of the passwordChangedAt the password was verified against, 0 if never changed. */
+    passwordChangedAt?: number
     username?: string
     isSystemAdmin?: boolean
     avatar?: string | null

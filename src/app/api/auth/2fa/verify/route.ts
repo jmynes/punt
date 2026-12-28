@@ -4,7 +4,7 @@ import { handleApiError, rateLimitExceeded, validationError } from '@/lib/api-ut
 import { db } from '@/lib/db'
 import { verifyPassword } from '@/lib/password'
 import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
-import { decryptTotpSecret, isTotpReplay, verifyRecoveryCode, verifyTotpToken } from '@/lib/totp'
+import { checkSecondFactor } from '@/lib/second-factor'
 
 const verifySchema = z.object({
   username: z.string().min(1),
@@ -28,6 +28,8 @@ const verifySchema = z.object({
  *   guess gives it back with refund()
  * - Invalid usernames: IP-based (prevents enumeration from single source)
  * - Valid usernames: username-based (protects specific accounts, can't be bypassed by VPN)
+ * - authorize() in auth.ts counts failed codes on the same counter, so skipping
+ *   this route gives no extra guesses
  * - Rate limit cleared on successful login (in auth.ts)
  */
 export async function POST(request: Request) {
@@ -54,8 +56,6 @@ export async function POST(request: Request) {
         isActive: true,
         totpEnabled: true,
         totpSecret: true,
-        totpRecoveryCodes: true,
-        totpLastUsedAt: true,
       },
     })
 
@@ -83,52 +83,43 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: '2FA is not enabled for this account' }, { status: 400 })
     }
 
-    if (isRecoveryCode) {
-      // Verify recovery code
-      if (!user.totpRecoveryCodes) {
-        await rateLimit.refund()
-        return NextResponse.json({ error: 'No recovery codes available' }, { status: 400 })
-      }
-
+    // Look only: the login form sends the same code to signIn next, and
+    // authorize() in auth.ts is the one place that uses it up. Consuming a
+    // recovery code here made that sign-in fail and wasted the code.
+    const secondFactor = await checkSecondFactor(
+      user.id,
       // Normalize recovery code: uppercase, ensure dash format
-      const normalizedCode = code.toUpperCase().trim()
+      isRecoveryCode ? code.toUpperCase().trim() : code,
+      isRecoveryCode ? 'recovery' : 'totp',
+    )
 
-      const matchIndex = await verifyRecoveryCode(normalizedCode, user.totpRecoveryCodes)
-      if (matchIndex === -1) {
-        return NextResponse.json({ error: 'Invalid recovery code' }, { status: 401 })
-      }
-
-      // Don't mark the recovery code as used here - the login form sends the same
-      // code to signIn next, and authorize() in auth.ts is the one place that
-      // consumes it. Marking it here made that sign-in fail and wasted the code.
+    if (secondFactor.ok) {
       // Rate limit will be cleared by auth.ts on actual signIn
       await rateLimit.refund()
       return NextResponse.json({ verified: true })
     }
 
-    // Verify TOTP code
-    const secret = decryptTotpSecret(user.totpSecret)
-    const isValid = verifyTotpToken(code, secret)
-
-    if (!isValid) {
-      return NextResponse.json({ error: 'Invalid verification code' }, { status: 401 })
+    switch (secondFactor.reason) {
+      case 'not-enabled':
+        await rateLimit.refund()
+        return NextResponse.json({ error: '2FA is not enabled for this account' }, { status: 400 })
+      case 'no-recovery-codes':
+        await rateLimit.refund()
+        return NextResponse.json({ error: 'No recovery codes available' }, { status: 400 })
+      case 'replayed':
+        // Don't count replay as failed attempt - it's not a brute force attack
+        await rateLimit.refund()
+        return NextResponse.json(
+          { error: 'This code was already used. Please wait for a new code.' },
+          { status: 401 },
+        )
+      default:
+        // A wrong code, or one that is not even six digits: counted (not refunded)
+        return NextResponse.json(
+          { error: isRecoveryCode ? 'Invalid recovery code' : 'Invalid verification code' },
+          { status: 401 },
+        )
     }
-
-    // Replay protection: reject if the same time window was already used
-    if (isTotpReplay(user.totpLastUsedAt)) {
-      // Don't count replay as failed attempt - it's not a brute force attack
-      await rateLimit.refund()
-      return NextResponse.json(
-        { error: 'This code was already used. Please wait for a new code.' },
-        { status: 401 },
-      )
-    }
-
-    // Don't update totpLastUsedAt here - let the signIn callback handle it
-    // This endpoint is just for pre-validation to get proper error messages
-    // Rate limit will be cleared by auth.ts on actual signIn
-    await rateLimit.refund()
-    return NextResponse.json({ verified: true })
   } catch (error) {
     return handleApiError(error, 'verify 2FA login')
   }

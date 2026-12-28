@@ -13,6 +13,13 @@ import { getSafeRedirectUrl } from '@/lib/url-validation'
 
 type LoginStep = 'credentials' | '2fa'
 
+const TOO_MANY_LOGIN_ATTEMPTS =
+  'Too many login attempts. For security, please wait 15 minutes before trying again.'
+const TOO_MANY_VERIFICATION_ATTEMPTS =
+  'Too many verification attempts. For security, please wait 15 minutes before trying again.'
+/** The `code` signIn() reports when authorize() in auth.ts refuses an attempt by its rate limit. */
+const RATE_LIMITED_CODE = 'rate_limited'
+
 export function LoginForm() {
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -83,9 +90,7 @@ export function LoginForm() {
 
         if (!checkRes.ok) {
           if (checkRes.status === 429) {
-            setError(
-              'Too many login attempts. For security, please wait 15 minutes before trying again.',
-            )
+            setError(TOO_MANY_LOGIN_ATTEMPTS)
           } else {
             setError('Invalid username or password')
           }
@@ -112,7 +117,11 @@ export function LoginForm() {
         })
 
         if (result?.error) {
-          setError('Invalid username or password')
+          setError(
+            result.code === RATE_LIMITED_CODE
+              ? TOO_MANY_LOGIN_ATTEMPTS
+              : 'Invalid username or password',
+          )
           setIsLoading(false)
           return
         }
@@ -150,9 +159,7 @@ export function LoginForm() {
           const data = await verifyRes.json()
 
           if (verifyRes.status === 429) {
-            setError(
-              'Too many verification attempts. For security, please wait 15 minutes before trying again.',
-            )
+            setError(TOO_MANY_VERIFICATION_ATTEMPTS)
           } else if (data.error?.includes('already used') || data.error?.includes('new code')) {
             setError(
               'This code was already used. Please wait for your authenticator app to generate a new code and try again.',
@@ -182,7 +189,11 @@ export function LoginForm() {
         })
 
         if (result?.error) {
-          setError('An unexpected error occurred during sign in')
+          setError(
+            result.code === RATE_LIMITED_CODE
+              ? TOO_MANY_VERIFICATION_ATTEMPTS
+              : 'An unexpected error occurred during sign in',
+          )
           setIsLoading(false)
           return
         }
