@@ -30,7 +30,11 @@ import type { ColumnWithTickets } from '@/types'
 import { runRedo, runUndo } from '../undo-dispatch'
 
 const P = 'p1'
-const queryClient = { invalidateQueries: vi.fn() } as unknown as QueryClient
+// What the fetch answers is not looked at here (show-stored.test.tsx does, with a real client)
+const queryClient = {
+  invalidateQueries: vi.fn(),
+  getQueryState: vi.fn(),
+} as unknown as QueryClient
 const update = vi.mocked(updateTicketAPI)
 
 const priorityOf = (id: string) =>

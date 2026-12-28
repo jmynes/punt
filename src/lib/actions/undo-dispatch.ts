@@ -13,7 +13,6 @@
  */
 
 import type { QueryClient } from '@tanstack/react-query'
-import { ticketKeys } from '@/hooks/queries/use-tickets'
 import {
   redoAttachmentAdd,
   redoAttachmentDelete,
@@ -46,6 +45,7 @@ import {
   undoPasteTickets,
   undoTicketCreate,
 } from '@/lib/actions/restore-tickets'
+import { showStoredBoard } from '@/lib/actions/show-stored'
 import {
   redoEdit,
   redoMove,
@@ -89,7 +89,7 @@ async function announced(
   const toastId = showUndoRedoToast('success', toast)
   if (await saved) return
   rawToast.dismiss(toastId)
-  queryClient?.invalidateQueries({ queryKey: ticketKeys.byProject(entry.projectId) })
+  await showStoredBoard(queryClient, entry.projectId)
 }
 
 const plural = (count: number, one: string, many: string) =>

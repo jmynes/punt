@@ -36,7 +36,11 @@ import {
 
 const P = 'p1'
 const fetchMock = vi.mocked(apiFetch)
-const queryClient = { invalidateQueries: vi.fn() } as unknown as QueryClient
+// What the fetch answers is not looked at here (show-stored.test.tsx does, with a real client)
+const queryClient = {
+  invalidateQueries: vi.fn(),
+  getQueryState: vi.fn(),
+} as unknown as QueryClient
 
 const ok = (body: unknown = {}) => new Response(JSON.stringify(body), { status: 200 })
 const refused = (status: number, error = 'no') =>

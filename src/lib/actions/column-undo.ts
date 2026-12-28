@@ -11,7 +11,7 @@
  */
 
 import type { QueryClient } from '@tanstack/react-query'
-import { columnKeys, ticketKeys } from '@/hooks/queries/use-tickets'
+import { showStoredBoard } from '@/lib/actions/show-stored'
 import {
   carryOut,
   lastRegistered,
@@ -34,11 +34,12 @@ const columnPath = (projectId: string, columnId: string) => `${columnsPath(proje
 const ticketPath = (projectId: string, ticketId: string) =>
   `/api/projects/${projectId}/tickets/${ticketId}`
 
-/** Show what is stored: after a step, and above all after one that failed. */
-function refresh(queryClient: QueryClient | undefined, projectId: string): void {
-  if (!queryClient || isDemoMode()) return
-  queryClient.invalidateQueries({ queryKey: columnKeys.byProject(projectId) })
-  queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(projectId) })
+/**
+ * Show what is stored: after a step, and above all after one that failed
+ * (the board then still shows the step; see show-stored.ts).
+ */
+function refresh(queryClient: QueryClient | undefined, projectId: string): Promise<void> {
+  return showStoredBoard(queryClient, projectId, { columns: true })
 }
 
 /** Send tickets to a column. A ticket deleted since has nothing to move. */
@@ -143,7 +144,7 @@ export async function undoColumnCreate(
       duration: 3000,
     })
   }
-  refresh(queryClient, projectId)
+  await refresh(queryClient, projectId)
   return saved
 }
 
@@ -212,7 +213,7 @@ export async function redoColumnCreate(
       description: `"${action.columnName}" added back`,
       duration: getEffectiveDuration(5000),
     })
-    refresh(queryClient, projectId)
+    await refresh(queryClient, projectId)
     return true
   } catch (error) {
     settleFailure(error, {
@@ -220,7 +221,7 @@ export async function redoColumnCreate(
       direction: 'redo',
       keep: () => useUndoStore.getState().pushRedo(entry),
     })
-    refresh(queryClient, projectId)
+    await refresh(queryClient, projectId)
     return false
   }
 }
@@ -274,7 +275,7 @@ export async function undoColumnRename(
       duration: 3000,
     })
   }
-  refresh(queryClient, entry.projectId)
+  await refresh(queryClient, entry.projectId)
   return saved
 }
 
@@ -312,7 +313,7 @@ export async function redoColumnRename(
       duration: getEffectiveDuration(5000),
     })
   }
-  refresh(queryClient, entry.projectId)
+  await refresh(queryClient, entry.projectId)
   return saved
 }
 
@@ -385,7 +386,7 @@ export async function undoColumnDelete(
       duration: 3000,
     })
   }
-  refresh(queryClient, projectId)
+  await refresh(queryClient, projectId)
   return saved
 }
 
@@ -441,6 +442,6 @@ export async function redoColumnDelete(
       duration: getEffectiveDuration(5000),
     })
   }
-  refresh(queryClient, projectId)
+  await refresh(queryClient, projectId)
   return saved
 }

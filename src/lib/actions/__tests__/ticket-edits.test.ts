@@ -407,13 +407,13 @@ describe('wiring', () => {
     expect(shortcuts).toContain('redoSprintMove(entry)')
   })
 
-  it('a failed undo or redo of these refetches the tickets', () => {
+  it('a failed undo or redo of these shows what is stored', () => {
     expect(
       shortcuts.match(/return announced\((undo|redo)(Edit|Move|SprintMove)\(entry\)/g)?.length,
     ).toBe(6)
-    expect(shortcuts).toContain(
-      'queryClient?.invalidateQueries({ queryKey: ticketKeys.byProject(entry.projectId) })',
-    )
+    // Fetched and put on the board (show-stored.test.tsx): invalidating the
+    // query alone leaves the failed step on the screen
+    expect(shortcuts).toContain('await showStoredBoard(queryClient, entry.projectId)')
   })
 
   it('the key handler does nothing but hand over: no undo logic is left in the component', () => {
