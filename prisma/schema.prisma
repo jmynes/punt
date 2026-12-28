@@ -229,6 +229,11 @@ model Project {
   // so a deleted sprint's number is never handed out again.
   nextSprintNumber Int @default(1)
 
+  // Number the next ticket created in this project will get. Only ever increases,
+  // so a deleted ticket's number (and its key, e.g. PUNT-123) is never handed out
+  // again. Allocation is in src/lib/ticket-number.ts.
+  nextTicketNumber Int @default(1)
+
   // Repository integration configuration
   repositoryUrl       String? // Repository URL (e.g., https://github.com/owner/repo)
   repositoryProvider  String? // github, gitlab, bitbucket, gitea, codeberg, other
@@ -365,7 +370,7 @@ model Column {
 
 model Ticket {
   id     String @id @default(cuid())
-  number Int    // Auto-increment per project (managed in app)
+  number Int    // Permanent per-project number, taken from Project.nextTicketNumber
 
   // Core fields
   title       String

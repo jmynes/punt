@@ -98,19 +98,82 @@ describe('imperative API helpers', () => {
     expect(provider.updateTicket).toHaveBeenCalled()
   })
 
-  it('batchCreateTicketsAPI maps temp ids to created server tickets and skips failures', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    provider.createTicket
-      .mockResolvedValueOnce(createMockTicket({ id: 'srv-a' }))
-      .mockRejectedValueOnce(new Error('boom'))
+  it('batchCreateTicketsAPI sends every ticket in one request and maps temp ids in order', async () => {
+    provider.createTickets = vi
+      .fn()
+      .mockResolvedValue([createMockTicket({ id: 'srv-a' }), createMockTicket({ id: 'srv-b' })])
 
     const map = await batchCreateTicketsAPI(P, [
       { tempId: 'tmp-a', columnId: 'col-1', ticketData: { title: 'A' } },
-      { tempId: 'tmp-b', columnId: 'col-1', ticketData: { title: 'B' } },
+      { tempId: 'tmp-b', columnId: 'col-2', ticketData: { title: 'B' } },
     ])
 
+    expect(provider.createTickets).toHaveBeenCalledTimes(1)
+    expect(provider.createTicket).not.toHaveBeenCalled()
+    const [projectId, inputs] = provider.createTickets.mock.calls[0]
+    expect(projectId).toBe(P)
+    expect(inputs.map((i: { title: string; columnId: string }) => [i.title, i.columnId])).toEqual([
+      ['A', 'col-1'],
+      ['B', 'col-2'],
+    ])
+    expect([...map.keys()]).toEqual(['tmp-a', 'tmp-b'])
     expect(map.get('tmp-a')?.id).toBe('srv-a')
-    expect(map.has('tmp-b')).toBe(false)
+    expect(map.get('tmp-b')?.id).toBe('srv-b')
+  })
+
+  it('batchCreateTicketsAPI sends the identity and full content of a restored ticket', async () => {
+    const deleted = createMockTicket({
+      id: 'real-7',
+      number: 7,
+      title: 'Deleted',
+      environment: 'Production',
+      affectedVersion: '1.0',
+      fixVersion: '1.1',
+      creatorId: 'user-9',
+      watchers: [{ id: 'user-2' }, { id: 'user-3' }] as never,
+    })
+    provider.createTickets = vi.fn().mockResolvedValue([deleted])
+
+    await batchCreateTicketsAPI(P, [
+      {
+        tempId: deleted.id,
+        columnId: 'col-1',
+        ticketData: deleted,
+        restore: { id: deleted.id, number: deleted.number },
+      },
+    ])
+
+    const [, inputs] = provider.createTickets.mock.calls[0]
+    expect(inputs[0]).toMatchObject({
+      title: 'Deleted',
+      columnId: 'col-1',
+      restore: { id: 'real-7', number: 7 },
+      reporterId: 'user-9',
+      environment: 'Production',
+      affectedVersion: '1.0',
+      fixVersion: '1.1',
+      watcherIds: ['user-2', 'user-3'],
+    })
+  })
+
+  it('batchCreateTicketsAPI fails as a whole when the request fails', async () => {
+    provider.createTickets = vi.fn().mockRejectedValue(new Error('boom'))
+
+    await expect(
+      batchCreateTicketsAPI(P, [
+        { tempId: 'tmp-a', columnId: 'col-1', ticketData: { title: 'A' } },
+        { tempId: 'tmp-b', columnId: 'col-1', ticketData: { title: 'B' } },
+      ]),
+    ).rejects.toThrow('boom')
+  })
+
+  it('batchCreateTicketsAPI makes no request for an empty list', async () => {
+    provider.createTickets = vi.fn()
+
+    const map = await batchCreateTicketsAPI(P, [])
+
+    expect(map.size).toBe(0)
+    expect(provider.createTickets).not.toHaveBeenCalled()
   })
 
   it('batchDeleteTicketsAPI splits succeeded and failed ids', async () => {

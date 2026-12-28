@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { requireMembership, requireTicketPermission } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import { retireTicketNumber } from '@/lib/ticket-number'
 import { DELETE, GET } from '../route'
 
 vi.mock('@/lib/auth-helpers', () => ({
@@ -24,6 +25,7 @@ vi.mock('@/lib/audit', () => ({
   createActivityGroupId: vi.fn(() => 'g1'),
   computeTicketChanges: vi.fn(() => []),
 }))
+vi.mock('@/lib/ticket-number', () => ({ retireTicketNumber: vi.fn() }))
 vi.mock('@/lib/prisma-selects', () => ({
   TICKET_SELECT_FULL: {},
   transformTicket: (t: unknown) => t,
@@ -34,6 +36,7 @@ const mTicketPerm = vi.mocked(requireTicketPermission)
 const mFindFirst = vi.mocked(db.ticket.findFirst)
 const mLinkFindMany = vi.mocked(db.ticketLink.findMany)
 const mDelete = vi.mocked(db.ticket.delete)
+const mRetire = vi.mocked(retireTicketNumber)
 const params = Promise.resolve({ projectId: 'PUNT', ticketId: 't1' })
 
 beforeEach(() => {
@@ -86,6 +89,30 @@ describe('DELETE /api/projects/[projectId]/tickets/[ticketId]', () => {
     const res = await DELETE(delReq(), { params })
     expect(res.status).toBe(200)
     expect(mDelete).toHaveBeenCalledWith({ where: { id: 't1' } })
+  })
+
+  it('retires the number of the ticket before deleting it, so it is never reused', async () => {
+    mFindFirst.mockResolvedValue({
+      id: 't1',
+      number: 5,
+      creatorId: 'u1',
+      project: { key: 'PUNT' },
+    } as never)
+    await DELETE(delReq(), { params })
+    expect(mRetire).toHaveBeenCalledWith(db, 'PUNT', 5)
+    expect(mRetire.mock.invocationCallOrder[0]).toBeLessThan(mDelete.mock.invocationCallOrder[0])
+  })
+
+  it('retires no number when the ticket may not be deleted', async () => {
+    mFindFirst.mockResolvedValue({
+      id: 't1',
+      number: 5,
+      creatorId: 'other',
+      project: { key: 'PUNT' },
+    } as never)
+    mTicketPerm.mockRejectedValue(new Error('Forbidden: cannot delete'))
+    await DELETE(delReq(), { params })
+    expect(mRetire).not.toHaveBeenCalled()
   })
 
   it('returns 403 when the delete permission is denied', async () => {

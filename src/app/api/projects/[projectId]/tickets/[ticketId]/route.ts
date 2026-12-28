@@ -28,6 +28,7 @@ import {
   validateSprintInProject,
   validateSprintNotCompletedUnresolved,
 } from '@/lib/ticket-mutations-server'
+import { retireTicketNumber } from '@/lib/ticket-number'
 import { type IssueType, type Priority, RESOLUTIONS } from '@/types'
 
 const updateTicketSchema = z.object({
@@ -605,6 +606,10 @@ export async function DELETE(
       ...blocksLinks.map((l) => l.toTicketId),
       ...isBlockedByLinks.map((l) => l.fromTicketId),
     ]
+
+    // The number goes with the ticket for good: make sure the project's counter
+    // is past it, so it is never handed to another ticket
+    await retireTicketNumber(db, projectId, ticket.number)
 
     // Delete the ticket (cascades to watchers, comments, attachments, links, etc.)
     await db.ticket.delete({

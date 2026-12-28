@@ -142,7 +142,7 @@ type UndoAction =
       newLinkType: LinkType
     }
 
-interface UndoEntry {
+export interface UndoEntry {
   action: UndoAction
   timestamp: number
   projectId: string // Store which project this action belongs to
@@ -282,6 +282,14 @@ interface UndoState {
 
   // Push to redo stack (when undoing)
   pushRedo: (item: UndoEntry) => void
+
+  // Put an entry back on top of the undo stack, leaving the redo stack as it
+  // is (when an undo could not be carried out and has to stay available)
+  pushUndo: (item: UndoEntry) => void
+
+  // Take an entry off whichever stack holds it (when the action it records
+  // turned out not to have happened). Returns whether it was found.
+  discardEntry: (item: UndoEntry) => boolean
 
   // Pop from redo stack (for redo)
   popRedo: () => UndoEntry | undefined
@@ -772,6 +780,30 @@ export const useUndoStore = create<UndoState>((set, get) => ({
     set((state) => ({
       redoStack: [...state.redoStack, item],
     }))
+  },
+
+  pushUndo: (item) => {
+    console.debug('[SessionLog] Internal: Putting back on Undo Stack', {
+      type: item.action.type,
+    })
+    set((state) => ({
+      undoStack: [...state.undoStack, item],
+    }))
+  },
+
+  discardEntry: (item) => {
+    const state = get()
+    const inUndo = state.undoStack.includes(item)
+    const inRedo = state.redoStack.includes(item)
+    if (!inUndo && !inRedo) return false
+    console.debug('[SessionLog] Internal: Discarding entry', {
+      type: item.action.type,
+    })
+    set({
+      undoStack: inUndo ? state.undoStack.filter((e) => e !== item) : state.undoStack,
+      redoStack: inRedo ? state.redoStack.filter((e) => e !== item) : state.redoStack,
+    })
+    return true
   },
 
   popRedo: () => {

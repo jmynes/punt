@@ -4,6 +4,7 @@ import * as path from 'node:path'
 import bcrypt from 'bcryptjs'
 import type { SprintStatus, TicketPriority, TicketType } from '../src/generated/prisma/client'
 import { createPrismaClient } from '../src/lib/prisma-client'
+import { backfillTicketNumberCounters } from '../src/lib/ticket-number'
 
 const prisma = createPrismaClient()
 const SALT_ROUNDS = 12
@@ -620,6 +621,10 @@ async function main() {
     }
   }
   console.log(`  ✓ Created ${subtaskCount} subtasks across all projects`)
+
+  // The tickets above were inserted with numbers of their own: move each
+  // project's counter past them so the app continues after the highest
+  await backfillTicketNumberCounters(prisma)
 
   // Create some comments for all projects
   console.log('\n💬 Creating comments...')

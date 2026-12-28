@@ -7,29 +7,31 @@
 
 import { apiFetch } from '@/lib/base-path'
 import type { ColumnWithTickets, LabelSummary, SprintSummary, TicketWithRelations } from '@/types'
-import type {
-  BrandingSettings,
-  BurndownData,
-  BurndownUnit,
-  CompleteSprintInput,
-  CreateLabelInput,
-  CreateProjectInput,
-  CreateSprintInput,
-  CreateTicketInput,
-  DashboardStats,
-  DataProvider,
-  ExtendSprintInput,
-  MoveTicketInput,
-  ProjectSummary,
-  ProjectWithDetails,
-  SearchTicketsParams,
-  SprintSettings,
-  StartSprintInput,
-  UpdateLabelInput,
-  UpdateProjectInput,
-  UpdateSprintInput,
-  UpdateTicketInput,
-  UserSummary,
+import {
+  type BrandingSettings,
+  type BurndownData,
+  type BurndownUnit,
+  type CompleteSprintInput,
+  type CreateLabelInput,
+  type CreateProjectInput,
+  type CreateSprintInput,
+  type CreateTicketInput,
+  type CreateTicketsItem,
+  type DashboardStats,
+  type DataProvider,
+  type ExtendSprintInput,
+  type MoveTicketInput,
+  type ProjectSummary,
+  type ProjectWithDetails,
+  type SearchTicketsParams,
+  type SprintSettings,
+  type StartSprintInput,
+  TicketBatchError,
+  type UpdateLabelInput,
+  type UpdateProjectInput,
+  type UpdateSprintInput,
+  type UpdateTicketInput,
+  type UserSummary,
 } from './types'
 
 export class APIDataProvider implements DataProvider {
@@ -134,6 +136,32 @@ export class APIDataProvider implements DataProvider {
       method: 'POST',
       body: JSON.stringify(data),
     })
+  }
+
+  async createTickets(
+    projectId: string,
+    tickets: CreateTicketsItem[],
+  ): Promise<TicketWithRelations[]> {
+    const res = await apiFetch(`/api/projects/${projectId}/tickets/batch`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(this.tabId && { 'X-Tab-Id': this.tabId }),
+      },
+      body: JSON.stringify({ tickets }),
+    })
+    if (!res.ok) {
+      const error = await res.json().catch(() => ({ error: 'Request failed' }))
+      throw new TicketBatchError(
+        error.error || `HTTP ${res.status}`,
+        typeof error.index === 'number' ? error.index : undefined,
+      )
+    }
+    const body: { tickets?: TicketWithRelations[] } = await res.json()
+    if (!Array.isArray(body.tickets) || body.tickets.length !== tickets.length) {
+      throw new TicketBatchError('The server did not answer with the tickets that were sent')
+    }
+    return body.tickets
   }
 
   async updateTicket(

@@ -493,4 +493,59 @@ describe('Undo Store', () => {
       expect(useUndoStore.getState().canRedo()).toBe(true)
     })
   })
+
+  describe('pushUndo', () => {
+    it('puts an entry back on top of the undo stack without touching the redo stack', () => {
+      const store = useUndoStore.getState()
+      store.pushDeleted(PROJECT_ID, createMockTicket({ id: 'ticket-1' }), 'col-1')
+      store.pushDeleted(PROJECT_ID, createMockTicket({ id: 'ticket-2' }), 'col-1')
+      const undone = useUndoStore.getState().popUndo()
+      const other = useUndoStore.getState().popUndo()
+      if (!undone || !other) throw new Error('expected two entries')
+      useUndoStore.getState().pushRedo(other)
+
+      useUndoStore.getState().pushUndo(undone)
+
+      expect(useUndoStore.getState().undoStack).toEqual([undone])
+      expect(useUndoStore.getState().redoStack).toEqual([other])
+    })
+  })
+
+  describe('discardEntry', () => {
+    it('removes the entry from the redo stack', () => {
+      useUndoStore.getState().pushDeleted(PROJECT_ID, createMockTicket({ id: 'ticket-1' }), 'col-1')
+      const entry = useUndoStore.getState().popUndo()
+      if (!entry) throw new Error('expected an entry')
+      useUndoStore.getState().pushRedo(entry)
+
+      expect(useUndoStore.getState().discardEntry(entry)).toBe(true)
+
+      expect(useUndoStore.getState().redoStack).toEqual([])
+    })
+
+    it('removes only that entry from the undo stack', () => {
+      const store = useUndoStore.getState()
+      store.pushDeleted(PROJECT_ID, createMockTicket({ id: 'ticket-1' }), 'col-1')
+      store.pushPaste(PROJECT_ID, [
+        { ticket: createMockTicket({ id: 'temp-1' }), columnId: 'col-1' },
+      ])
+      store.pushDeleted(PROJECT_ID, createMockTicket({ id: 'ticket-3' }), 'col-1')
+      const paste = useUndoStore.getState().undoStack[1]
+
+      expect(useUndoStore.getState().discardEntry(paste)).toBe(true)
+
+      expect(useUndoStore.getState().undoStack.map((e) => e.action.type)).toEqual([
+        'delete',
+        'delete',
+      ])
+    })
+
+    it('reports an entry that is on neither stack', () => {
+      useUndoStore.getState().pushDeleted(PROJECT_ID, createMockTicket({ id: 'ticket-1' }), 'col-1')
+      const entry = useUndoStore.getState().popUndo()
+      if (!entry) throw new Error('expected an entry')
+
+      expect(useUndoStore.getState().discardEntry(entry)).toBe(false)
+    })
+  })
 })

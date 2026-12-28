@@ -116,6 +116,8 @@ export const ProjectSchema = z.object({
   showAddColumnButton: z.boolean().nullable().optional(),
   // Sprint number counter (optional for backward compatibility)
   nextSprintNumber: z.number().int().optional(),
+  // Ticket number counter (optional for backward compatibility)
+  nextTicketNumber: z.number().int().optional(),
   // Repository integration (optional for backward compatibility)
   repositoryUrl: z.string().nullable().optional(),
   repositoryProvider: z.string().nullable().optional(),

@@ -319,6 +319,19 @@ class DemoStorage {
     return tickets.find((t) => t.id === ticketId) || null
   }
 
+  /**
+   * An id for a new ticket. The time alone is not unique: several tickets
+   * pasted together are created within the same millisecond.
+   */
+  private newTicketId(existing: TicketWithRelations[]): string {
+    const base = `demo-ticket-${Date.now()}`
+    const taken = new Set(existing.map((t) => t.id))
+    if (!taken.has(base)) return base
+    let suffix = 2
+    while (taken.has(`${base}-${suffix}`)) suffix++
+    return `${base}-${suffix}`
+  }
+
   private getNextTicketNumber(projectId: string): number {
     const counter = localStorage.getItem(KEYS.ticketCounter(projectId))
     const num = counter ? Number.parseInt(counter, 10) : 1
@@ -326,20 +339,40 @@ class DemoStorage {
     return num
   }
 
+  /** Make sure the counter is past a number that is in use. */
+  private retireTicketNumber(projectId: string, number: number): void {
+    const counter = localStorage.getItem(KEYS.ticketCounter(projectId))
+    const next = counter ? Number.parseInt(counter, 10) : 1
+    if (next <= number) {
+      localStorage.setItem(KEYS.ticketCounter(projectId), String(number + 1))
+    }
+  }
+
+  /**
+   * Create a ticket with the project's next number. With `identity`, a deleted
+   * ticket is brought back instead: it keeps the id and number it had.
+   */
   createTicket(
     projectId: string,
     columnId: string,
     data: Partial<TicketWithRelations> & { title: string },
+    identity?: { id: string; number: number },
   ): TicketWithRelations {
     const tickets = this.getTickets(projectId)
-    const ticketNumber = this.getNextTicketNumber(projectId)
+    let ticketNumber: number
+    if (identity) {
+      ticketNumber = identity.number
+      this.retireTicketNumber(projectId, identity.number)
+    } else {
+      ticketNumber = this.getNextTicketNumber(projectId)
+    }
 
     // Get the highest order in the column
     const columnTickets = tickets.filter((t) => t.columnId === columnId)
     const maxOrder = columnTickets.length > 0 ? Math.max(...columnTickets.map((t) => t.order)) : -1
 
     const newTicket: TicketWithRelations = {
-      id: `demo-ticket-${Date.now()}`,
+      id: identity?.id ?? this.newTicketId(tickets),
       number: ticketNumber,
       title: data.title,
       description: data.description ?? null,
@@ -351,11 +384,11 @@ class DemoStorage {
       startDate: data.startDate ?? null,
       dueDate: data.dueDate ?? null,
       resolution: data.resolution ?? null,
-      resolvedAt: null,
+      resolvedAt: data.resolvedAt ?? null,
       environment: data.environment ?? null,
       affectedVersion: data.affectedVersion ?? null,
       fixVersion: data.fixVersion ?? null,
-      createdAt: new Date(),
+      createdAt: data.createdAt ?? new Date(),
       updatedAt: new Date(),
       projectId,
       columnId,

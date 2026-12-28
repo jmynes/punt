@@ -6,6 +6,8 @@ interface UndoRedoToastOptions {
   title: string
   description: React.ReactNode
   duration?: number
+  /** Replace the toast with this id instead of showing another one */
+  id?: string | number
 }
 
 /**
@@ -14,7 +16,7 @@ interface UndoRedoToastOptions {
  * Use Ctrl+Z / Ctrl+Y keyboard shortcuts for undo/redo operations.
  */
 export function showUndoRedoToast(kind: ToastKind, opts: UndoRedoToastOptions) {
-  const { title, description, duration = 5000 } = opts
+  const { title, description, duration = 5000, id } = opts
 
   const toastFn = kind === 'error' ? toast.error : toast.success
   const isError = kind === 'error'
@@ -23,6 +25,7 @@ export function showUndoRedoToast(kind: ToastKind, opts: UndoRedoToastOptions) {
   const persistent = isError && !Number.isFinite(effectiveDuration)
 
   return toastFn(title, {
+    ...(id !== undefined ? { id } : {}),
     description,
     duration: effectiveDuration,
     closeButton: persistent,
