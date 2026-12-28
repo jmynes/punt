@@ -135,6 +135,7 @@ model User {
 
   // Attachment relations
   uploadedAttachments Attachment[] @relation("Uploader")
+  uploads             Upload[]
 
   // Chat relations
   chatSessions ChatSession[]
@@ -255,6 +256,7 @@ model Project {
   sprintSettings ProjectSprintSettings?
   roles          Role[]
   chatSessions   ChatSession[]
+  uploads        Upload[]
 }
 
 model ProjectMember {
@@ -587,6 +589,31 @@ model Attachment {
   @@index([uploaderId])
 }
 
+// A file stored under public/uploads/ by POST /api/upload: who stored it and
+// which project it belongs to. This row, not the Attachment row or a URL in a
+// description, decides who may read the file (src/lib/upload-access.ts).
+// Avatars and branding files are public and have no row.
+model Upload {
+  id        String   @id @default(cuid())
+  // Path below the uploads directory, exactly as stored: the part of the URL
+  // after "/uploads/" (e.g. "report-1700000000000-ab12cd.pdf")
+  path      String   @unique
+  createdAt DateTime @default(now())
+
+  // Null for a file from before this table existed (prisma/backfill-upload-records.ts)
+  uploaderId String?
+  uploader   User?   @relation(fields: [uploaderId], references: [id], onDelete: SetNull)
+
+  // The project whose members may read the file. Null: nobody but the
+  // uploader and system admins (uploaded without naming a project, the
+  // project was deleted, or the backfill found no ticket that uses the file).
+  projectId String?
+  project   Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  @@index([projectId])
+  @@index([uploaderId])
+}
+
 // Track which sprints a ticket has been in for historical reporting
 model TicketSprintHistory {
   id        String   @id @default(cuid())
@@ -700,6 +727,10 @@ model SystemSettings {
   defaultAutoCarryOver        Boolean @default(true)  // Auto-carryover incomplete tickets
   defaultSprintStartTime      String  @default("09:00") // HH:mm format
   defaultSprintEndTime        String  @default("17:00") // HH:mm format
+
+  // When prisma/backfill-upload-records.ts recorded the files that existed
+  // before the Upload table did. It runs once per database (null: not yet).
+  uploadRecordsBackfilledAt DateTime?
 }
 
 // Password reset tokens (for forgot password flow)

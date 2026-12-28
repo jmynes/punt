@@ -100,6 +100,8 @@ const NO_AUTH_HELPER: Record<string, string> = {
   '../branding/route.ts': 'public (the login page shows the app name and logo)',
   '../integrations/git-hook/route.ts': 'authorised by the project webhook secret',
   '../users/[username]/route.ts': 'getCurrentUser(), which returns null and does not throw',
+  '../uploads/[...path]/route.ts':
+    'serves files: public ones to anyone, the rest by getCurrentUser() (401/404, no JSON errors)',
   '../webhooks/github/route.ts': 'authorised by the webhook signature',
 }
 

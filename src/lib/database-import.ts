@@ -36,6 +36,7 @@ import { backfillSprintNumbers } from '@/lib/sprint-number'
 import { syncTicketNumberCounter } from '@/lib/ticket-number'
 import { placeTickets } from '@/lib/ticket-positions'
 import { decryptTotpSecret, reencryptTotpSecret } from '@/lib/totp'
+import { backfillUploadRecords, markUploadRecordsBackfilled } from '@/lib/upload-backfill'
 
 export interface ImportResult {
   success: boolean
@@ -430,6 +431,8 @@ async function wipeDatabase(tx: Parameters<Parameters<typeof db.$transaction>[0]
   await safeDeleteAll('ChatSession')
   await tx.ticketSprintHistory.deleteMany()
   await tx.attachment.deleteMany()
+  // Who may read which stored file: rebuilt for the imported data below
+  await safeDeleteAll('Upload')
   await tx.ticketActivity.deleteMany()
   await tx.ticketEdit.deleteMany()
   await tx.comment.deleteMany()
@@ -1022,6 +1025,23 @@ export async function importDatabase(
             })
           }
           counts.agents = agents.length
+        }
+      }
+
+      // Step 20: Upload rows. An export does not carry them, and without one
+      // only system admins could open an imported attachment: derive them from
+      // the imported tickets, as for files from before the table existed.
+      // (The table may not exist in a database that has not been pushed yet.)
+      const uploadTableExists = await tx.$queryRaw<{ exists: boolean }[]>`
+        SELECT EXISTS (
+          SELECT FROM information_schema.tables
+          WHERE table_schema = 'public' AND table_name = 'Upload'
+        ) as exists
+      `
+      if (uploadTableExists[0]?.exists) {
+        await backfillUploadRecords(tx)
+        if (existingColumns.has('uploadRecordsBackfilledAt')) {
+          await markUploadRecordsBackfilled(tx)
         }
       }
     },

@@ -810,6 +810,9 @@ export async function uploadAndAttachFile(
     const blob = new Blob([uint8], { type: contentType })
     const formData = new FormData()
     formData.append('files', blob, filename)
+    // The project the file belongs to: the server records it, and only that
+    // project's members (and their API keys) can open the file afterwards
+    formData.append('projectId', projectKey)
 
     const uploadResponse = await fetch(`${baseUrl}/api/upload`, {
       method: 'POST',

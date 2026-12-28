@@ -457,6 +457,7 @@ export function TicketForm({
           onChange={(files) => updateField('attachments', files as UploadedFileInfo[])}
           maxFiles={10}
           disabled={disabled}
+          projectKey={projectKey || undefined}
         />
         <p className="text-xs text-zinc-500">
           Upload images, videos, PDFs, or documents. Max 10 files.

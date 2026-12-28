@@ -18,6 +18,7 @@ import {
   retireTicketNumber,
   TICKET_ALLOCATION_TRANSACTION_OPTIONS,
 } from '@/lib/ticket-number'
+import { moveTicketUploads } from '@/lib/upload-access'
 
 const moveTicketSchema = z.object({
   targetProjectId: z.string().min(1, 'Target project ID is required'),
@@ -38,6 +39,9 @@ const moveTicketSchema = z.object({
  * - Clears assigneeId if the assignee is not a member of the target project
  * - Clears watchers who are not members of the target project
  * - Removes ticket links (as linked tickets may be in different projects)
+ * - Takes the ticket's files along (attachments, images embedded in its
+ *   description and comments): they become readable by the target project's
+ *   members and stop being readable by the source project's
  * - Preserves: title, description, type, priority, storyPoints, etc.
  */
 export async function POST(
@@ -219,6 +223,9 @@ export async function POST(
         },
         select: TICKET_SELECT_FULL,
       })
+
+      // The ticket's files now belong to the project it is in
+      await moveTicketUploads(tx, ticketId, sourceProjectId, targetProjectId)
 
       // Recreate watchers for valid members
       if (validWatcherIds.length > 0) {

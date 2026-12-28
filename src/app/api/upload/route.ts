@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { handleApiError } from '@/lib/api-utils'
-import { requireAuth } from '@/lib/auth-helpers'
+import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import { logger } from '@/lib/logger'
 import {
   getFileCategoryForMimeType,
@@ -8,6 +8,7 @@ import {
   getSystemSettings,
   getUploadConfig,
 } from '@/lib/system-settings'
+import { recordUploads } from '@/lib/upload-access'
 import { checkUploadContent } from '@/lib/upload-content'
 import { getFileStorage } from '@/lib/upload-storage'
 
@@ -56,17 +57,34 @@ interface UploadedFileInfo {
 /**
  * POST /api/upload - store one or more attachment files
  *
+ * Form fields: `files` (one or more), and `projectId` (key or id) naming the
+ * project the files are for. The uploader must be a member of it. Each stored
+ * file gets an Upload row with the uploader and that project, and the row
+ * decides who can read the file (src/lib/upload-access.ts): the project's
+ * members. Without `projectId` the files belong to no project and only the
+ * uploader can read them.
+ *
  * All or nothing: every file is validated (type, content, size) before any is
- * written, and if a write fails the files already written are removed. A
- * request must not leave files behind that no response ever named.
+ * written, and if a write or the recording fails the files already written
+ * are removed. A request must not leave files behind that no response ever
+ * named.
  */
 export async function POST(request: Request) {
   try {
-    await requireAuth()
+    const user = await requireAuth()
 
     logger.info('File upload request received')
     const formData = await request.formData()
     const files = formData.getAll('files') as File[]
+
+    // The project the files belong to. Checked before anything is read or
+    // stored: 404 for no such project, 403 for a project the uploader is not in
+    const [projectField] = formData.getAll('projectId')
+    let projectId: string | null = null
+    if (typeof projectField === 'string' && projectField.trim() !== '') {
+      projectId = await requireProjectByKey(projectField.trim())
+      await requireMembership(user.id, projectId)
+    }
 
     if (!files || files.length === 0) {
       logger.warn('Upload request with no files')
@@ -162,6 +180,14 @@ export async function POST(request: Request) {
           size: file.size,
         })
       }
+
+      // Who stored the files and for which project: without this row nobody
+      // but a system admin could read them
+      await recordUploads(
+        uploadedFiles.map((file) => file.filename),
+        user.id,
+        projectId,
+      )
     } catch (error) {
       // The request fails as a whole: remove what it wrote so far
       await Promise.allSettled(writtenPaths.map((filepath) => storage.deleteFile(filepath)))
