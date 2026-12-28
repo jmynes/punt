@@ -335,14 +335,18 @@ export async function DELETE(
     // Emit real-time events for other clients
     const tabId = request.headers.get('X-Tab-Id') || undefined
 
-    // Emit project.deleted event for sidebar/project list updates
-    projectEvents.emitProjectEvent({
-      type: 'project.deleted',
-      projectId,
-      userId: user.id,
-      tabId,
-      timestamp: Date.now(),
-    })
+    // Emit project.deleted event for sidebar/project list updates. The
+    // memberships went with the project, so the people to tell are named here.
+    projectEvents.emitProjectEvent(
+      {
+        type: 'project.deleted',
+        projectId,
+        userId: user.id,
+        tabId,
+        timestamp: Date.now(),
+      },
+      { recipients: affectedMembers.map((member) => member.userId) },
+    )
 
     // Emit member.removed events for each affected user (for admin profile updates)
     for (const member of affectedMembers) {
