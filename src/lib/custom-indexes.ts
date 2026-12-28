@@ -83,7 +83,7 @@ export async function ensureCustomIndexes(
           `CREATE UNIQUE INDEX IF NOT EXISTS "${index}" ON "User" (lower("${column}"))`,
         )
         report.created.push(index)
-        log.info(`Created index: ${index}`)
+        log.info(`Index ready: ${index}`)
         continue
       } catch (error) {
         // A colliding row was inserted between the check and the build
@@ -111,7 +111,7 @@ export async function ensureCustomIndexes(
     `CREATE UNIQUE INDEX IF NOT EXISTS "Sprint_projectId_number_key" ON "Sprint" ("projectId", "number") WHERE "number" IS NOT NULL`,
   )
   report.created.push('Sprint_projectId_number_key')
-  log.info('Created index: Sprint_projectId_number_key')
+  log.info('Index ready: Sprint_projectId_number_key')
 
   return report
 }
