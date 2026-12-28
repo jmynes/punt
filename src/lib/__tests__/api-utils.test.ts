@@ -15,6 +15,7 @@ import {
   handleApiError,
   isRecordNotFoundError,
   isUniqueConstraintError,
+  missingReferencedRecord,
   missingRelatedRecord,
   rateLimitExceeded,
 } from '@/lib/api-utils'
@@ -274,5 +275,122 @@ describe('rateLimitExceeded', () => {
 
     expect(response.headers.get('Retry-After')).toBe('0')
     expect((await response.json()).error).toBe('Too many requests. Please try again in 0 seconds.')
+  })
+})
+
+// The real errors come from the database in api-utils-missing-relation.db.test.ts
+describe('a write that names a row that no longer exists by its id (Prisma P2003)', () => {
+  /** A foreign key failure as Prisma 7 reports it through the node-postgres adapter. */
+  const p2003 = (cause?: unknown, modelName = 'Ticket') =>
+    Object.assign(new Error('Foreign key constraint violated'), {
+      code: 'P2003',
+      meta: { modelName, driverAdapterError: { name: 'DriverAdapterError', cause } },
+    })
+  const insertOrUpdate = (constraint: string) => ({
+    originalCode: '23503',
+    originalMessage: `insert or update on table "Ticket" violates foreign key constraint "${constraint}"`,
+    kind: 'ForeignKeyConstraintViolation',
+    constraint: { index: constraint },
+  })
+
+  it.each([
+    ['Ticket_assigneeId_fkey', 'assignee'],
+    ['Ticket_creatorId_fkey', 'reporter'],
+    ['Ticket_parentId_fkey', 'parent ticket'],
+    ['Ticket_sprintId_fkey', 'sprint'],
+    ['TicketWatcher_userId_fkey', 'watcher'],
+    ['TicketSprintHistory_sprintId_fkey', 'sprint'],
+    ['ProjectMember_roleId_fkey', 'role'],
+    ['Ticket_carriedFromSprintId_fkey', 'carried from sprint'],
+  ])('%s: the %s is what is missing', (constraint, what) => {
+    expect(missingReferencedRecord(p2003(insertOrUpdate(constraint)))).toEqual({
+      what,
+      message: `The selected ${what} no longer exists`,
+    })
+  })
+
+  it('is null for a delete that is refused because the row is still referenced', () => {
+    // PostgreSQL 18 reports a RESTRICT rule with its own code ...
+    expect(
+      missingReferencedRecord(
+        p2003(
+          {
+            originalCode: '23001',
+            originalMessage:
+              'update or delete on table "Column" violates RESTRICT setting of foreign key constraint "Ticket_columnId_fkey" on table "Ticket"',
+            kind: 'RestrictViolation',
+            constraint: { index: 'Ticket_columnId_fkey' },
+          },
+          'Column',
+        ),
+      ),
+    ).toBeNull()
+    // ... PostgreSQL 16 and 17 with the code of every other foreign key failure
+    expect(
+      missingReferencedRecord(
+        p2003(
+          {
+            originalCode: '23503',
+            originalMessage:
+              'update or delete on table "Column" violates foreign key constraint "Ticket_columnId_fkey" on table "Ticket"',
+            kind: 'ForeignKeyConstraintViolation',
+            constraint: { index: 'Ticket_columnId_fkey' },
+          },
+          'Column',
+        ),
+      ),
+    ).toBeNull()
+  })
+
+  it('is null without a constraint it can read, and for other errors', () => {
+    expect(missingReferencedRecord(p2003())).toBeNull()
+    expect(missingReferencedRecord(p2003({ kind: 'ForeignKeyConstraintViolation' }))).toBeNull()
+    expect(
+      missingReferencedRecord(
+        p2003({ kind: 'ForeignKeyConstraintViolation', constraint: { index: 'not a key' } }),
+      ),
+    ).toBeNull()
+    expect(
+      missingReferencedRecord(
+        p2003({ kind: 'ForeignKeyConstraintViolation', constraint: { fields: ['assigneeId'] } }),
+      ),
+    ).toBeNull()
+    expect(missingReferencedRecord({ code: 'P2003' })).toBeNull()
+    expect(missingReferencedRecord({ code: 'P2003', meta: null })).toBeNull()
+    expect(
+      missingReferencedRecord({
+        code: 'P2025',
+        meta: { driverAdapterError: { cause: insertOrUpdate('Ticket_assigneeId_fkey') } },
+      }),
+    ).toBeNull()
+    expect(missingReferencedRecord(new Error('x'))).toBeNull()
+    expect(missingReferencedRecord(null)).toBeNull()
+  })
+
+  it('handleApiError answers it with 400 and leaves a trace', async () => {
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const response = handleApiError(
+      p2003(insertOrUpdate('Ticket_assigneeId_fkey')),
+      'update ticket',
+    )
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'The selected assignee no longer exists' })
+    expect(consoleWarn).toHaveBeenCalledWith(expect.stringContaining('update ticket'))
+    expect(consoleError).not.toHaveBeenCalled()
+    consoleWarn.mockRestore()
+    consoleError.mockRestore()
+  })
+
+  it('handleApiError still answers 500 for a foreign key failure it cannot read', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const response = handleApiError(p2003(), 'delete column')
+
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({ error: 'Internal server error' })
+    consoleError.mockRestore()
   })
 })

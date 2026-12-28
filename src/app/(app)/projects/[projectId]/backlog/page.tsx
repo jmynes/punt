@@ -18,7 +18,7 @@ import {
 import { sortableKeyboardCoordinates } from '@dnd-kit/sortable'
 import { useQueryClient } from '@tanstack/react-query'
 import { List, Loader2, Plus, Settings2, TrendingUp } from 'lucide-react'
-import { useParams, useRouter } from 'next/navigation'
+import { useParams } from 'next/navigation'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BacklogFilters, ColumnConfig, FilterConfig } from '@/components/backlog'
 import { SprintHeader, SprintSection } from '@/components/sprints'
@@ -29,6 +29,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { sprintKeys, useProjectSprints } from '@/hooks/queries/use-sprints'
 import { ticketKeys, useColumnsByProject, useTicketsByProject } from '@/hooks/queries/use-tickets'
 import { useHasPermission } from '@/hooks/use-permissions'
+import { useProjectPageRedirect } from '@/hooks/use-project-page-redirect'
 import { getTabId, useRealtime } from '@/hooks/use-realtime'
 import { useSprintCompletion } from '@/hooks/use-sprint-completion'
 import { getProjectViewTabs, useTabCycleShortcut } from '@/hooks/use-tab-cycle-shortcut'
@@ -305,7 +306,6 @@ const createPointerCollisionDetection = (
 
 export default function BacklogPage() {
   const params = useParams()
-  const router = useRouter()
   const projectKey = params.projectId as string // URL now uses project key
   const { getProjectByKey, isLoading: projectsLoading } = useProjectsStore()
   const project = getProjectByKey(projectKey)
@@ -863,12 +863,9 @@ export default function BacklogPage() {
     ],
   )
 
-  // Redirect to dashboard if project doesn't exist after loading
-  useEffect(() => {
-    if (!projectsLoading && !project) {
-      router.replace('/')
-    }
-  }, [projectsLoading, project, router])
+  // Follow the project to its new key when it is renamed; leave for the
+  // dashboard when it is gone or never existed
+  useProjectPageRedirect(project, 'backlog')
 
   if (!projectsLoading && !project) {
     return null

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { ApiError } from '@/lib/api-errors'
 import { badRequestError, handleApiError, notFoundError, validationError } from '@/lib/api-utils'
+import { requireAttachmentRemoval } from '@/lib/attachment-permissions'
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
@@ -33,8 +34,11 @@ const restoreAttachmentsSchema = z.object({
  * request describes.
  *
  * Requires project membership, and every token must have been issued to the
- * user making the request, for an attachment of this ticket. All of the
- * attachments are put back, or none.
+ * user making the request, for an attachment of this ticket. Putting an
+ * attachment back takes what removing it took, checked again now: the right
+ * to edit the ticket for a file the user attached herself, or
+ * `attachments.manage_any` (see src/lib/attachment-permissions.ts). All of
+ * the attachments are put back, or none.
  *
  * Answers `{ attachments, alreadyRestored }` with the rows in request order. A
  * token works once: the same request sent again writes nothing and lists the
@@ -42,7 +46,7 @@ const restoreAttachmentsSchema = z.object({
  *
  * Errors: 400 not a valid token (or one for another ticket), or the ticket
  * would hold more attachments than allowed; 403 issued to another user or
- * project; 409 the file is attached to a ticket again; 410 expired, already
+ * project, or the user may no longer change the ticket's attachments; 409 the file is attached to a ticket again; 410 expired, already
  * used (and the attachment removed again since), made by another version of
  * the app, or the file is no longer stored.
  */
@@ -60,7 +64,7 @@ export async function POST(
     // Verify ticket exists and belongs to project
     const ticket = await db.ticket.findFirst({
       where: { id: ticketId, projectId },
-      select: { id: true },
+      select: { id: true, creatorId: true },
     })
 
     if (!ticket) {
@@ -82,6 +86,16 @@ export async function POST(
     )
     if (tokens.some((token) => token.data.attachment.ticketId !== ticketId)) {
       return badRequestError('This undo is not valid')
+    }
+    // Whoever may no longer remove these attachments may not put them back
+    // either (the right to edit the ticket can have gone since the removal)
+    for (const token of tokens) {
+      await requireAttachmentRemoval(
+        user.id,
+        projectId,
+        ticket.creatorId,
+        token.data.attachment.uploaderId,
+      )
     }
     const ids = tokens.map((token) => token.data.attachment.id)
     if (new Set(ids).size !== ids.length) {

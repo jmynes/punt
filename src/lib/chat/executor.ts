@@ -16,30 +16,27 @@
  *     activity timeline gets its entries (`src/lib/audit.ts`), attributed to
  *     the agent when the chat request came through an agent's API key.
  *
- * create_ticket goes through `createTicket` (`src/lib/ticket-create.ts`), the
- * function the ticket route uses, so the two cannot differ. The ticket route's
- * update has no such function yet; update_ticket makes the same audit and
- * event calls itself.
+ * Neither tool writes a ticket itself. create_ticket goes through
+ * `createTicket` (`src/lib/ticket-create.ts`) and update_ticket through
+ * `updateTicket` (`src/lib/ticket-update.ts`), the functions the ticket routes
+ * use, so a tool and its route cannot differ: resolution and status are
+ * coupled, the sprint history is kept, a completed sprint takes no unresolved
+ * ticket, and the activity entries and events are the route's.
  */
 
 import type { Prisma } from '@/generated/prisma/client'
 import { isAllowed } from '@/lib/api-errors'
-import {
-  type AgentContext,
-  agentColumns,
-  computeTicketChanges,
-  createActivityGroupId,
-  type FieldChange,
-  logBatchChanges,
-} from '@/lib/audit'
+import { type AgentContext, agentColumns, computeTicketChanges } from '@/lib/audit'
 import { requirePermission, requireTicketPermission } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
-import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
 import { type ProjectViewer, visibleProjectsWhere } from '@/lib/project-visibility'
 import { createTicket as createTicketInProject, createTicketSchema } from '@/lib/ticket-create'
-import { getTicketUpdateEventType } from '@/lib/ticket-mutations-server'
-import { moveTicketToColumn } from '@/lib/ticket-positions'
+import {
+  findTicketForUpdate,
+  updateTicket as updateTicketInProject,
+  updateTicketSchema,
+} from '@/lib/ticket-update'
 import type { ChatToolName } from './tools'
 
 // biome-ignore lint/suspicious/noExplicitAny: dynamic AI model input
@@ -365,11 +362,6 @@ async function createTicket(input: ToolInput, actor: ToolActor): Promise<ToolRes
   }
 }
 
-/** A column as the activity timeline stores it, to draw its icon and colour. */
-function columnForActivity(column: { name: string; icon: string | null; color: string | null }) {
-  return JSON.stringify({ name: column.name, icon: column.icon, color: column.color })
-}
-
 async function updateTicket(input: ToolInput, actor: ToolActor): Promise<ToolResult> {
   const { key, ...updates } = input
   const match = key.match(/^([A-Z]+)-(\d+)$/i)
@@ -380,104 +372,71 @@ async function updateTicket(input: ToolInput, actor: ToolActor): Promise<ToolRes
   const [, projectKey, numberStr] = match
   const number = parseInt(numberStr, 10)
 
-  const ticket = await db.ticket.findFirst({
+  // The ticket, if the user can see its project
+  const found = await db.ticket.findFirst({
     where: {
       number,
       project: { key: projectKey.toUpperCase(), ...visibleProjectsWhere(actor) },
     },
-    include: {
-      project: { select: { key: true } },
-      column: { select: { name: true, icon: true, color: true } },
-      sprint: { select: { name: true } },
-      labels: { select: { id: true } },
-    },
+    select: { id: true, projectId: true },
   })
+  // ... as the update reads it (PATCH tickets/[ticketId] starts here)
+  const ticket = found ? await findTicketForUpdate(found.projectId, found.id) : null
 
-  if (!ticket) {
+  if (!found || !ticket) {
     return { success: false, result: `Ticket ${key} not found or access denied` }
   }
+  const projectId = found.projectId
+  const ticketKey = `${projectKey.toUpperCase()}-${number}`
 
-  if (
-    !(await isAllowed(
-      requireTicketPermission(actor.id, ticket.projectId, ticket.creatorId, 'edit'),
-    ))
-  ) {
+  if (!(await isAllowed(requireTicketPermission(actor.id, projectId, ticket.creatorId, 'edit')))) {
     return {
       success: false,
-      result: `You do not have permission to edit ${ticket.project.key}-${ticket.number}`,
+      result: `You do not have permission to edit ${ticketKey}`,
     }
   }
 
-  const data: Prisma.TicketUpdateInput = {}
+  // The model names the status, people, sprints and labels; the ticket API
+  // takes ids. A name that matches nothing is left out, as before.
+  const data: Record<string, unknown> = {}
   const changes: string[] = []
-  // A status change goes through the position rule, not through `data`
-  let moveToColumnId: string | null = null
-
-  // The ticket before and after, field by field as the activity timeline
-  // names them, to log what really changed (see PATCH tickets/[ticketId])
-  const before: Record<string, unknown> = {
-    title: ticket.title,
-    description: ticket.description,
-    type: ticket.type,
-    priority: ticket.priority,
-    storyPoints: ticket.storyPoints,
-    resolution: ticket.resolution,
-    columnId: ticket.columnId,
-    assigneeId: ticket.assigneeId,
-    sprintId: ticket.sprintId,
-    labels: ticket.labels.map((l) => l.id).sort(),
-  }
-  const after: Record<string, unknown> = {}
-  let newColumn: { name: string; icon: string | null; color: string | null } | null = null
-  let newSprintName: string | null = null
 
   if (updates.title) {
     data.title = updates.title
-    after.title = updates.title
     changes.push(`title → "${updates.title}"`)
   }
   if (updates.description !== undefined) {
     data.description = updates.description
-    after.description = updates.description
     changes.push('description updated')
   }
   if (updates.type) {
     data.type = updates.type
-    after.type = updates.type
     changes.push(`type → ${updates.type}`)
   }
   if (updates.priority) {
     data.priority = updates.priority
-    after.priority = updates.priority
     changes.push(`priority → ${updates.priority}`)
   }
   if (updates.storyPoints !== undefined) {
     data.storyPoints = updates.storyPoints
-    after.storyPoints = updates.storyPoints
     changes.push(`points → ${updates.storyPoints ?? 'none'}`)
   }
   if (updates.resolution !== undefined) {
+    // Only the resolution: when the ticket was resolved, and the column that
+    // goes with it, follow from it in `updateTicket`
     data.resolution = updates.resolution
-    if (updates.resolution) {
-      data.resolvedAt = new Date()
-    } else {
-      data.resolvedAt = null
-    }
-    after.resolution = updates.resolution
     changes.push(`resolution → ${updates.resolution ?? 'none'}`)
   }
 
   // Handle column
   if (updates.column) {
     const columns = await db.column.findMany({
-      where: { projectId: ticket.projectId },
+      where: { projectId },
     })
     const columnLower = updates.column.toLowerCase()
     const column = columns.find((c) => c.name.toLowerCase() === columnLower)
     if (column) {
-      if (column.id !== ticket.columnId) moveToColumnId = column.id
-      after.columnId = column.id
-      newColumn = column
+      data.columnId = column.id
       changes.push(`status → ${column.name}`)
     }
   }
@@ -485,12 +444,11 @@ async function updateTicket(input: ToolInput, actor: ToolActor): Promise<ToolRes
   // Handle assignee
   if (updates.assignee !== undefined) {
     if (updates.assignee === null) {
-      data.assignee = { disconnect: true }
-      after.assigneeId = null
+      data.assigneeId = null
       changes.push('assignee → none')
     } else {
       const projectMembers = await db.projectMember.findMany({
-        where: { projectId: ticket.projectId },
+        where: { projectId },
         include: { user: { select: { id: true, name: true } } },
       })
       const assigneeLower = updates.assignee.toLowerCase()
@@ -498,8 +456,7 @@ async function updateTicket(input: ToolInput, actor: ToolActor): Promise<ToolRes
         m.user.name.toLowerCase().includes(assigneeLower),
       )?.user
       if (assigneeUser) {
-        data.assignee = { connect: { id: assigneeUser.id } }
-        after.assigneeId = assigneeUser.id
+        data.assigneeId = assigneeUser.id
         changes.push(`assignee → ${assigneeUser.name}`)
       }
     }
@@ -508,19 +465,16 @@ async function updateTicket(input: ToolInput, actor: ToolActor): Promise<ToolRes
   // Handle sprint
   if (updates.sprint !== undefined) {
     if (updates.sprint === null) {
-      data.sprint = { disconnect: true }
-      after.sprintId = null
+      data.sprintId = null
       changes.push('sprint → backlog')
     } else {
       const sprints = await db.sprint.findMany({
-        where: { projectId: ticket.projectId },
+        where: { projectId },
       })
       const sprintLower = updates.sprint.toLowerCase()
       const sprintObj = sprints.find((s) => s.name.toLowerCase() === sprintLower)
       if (sprintObj) {
-        data.sprint = { connect: { id: sprintObj.id } }
-        after.sprintId = sprintObj.id
-        newSprintName = sprintObj.name
+        data.sprintId = sprintObj.id
         changes.push(`sprint → ${sprintObj.name}`)
       }
     }
@@ -529,67 +483,49 @@ async function updateTicket(input: ToolInput, actor: ToolActor): Promise<ToolRes
   // Handle labels
   if (updates.labels) {
     const allLabels = await db.label.findMany({
-      where: { projectId: ticket.projectId },
+      where: { projectId },
     })
     const labelsLower = updates.labels.map((l: string) => l.toLowerCase())
     const labelObjs = allLabels.filter((l) => labelsLower.includes(l.name.toLowerCase()))
-    data.labels = { set: labelObjs.map((l) => ({ id: l.id })) }
-    after.labels = labelObjs.map((l) => l.id).sort()
+    data.labelIds = labelObjs.map((l) => l.id)
     changes.push(`labels → ${labelObjs.map((l) => l.name).join(', ') || 'none'}`)
   }
 
   // Only what differs from the ticket as it is. Nothing differs: nothing is
   // written, logged or announced.
-  const fieldChanges = computeTicketChanges(before, after)
-  if (fieldChanges.length === 0) {
+  const { labelIds, ...fields } = data
+  const differs = computeTicketChanges(
+    { ...ticket, labels: ticket.labels.map((l) => l.id).sort() },
+    { ...fields, ...(Array.isArray(labelIds) && { labels: [...labelIds].sort() }) },
+  )
+  if (differs.length === 0) {
     return { success: true, result: 'No changes to apply' }
   }
 
-  if (moveToColumnId !== null) {
-    // To the bottom of the new column, with the other changes in one transaction
-    await moveTicketToColumn(db, ticket.projectId, ticket.id, moveToColumnId, data)
-  } else {
-    await db.ticket.update({ where: { id: ticket.id }, data })
+  // From here on this is PATCH /api/projects/<key>/tickets/<id>: the same
+  // schema, and the same function for the checks, resolution and status
+  // coupled, the placement, the sprint history, the activity entries and the
+  // event. No tab id: no tab made this change itself, so every tab, the
+  // chatting one included, has to fetch the ticket.
+  const parsed = updateTicketSchema.safeParse(data)
+  if (!parsed.success) {
+    const problems = parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+    return { success: false, result: `Invalid update: ${problems.join('; ')}` }
   }
 
-  // The activity timeline, in the shapes the ticket route stores: the column
-  // with its icon and colour, the assignee by id, the sprint by name
-  const activityChanges: FieldChange[] = fieldChanges.map((change) => {
-    if (change.field === 'columnId' && newColumn) {
-      return {
-        field: 'status',
-        oldValue: columnForActivity(ticket.column),
-        newValue: columnForActivity(newColumn),
-      }
-    }
-    if (change.field === 'assigneeId') {
-      return { field: 'assignee', oldValue: change.oldValue, newValue: change.newValue }
-    }
-    if (change.field === 'sprintId') {
-      return { field: 'sprint', oldValue: ticket.sprint?.name ?? null, newValue: newSprintName }
-    }
-    return change
-  })
-  await logBatchChanges(
-    ticket.id,
-    actor.id,
-    activityChanges,
-    activityChanges.length > 1 ? createActivityGroupId() : undefined,
-    actor,
-  )
+  const updated = await updateTicketInProject(actor, projectId, ticket, parsed.data)
+  if ('invalid' in updated) {
+    return { success: false, result: updated.invalid }
+  }
 
-  // Tell the project's open boards. No tab id: no tab made this change itself,
-  // so every tab, the chatting one included, has to fetch the ticket.
-  projectEvents.emitTicketEvent({
-    type: getTicketUpdateEventType(
-      moveToColumnId !== null,
-      fieldChanges.some((change) => change.field === 'sprintId'),
-    ),
-    projectId: ticket.projectId,
-    ticketId: ticket.id,
-    userId: actor.id,
-    timestamp: Date.now(),
-  })
+  // What the change brought with it: a resolution for a ticket moved to Done
+  // (or none for one moved out), the Done column for a ticket that was resolved
+  if (data.resolution === undefined && updated.ticket.resolution !== ticket.resolution) {
+    changes.push(`resolution → ${updated.ticket.resolution ?? 'none'}`)
+  }
+  if (data.columnId === undefined && updated.ticket.columnId !== ticket.columnId) {
+    changes.push(`status → ${updated.ticket.column.name}`)
+  }
 
   return { success: true, result: `Updated ${key}: ${changes.join(', ')}` }
 }

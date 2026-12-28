@@ -10,7 +10,7 @@
  * IMPORTANT: server-side only.
  */
 
-import { dirname, resolve } from 'node:path'
+import { dirname, extname, resolve } from 'node:path'
 import type { Prisma } from '@/generated/prisma/client'
 import { getUploadRoot, SERVED_MEDIA_TYPES, servedMediaType } from '@/lib/serve-upload'
 import { getFileStorage } from '@/lib/upload-storage'
@@ -111,6 +111,59 @@ export function attachmentMediaType(
     return declared
   }
   return UNKNOWN_MEDIA_TYPE
+}
+
+/** Longest name an attachment is shown under, in characters. */
+export const MAX_ATTACHMENT_NAME_LENGTH = 255
+
+/**
+ * Characters that have no place in a name on show: control characters, line
+ * and paragraph separators, and the invisible marks that reorder or hide
+ * text (a right-to-left override makes "gpj.exe" read as "exe.jpg").
+ */
+const UNPRINTABLE = /[\p{Cc}\u061C\u200B\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069\uFEFF]/gu
+
+/**
+ * The name an attachment is listed and downloaded under: the name the user
+ * gave the file, as far as it can be shown, otherwise the stored name.
+ *
+ * This is display text and nothing else. It never locates a file (that is the
+ * attachment's `url`, which the server derives from the stored name) and it
+ * never decides a type (the stored file's own). What is kept of the request's
+ * name:
+ *   - the last part of a path (`photos/a.png` is `a.png`): no `/`, no backslash
+ *   - no control or text-direction characters, no dots or spaces at either
+ *     end, single spaces
+ *   - at most `MAX_ATTACHMENT_NAME_LENGTH` characters, the extension kept
+ *   - an extension that says what the file is served as. A name that claims
+ *     another type gets the stored file's extension appended: a PNG sent as
+ *     `invoice.pdf` is shown as `invoice.pdf.png`.
+ *
+ * @param requested the `originalName` of the request, if any
+ */
+export function attachmentDisplayName(upload: StoredUpload, requested: unknown): string {
+  if (typeof requested !== 'string') return upload.filename
+
+  let name = requested
+    .normalize('NFC')
+    .replace(UNPRINTABLE, '')
+    // Only the file's own name, never where it came from
+    .replace(/^.*[\\/]/, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[.\s]+|[.\s]+$/g, '')
+  if (name === '') return upload.filename
+
+  // The extension must mean what the file is served as
+  const storedExtension = extname(upload.filename)
+  const suffix = servedMediaType(name) === upload.mediaType ? '' : storedExtension
+
+  // Shorten the part before the extension, by characters (not half of one)
+  const extension = suffix === '' ? extname(name) : suffix
+  const stem = [...(suffix === '' ? name.slice(0, name.length - extension.length) : name)]
+  const room = Math.max(1, MAX_ATTACHMENT_NAME_LENGTH - [...extension].length)
+  name = `${stem.slice(0, room).join('').trimEnd()}${extension}`
+
+  return name
 }
 
 /**

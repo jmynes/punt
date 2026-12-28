@@ -6,10 +6,9 @@ import { isAllowed } from '@/lib/api-errors'
 import { handleApiError, validationError } from '@/lib/api-utils'
 import { requireTicketPermission } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
-import { projectEvents } from '@/lib/events'
 import { parseCommitMessage, type TicketAction } from '@/lib/git-hooks'
 import { isCompletedColumn } from '@/lib/sprint-utils'
-import { moveTicketToColumn } from '@/lib/ticket-positions'
+import { moveTicketToStatus } from '@/lib/ticket-update'
 
 /**
  * Hash an MCP API key using SHA-256
@@ -29,6 +28,11 @@ function hashMcpKey(apiKey: string): string {
  * - "close": Move ticket to Done column and set resolution
  * - "reference": Add commit info to ticket (future: comments)
  * - "in_progress": Move ticket to In Progress column
+ *
+ * "close" and "in_progress" are a change of the ticket's status, made with
+ * `updateTicket` (src/lib/ticket-update.ts) like the same change through
+ * PATCH tickets/[ticketId]: the resolution follows the column, the move is
+ * logged in the ticket's activity and the project's open boards are told.
  *
  * The endpoint acts for the owner of the API key. "close" and "in_progress"
  * edit the ticket, so they need what editing it through the API needs
@@ -249,20 +253,15 @@ async function processTicketAction(
 
       // Only update if not already done
       if (!isCompletedColumn(ticket.column.name)) {
-        // To the bottom of the column, ranked by the shared position rule
-        await moveTicketToColumn(db, project.id, ticket.id, doneColumn.id, {
-          resolution: 'Done',
-          resolvedAt: new Date(),
-        })
-
-        // Emit SSE event
-        projectEvents.emitTicketEvent({
-          type: 'ticket.moved',
-          projectId: project.id,
-          ticketId: ticket.id,
-          userId,
-          timestamp: Date.now(),
-        })
+        const refused = await moveTicketToStatus(
+          { id: userId },
+          project.id,
+          ticket.id,
+          doneColumn.id,
+        )
+        if (refused) {
+          return { ticketKey, action, success: false, message: refused, ticketId: ticket.id }
+        }
       }
 
       return {
@@ -295,20 +294,15 @@ async function processTicketAction(
         currentColName === 'doing'
 
       if (!isAlreadyInProgress && !isCompletedColumn(ticket.column.name)) {
-        // To the bottom of the column; clear the resolution if it was done
-        await moveTicketToColumn(db, project.id, ticket.id, inProgressColumn.id, {
-          resolution: null,
-          resolvedAt: null,
-        })
-
-        // Emit SSE event
-        projectEvents.emitTicketEvent({
-          type: 'ticket.moved',
-          projectId: project.id,
-          ticketId: ticket.id,
-          userId,
-          timestamp: Date.now(),
-        })
+        const refused = await moveTicketToStatus(
+          { id: userId },
+          project.id,
+          ticket.id,
+          inProgressColumn.id,
+        )
+        if (refused) {
+          return { ticketKey, action, success: false, message: refused, ticketId: ticket.id }
+        }
       }
 
       return {
