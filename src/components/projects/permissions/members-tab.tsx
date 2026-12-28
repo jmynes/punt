@@ -39,14 +39,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  availableUserKeys,
-  memberKeys,
-  useProjectMembers,
-  useUpdateMember,
-} from '@/hooks/queries/use-members'
+import { availableUserKeys, memberKeys, useProjectMembers } from '@/hooks/queries/use-members'
 import { useProjectRoles } from '@/hooks/queries/use-roles'
 import { useCurrentUser } from '@/hooks/use-current-user'
+import { useMemberRoleChange } from '@/hooks/use-member-role-change'
 import { useHasPermission, useIsSystemAdmin, useMyRealPermissions } from '@/hooks/use-permissions'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
@@ -70,7 +66,12 @@ interface MembersTabProps {
 export function MembersTab({ projectId, projectKey }: MembersTabProps) {
   const { data: members, isLoading: membersLoading } = useProjectMembers(projectId)
   const { data: roles, isLoading: rolesLoading } = useProjectRoles(projectId)
-  const updateMember = useUpdateMember(projectId)
+  // Role change from a member row (registers undo like the Roles tab does)
+  const handleRoleChange = useMemberRoleChange({
+    projectId,
+    members: members ?? [],
+    roles: roles ?? [],
+  })
   const currentUser = useCurrentUser()
   const queryClient = useQueryClient()
   const isSystemAdmin = useIsSystemAdmin()
@@ -213,10 +214,6 @@ export function MembersTab({ projectId, projectKey }: MembersTabProps) {
       }
       return next
     })
-  }
-
-  const handleRoleChange = async (memberId: string, roleId: string) => {
-    await updateMember.mutateAsync({ memberId, roleId })
   }
 
   const handleRemoveMember = async () => {
