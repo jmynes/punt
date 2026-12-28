@@ -193,8 +193,11 @@ describe('DELETE /api/projects/[projectId]', () => {
     const res = await DELETE(deleteReq({ confirmPassword: 'right' }), { params })
     expect(res.status).toBe(200)
     expect(db.project.delete).toHaveBeenCalled()
+    // The memberships are gone with the project: the former members are named,
+    // so the event can still be delivered to them
     expect(projectEvents.emitProjectEvent).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'project.deleted' }),
+      { recipients: ['u2'] },
     )
     // Flagged as a consequence of the deletion, so members' tabs do not announce
     // "you were removed" for a project that no longer exists

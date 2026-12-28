@@ -48,8 +48,10 @@ export function ProjectSettingsShell({ tab, children }: ProjectSettingsShellProp
   const canManageLabels = useHasPermission(projectId, PERMISSIONS.LABELS_MANAGE)
   const canManageRoles = useHasPermission(projectId, PERMISSIONS.MEMBERS_ADMIN)
 
-  // Connect to real-time updates
-  useRealtime(projectId, _hasHydrated)
+  // Connect to real-time updates, once the project is known by id. Until the
+  // project list has loaded `projectId` is the key from the URL: a stream
+  // opened with it would be closed and opened again a moment later.
+  useRealtime(projectId, _hasHydrated && !!project)
 
   // Set active project
   useEffect(() => {

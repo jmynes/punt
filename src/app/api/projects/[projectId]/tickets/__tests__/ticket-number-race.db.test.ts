@@ -26,6 +26,7 @@ vi.mock('@/lib/auth-helpers', () => ({
     throw new Error('Project not found')
   }),
   requirePermission: vi.fn().mockResolvedValue(true),
+  requireTicketPermission: vi.fn().mockResolvedValue(true),
   requireMembership: vi.fn().mockResolvedValue(undefined),
 }))
 

@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto'
 import { headers } from 'next/headers'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { isAllowed } from '@/lib/api-errors'
 import { handleApiError, validationError } from '@/lib/api-utils'
+import { requireTicketPermission } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { parseCommitMessage, type TicketAction } from '@/lib/git-hooks'
@@ -26,6 +28,11 @@ function hashMcpKey(apiKey: string): string {
  * - "close": Move ticket to Done column and set resolution
  * - "reference": Add commit info to ticket (future: comments)
  * - "in_progress": Move ticket to In Progress column
+ *
+ * The endpoint acts for the owner of the API key. "close" and "in_progress"
+ * edit the ticket, so they need what editing it through the API needs
+ * (tickets.manage_any, or tickets.manage_own for the owner's own ticket);
+ * "reference" changes nothing and needs project membership only.
  */
 
 const commitSchema = z.object({
@@ -184,6 +191,7 @@ async function processTicketAction(
     select: {
       id: true,
       columnId: true,
+      creatorId: true,
       column: { select: { name: true } },
       resolution: true,
     },
@@ -195,6 +203,21 @@ async function processTicketAction(
       action,
       success: false,
       message: `Ticket ${ticketKey} not found`,
+    }
+  }
+
+  // Closing or starting a ticket edits it: the rule of PATCH tickets/[ticketId].
+  // Checked before the dry-run answer, so a dry run reports what would happen.
+  if (
+    action !== 'reference' &&
+    !(await isAllowed(requireTicketPermission(userId, project.id, ticket.creatorId, 'edit')))
+  ) {
+    return {
+      ticketKey,
+      action,
+      success: false,
+      message: `No permission to update ticket ${ticketKey}`,
+      ticketId: ticket.id,
     }
   }
 

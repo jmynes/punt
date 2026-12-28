@@ -12,6 +12,7 @@ import { requireAuth } from '@/lib/auth-helpers'
 import { buildSystemPrompt } from '@/lib/chat/context'
 import { getUserProvider, type StreamEvent } from '@/lib/chat/providers'
 import { db } from '@/lib/db'
+import { type ProjectViewer, visibleProjectsWhere } from '@/lib/project-visibility'
 import type { ChatToolCall } from '@/types'
 
 const chatRequestSchema = z.object({
@@ -46,6 +47,23 @@ function generateSessionName(firstMessage: string): string {
     }
   }
   return name || 'New conversation'
+}
+
+/**
+ * The project to record on a new session: the one the client names, if the
+ * user can see it. An id from the request body is otherwise not recorded (the
+ * system prompt ignores such a project in the same way).
+ */
+async function visibleProjectId(
+  projectId: string | undefined,
+  viewer: ProjectViewer,
+): Promise<string | null> {
+  if (!projectId) return null
+  const project = await db.project.findFirst({
+    where: { id: projectId, ...visibleProjectsWhere(viewer) },
+    select: { id: true },
+  })
+  return project?.id ?? null
 }
 
 export async function POST(request: Request) {
@@ -103,7 +121,7 @@ export async function POST(request: Request) {
         data: {
           name: sessionName,
           userId: currentUser.id,
-          projectId: context?.projectId || null,
+          projectId: await visibleProjectId(context?.projectId, currentUser),
         },
       })
       sessionId = session.id
