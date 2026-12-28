@@ -203,10 +203,12 @@ export async function verifyRecoveryCode(code: string, hashedCodes: unknown): Pr
 
 /**
  * Mark a recovery code as used by clearing it from the array.
- * Returns the updated array (stored as native JSON in PostgreSQL).
+ * Returns the updated array (stored as native JSON in PostgreSQL). The array
+ * passed in is left as it was, so a caller can still compare the stored codes
+ * against the ones it read.
  */
 export function markRecoveryCodeUsed(hashedCodes: unknown, index: number): string[] {
-  const codes = coerceRecoveryCodes(hashedCodes)
+  const codes = [...coerceRecoveryCodes(hashedCodes)]
   codes[index] = '' // Mark as used
   return codes
 }
