@@ -92,11 +92,14 @@ const bobDetails = {
 
 type Write = { method: string; url: string; body: unknown }
 let writes: Write[]
+/** What the server answers to a GET, by path; any other read gets an empty list. */
+let reads: Record<string, unknown>
 /** How the server answers a write; reads get empty lists. */
 let answerWrite: (write: Write) => Response
 
 function installServer() {
   writes = []
+  reads = {}
   answerWrite = () => json({ id: 'm-new' })
   mockApiFetch.mockImplementation(async (input, init) => {
     const url = String(input)
@@ -108,7 +111,8 @@ function installServer() {
     }
     if (url === '/api/users/bob') return json(bobDetails)
     if (url.includes('/roles/reset-defaults')) return json(null)
-    return json([])
+    const read = Object.entries(reads).find(([path]) => url.split('?')[0] === path)
+    return json(read ? read[1] : [])
   })
 }
 
@@ -461,5 +465,276 @@ describe('the admin Users page', () => {
     await press('y')
 
     expect(appWideHandler).not.toHaveBeenCalled()
+  })
+})
+
+// The pages with data on them, used through their own controls: what a click
+// records is what Ctrl+Z later sends.
+describe('through the controls of the page', () => {
+  const role = (id: string, name: string, position: number) => ({
+    id,
+    name,
+    color: '#3b82f6',
+    description: null,
+    isDefault: true,
+    position,
+    permissions: ['members.manage'],
+    memberCount: 1,
+  })
+  const roles = [
+    role('role-owner', 'Owner', 0),
+    role('role-admin', 'Admin', 1),
+    role('role-member', 'Member', 2),
+  ]
+  const member = (id: string, userId: string, name: string, roleId: string) => ({
+    id,
+    roleId,
+    overrides: null,
+    userId,
+    projectId: PROJECT,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    user: {
+      id: userId,
+      username: name.toLowerCase(),
+      name,
+      email: `${name.toLowerCase()}@example.com`,
+      avatar: null,
+      avatarColor: null,
+    },
+    role: roles.find((r) => r.id === roleId),
+  })
+  const members = [
+    member('m-viewer', 'viewer', 'Viewer', 'role-owner'),
+    member('m-ada', ADA, 'Ada', 'role-member'),
+    member('m-bob', BOB, 'Bob', 'role-member'),
+  ]
+  const account = (id: string, name: string, overrides: Record<string, unknown> = {}) => ({
+    id,
+    username: name.toLowerCase(),
+    name,
+    email: `${name.toLowerCase()}@example.com`,
+    avatar: null,
+    avatarColor: null,
+    isSystemAdmin: false,
+    isActive: true,
+    totpEnabled: false,
+    hasMcpApiKey: false,
+    hasClaudeChat: false,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    lastLoginAt: null,
+    _count: { projects: 1 },
+    ...overrides,
+  })
+
+  beforeEach(() => {
+    reads = {
+      [`/api/projects/${PROJECT}/members`]: members,
+      [`/api/projects/${PROJECT}/roles`]: roles,
+      '/api/admin/users': [
+        account('viewer', 'Viewer', { isSystemAdmin: true }),
+        account(ADA, 'Ada'),
+        account(BOB, 'Bob', { isActive: false }),
+      ],
+    }
+  })
+
+  /** Lets the requests a click started, and the state they change, settle. */
+  const settle = (ms = 50) =>
+    act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, ms))
+    })
+  const click = async (element: HTMLElement) => {
+    fireEvent.click(element)
+    await settle()
+  }
+  /** Every write succeeds; a membership the server creates gets a new id. */
+  const acceptWrites = () => {
+    let created = 0
+    answerWrite = (write) =>
+      json(write.method === 'POST' ? { id: `m-new-${++created}` } : { success: true })
+  }
+
+  it('Members tab: remove with the button, then Ctrl+Z, Ctrl+Y', async () => {
+    acceptWrites()
+    renderPage('members')
+    await screen.findByText('Ada')
+
+    await click(screen.getAllByTitle('Remove from Project')[0])
+    await click(screen.getByRole('button', { name: 'Remove' }))
+
+    expect(writes).toEqual([{ method: 'DELETE', url: `/api/projects/${PROJECT}/members/m-ada` }])
+    expect(stacks().undoStack).toMatchObject([
+      {
+        type: 'memberRemove',
+        projectId: PROJECT,
+        members: [{ membershipId: 'm-ada', userId: ADA }],
+      },
+    ])
+
+    writes.length = 0
+    await press('z')
+    await press('y')
+
+    expect(writes).toEqual([
+      {
+        method: 'POST',
+        url: `/api/projects/${PROJECT}/members`,
+        body: { userId: ADA, roleId: 'role-member' },
+      },
+      { method: 'DELETE', url: `/api/projects/${PROJECT}/members/m-new-1` },
+    ])
+    expect(stacks()).toMatchObject({ undoStack: [{ type: 'memberRemove' }], redoStack: [] })
+  })
+
+  it('Members tab: remove everyone selected, then Ctrl+Z', async () => {
+    acceptWrites()
+    renderPage('members')
+    await screen.findByText('Ada')
+
+    // "Select all" leaves the viewer's own row out
+    await click(screen.getByRole('button', { name: 'Select all' }))
+    await click(screen.getByRole('button', { name: 'Remove' }))
+    await click(screen.getByRole('button', { name: 'Remove 2 Members' }))
+
+    expect(writes).toEqual([
+      { method: 'DELETE', url: `/api/projects/${PROJECT}/members/m-ada` },
+      { method: 'DELETE', url: `/api/projects/${PROJECT}/members/m-bob` },
+    ])
+
+    writes.length = 0
+    await press('z')
+
+    expect(writes).toEqual([
+      {
+        method: 'POST',
+        url: `/api/projects/${PROJECT}/members`,
+        body: { userId: ADA, roleId: 'role-member' },
+      },
+      {
+        method: 'POST',
+        url: `/api/projects/${PROJECT}/members`,
+        body: { userId: BOB, roleId: 'role-member' },
+      },
+    ])
+    // The redo will remove the memberships that exist now
+    expect(stacks()).toMatchObject({
+      undoStack: [],
+      redoStack: [{ members: [{ membershipId: 'm-new-1' }, { membershipId: 'm-new-2' }] }],
+    })
+  })
+
+  it('User page: remove from a project with the button, then Ctrl+Z', async () => {
+    acceptWrites()
+    renderPage('user')
+    await pageReady('user')
+
+    await click(screen.getAllByTitle('Remove from project')[0])
+    await click(screen.getByRole('button', { name: 'Remove' }))
+
+    expect(writes).toEqual([{ method: 'DELETE', url: '/api/projects/P1/members/m-bob-p1' }])
+    expect(stacks().undoStack).toMatchObject([
+      { type: 'memberRemove', members: [{ membershipId: 'm-bob-p1', userId: BOB }] },
+    ])
+
+    writes.length = 0
+    await press('z')
+
+    expect(writes).toEqual([
+      {
+        method: 'POST',
+        url: `/api/projects/${PROJECT}/members`,
+        body: { userId: BOB, roleId: 'role-member' },
+      },
+    ])
+    expect(stacks()).toMatchObject({
+      undoStack: [],
+      redoStack: [{ type: 'memberRemove', members: [{ membershipId: 'm-new-1' }] }],
+    })
+  })
+
+  it('Users page: disable and promote the selected users, then Ctrl+Z twice', async () => {
+    acceptWrites()
+    renderPage('users')
+    await screen.findByText('Ada')
+
+    // Narrow and sort the list first: the selection is made on what is shown
+    fireEvent.change(screen.getByPlaceholderText('Search by name or email...'), {
+      target: { value: 'a' },
+    })
+    await settle(400)
+    await click(screen.getByRole('button', { name: /^Name/ }))
+    await click(screen.getByRole('button', { name: 'Select all other Users' }))
+    await click(screen.getByRole('button', { name: 'Disable' }))
+    await click(screen.getByRole('button', { name: 'Confirm' }))
+    // Bob is disabled already: only Ada changes
+    expect(writes).toEqual([
+      { method: 'PATCH', url: '/api/admin/users/ada', body: { isActive: false, skipReauth: true } },
+    ])
+    writes.length = 0
+    await click(screen.getByRole('button', { name: 'Select all other Users' }))
+    await click(screen.getByRole('button', { name: 'Make Admin' }))
+    await click(screen.getByRole('button', { name: 'Confirm' }))
+    const promote = { isSystemAdmin: true, skipReauth: true }
+    expect(writes).toEqual([
+      { method: 'PATCH', url: '/api/admin/users/ada', body: promote },
+      { method: 'PATCH', url: '/api/admin/users/bob', body: promote },
+    ])
+    expect(stacks().undoStack).toMatchObject([{ type: 'userDisable' }, { type: 'userMakeAdmin' }])
+
+    writes.length = 0
+    await press('z')
+    await press('z')
+
+    const demote = { isSystemAdmin: false, skipReauth: true }
+    expect(writes).toEqual([
+      { method: 'PATCH', url: '/api/admin/users/ada', body: demote },
+      { method: 'PATCH', url: '/api/admin/users/bob', body: demote },
+      { method: 'PATCH', url: '/api/admin/users/ada', body: { isActive: true, skipReauth: true } },
+    ])
+    expect(stacks()).toMatchObject({
+      undoStack: [],
+      redoStack: [{ type: 'userMakeAdmin' }, { type: 'userDisable' }],
+    })
+  })
+
+  it('Roles tab: move a member into a role, then Ctrl+Z', async () => {
+    acceptWrites()
+    renderPage('roles')
+    await screen.findByText('Appearance')
+
+    await click(screen.getByRole('button', { name: /^Admin/ }))
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Permissions' }))
+    await settle()
+    await click(screen.getByRole('checkbox', { name: 'Manage labels' }))
+    await click(screen.getByRole('button', { name: 'Enable All' }))
+    await click(screen.getByRole('button', { name: 'Cancel' }))
+    // Edits to the role that were cancelled are not requests
+    expect(writes).toEqual([])
+    fireEvent.mouseDown(screen.getByRole('tab', { name: /^Members/ }))
+    await settle()
+    fireEvent.change(screen.getByPlaceholderText('Search users to add...'), {
+      target: { value: 'b' },
+    })
+    await settle(400)
+    await click(screen.getByRole('button', { name: /Bob/ }))
+
+    const memberUrl = `/api/projects/${PROJECT}/members/m-bob`
+    expect(writes).toEqual([{ method: 'PATCH', url: memberUrl, body: { roleId: 'role-admin' } }])
+    expect(stacks().undoStack).toMatchObject([
+      {
+        type: 'bulkMemberRoleChange',
+        projectId: PROJECT,
+        members: [
+          { membershipId: 'm-bob', previousRoleId: 'role-member', newRoleId: 'role-admin' },
+        ],
+      },
+    ])
+
+    writes.length = 0
+    await press('z')
+
+    expect(writes).toEqual([{ method: 'PATCH', url: memberUrl, body: { roleId: 'role-member' } }])
+    expect(stacks()).toMatchObject({ undoStack: [], redoStack: [{ type: 'bulkMemberRoleChange' }] })
   })
 })
