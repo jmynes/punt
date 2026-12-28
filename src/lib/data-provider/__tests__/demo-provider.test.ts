@@ -399,7 +399,8 @@ describe('createTickets', () => {
       { title: 'B', columnId: 'c2' },
     ])
 
-    expect(created.map((t) => t.title)).toEqual(['A', 'B'])
+    expect(created.tickets.map((t) => t.title)).toEqual(['A', 'B'])
+    expect(created.notes).toEqual([])
     expect(store.createTicket.mock.calls.map((call) => call[1])).toEqual(['c1', 'c2'])
   })
 
@@ -439,7 +440,7 @@ describe('deleteTicket and restoreTickets', () => {
     const restored = await provider.restoreTickets('p1', [undoToken as string])
 
     expect(store.restoreTicket).toHaveBeenCalledWith('p1', deleted)
-    expect(restored).toEqual({ tickets: [deleted], notes: [] })
+    expect(restored).toEqual({ tickets: [deleted], notes: [], alreadyRestored: [] })
   })
 
   it('reports what a ticket was restored without', async () => {

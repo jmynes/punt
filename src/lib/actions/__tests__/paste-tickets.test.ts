@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMockTicket } from '@/__tests__/utils/mocks'
-import { batchCreateTicketsAPI } from '@/hooks/queries/use-tickets'
+import { type BatchCreateResult, batchCreateTicketsAPI } from '@/hooks/queries/use-tickets'
 import { showToast } from '@/lib/toast'
 import { showUndoRedoToast } from '@/lib/undo-toast'
 import { useBoardStore } from '@/stores/board-store'
@@ -16,7 +16,8 @@ vi.mock('@/hooks/queries/use-tickets', () => ({
   batchCreateTicketsAPI: vi.fn(),
 }))
 vi.mock('@/lib/toast', () => ({
-  showToast: { error: vi.fn(), success: vi.fn(), dismiss: vi.fn() },
+  showToast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), dismiss: vi.fn() },
+  getEffectiveDuration: (duration: number) => duration,
 }))
 vi.mock('@/lib/undo-toast', () => ({
   showUndoRedoToast: vi.fn(),
@@ -49,7 +50,7 @@ describe('pasteTickets', () => {
       projects: [{ id: PROJECT_ID, key: 'PUNT', name: 'Punt', color: '#3b82f6' }],
     })
     // Default: API echoes back a server ticket per temp id
-    mockBatchCreate.mockResolvedValue(new Map())
+    mockBatchCreate.mockResolvedValue({ tickets: new Map(), notes: [] })
   })
 
   describe('validation', () => {
@@ -167,7 +168,7 @@ describe('pasteTickets', () => {
         for (const { tempId, columnId } of toCreate) {
           map.set(tempId, createMockTicket({ id: `server-${tempId}`, number: 2, columnId }))
         }
-        return map
+        return { tickets: map, notes: [] }
       })
 
       const result = pasteTickets({ projectId: PROJECT_ID, columns, copiedIds: ['ticket-1'] })
@@ -214,7 +215,7 @@ describe('pasteTickets', () => {
     })
 
     it('registers the tickets as being created until the server has answered', async () => {
-      let answer!: (saved: Map<string, TicketWithRelations>) => void
+      let answer!: (saved: BatchCreateResult) => void
       mockBatchCreate.mockImplementation(
         () =>
           new Promise((resolve) => {
@@ -230,7 +231,7 @@ describe('pasteTickets', () => {
       const waiting = settlePendingCreates([tempId])
 
       const saved = createMockTicket({ id: 'server-1', number: 2, columnId: 'col-1' })
-      answer(new Map([[tempId, saved]]))
+      answer({ tickets: new Map([[tempId, saved]]), notes: [] })
 
       expect((await waiting).get(tempId)).toBe(saved)
       expect(hasPendingCreate(tempId)).toBe(false)
@@ -254,7 +255,7 @@ describe('pasteTickets', () => {
         for (const { tempId, columnId } of toCreate) {
           map.set(tempId, createMockTicket({ id: `server-${tempId}`, number: 9, columnId }))
         }
-        return map
+        return { tickets: map, notes: [] }
       })
 
       pasteTickets({ projectId: PROJECT_ID, columns, copiedIds: ['ticket-1'] })
@@ -271,6 +272,77 @@ describe('pasteTickets', () => {
       })
       const entry = useUndoStore.getState().undoStack[0]
       expect(entry.action.type === 'paste' && entry.action.tickets[0].ticket.number).toBe(9)
+    })
+
+    it('pastes without an assignee who left the project, shows the saved ticket and says so', async () => {
+      // The copied ticket is assigned to someone who has been removed from the
+      // project since: the server makes the copy without them
+      const gone = { id: 'user-gone', name: 'Gone' } as TicketWithRelations['assignee']
+      original = createMockTicket({
+        id: 'ticket-1',
+        number: 1,
+        columnId: 'col-1',
+        title: 'Original',
+        assigneeId: 'user-gone',
+        assignee: gone,
+      })
+      columns = seedColumns([original])
+      useBoardStore.setState({ projects: { [PROJECT_ID]: columns }, _hasHydrated: true })
+      mockBatchCreate.mockImplementation(async (_projectId, toCreate) => ({
+        tickets: new Map(
+          toCreate.map(({ tempId, columnId }) => [
+            tempId,
+            createMockTicket({ id: 'server-9', number: 9, columnId, title: 'Original (copy)' }),
+          ]),
+        ),
+        notes: [
+          {
+            ticketId: 'server-9',
+            key: 'PUNT-9',
+            notes: ['without its assignee (no longer a member of the project)'],
+          },
+        ],
+      }))
+
+      pasteTickets({ projectId: PROJECT_ID, columns, copiedIds: ['ticket-1'] })
+
+      // The paste asked for the copy as it was, assignee included
+      expect(mockBatchCreate.mock.calls[0][1][0].ticketData.assigneeId).toBe('user-gone')
+      await vi.waitFor(() => expect(showToast.warning).toHaveBeenCalled())
+      expect(showToast.warning).toHaveBeenCalledWith(
+        'PUNT-9 was pasted with changes',
+        expect.objectContaining({
+          description: 'PUNT-9: pasted without its assignee (no longer a member of the project)',
+        }),
+      )
+      expect(showToast.error).not.toHaveBeenCalled()
+      // The board shows what was saved: the copy has no assignee
+      const pasted = useBoardStore
+        .getState()
+        .getColumns(PROJECT_ID)
+        .flatMap((c) => c.tickets)
+        .find((t) => t.id === 'server-9')
+      expect(pasted?.assigneeId).toBeNull()
+      // ... and it can be undone like any paste
+      expect(useUndoStore.getState().undoStack).toHaveLength(1)
+    })
+
+    it('says nothing more when every copy was made as asked', async () => {
+      vi.mocked(showUndoRedoToast).mockReturnValue('pasted-toast')
+      mockBatchCreate.mockImplementation(async (_projectId, toCreate) => ({
+        tickets: new Map(
+          toCreate.map(({ tempId, columnId }) => [
+            tempId,
+            createMockTicket({ id: 'server-9', number: 9, columnId }),
+          ]),
+        ),
+        notes: [],
+      }))
+
+      pasteTickets({ projectId: PROJECT_ID, columns, copiedIds: ['ticket-1'] })
+
+      await vi.waitFor(() => expect(showUndoRedoToast).toHaveBeenCalledTimes(2))
+      expect(showToast.warning).not.toHaveBeenCalled()
     })
 
     describe('when the server refuses the paste', () => {

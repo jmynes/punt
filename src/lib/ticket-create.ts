@@ -70,7 +70,68 @@ export const MAX_TICKETS_PER_BATCH = 500
 
 export const batchCreateTicketsSchema = z.object({
   tickets: z.array(createTicketSchema).min(1).max(MAX_TICKETS_PER_BATCH),
+  /**
+   * Create the tickets without an assignee or watchers who are not members of
+   * the project, instead of refusing the request (see `withoutFormerMembers`).
+   */
+  dropFormerMembers: z.boolean().optional().default(false),
 })
+
+/** What one created ticket was created without, as phrases: `without its assignee (...)`. */
+export interface TicketCreateNote {
+  ticketId: string
+  /** The ticket's key, e.g. PUNT-12 */
+  key: string
+  notes: string[]
+}
+
+const FORMER_MEMBER = 'no longer a member of the project'
+
+/**
+ * Take people who are not members of the project off tickets that are about
+ * to be created.
+ *
+ * A copy of a ticket names the people of the original. One of them may have
+ * left the project since the ticket was copied (or since the page loaded), and
+ * a ticket cannot be assigned to or watched by someone outside the project.
+ * Paste asks for the copy to be made without them rather than not at all.
+ *
+ * Only the assignee and the watchers are dropped. Everything else is still
+ * checked by `validateTicketCreate`, and so is a request that does not ask
+ * for this.
+ *
+ * @returns the tickets to create and, for each, what it lost (as phrases)
+ */
+export async function withoutFormerMembers(
+  items: CreateTicketData[],
+  projectId: string,
+): Promise<{ items: CreateTicketData[]; notes: string[][] }> {
+  const people = new Set<string>()
+  for (const item of items) {
+    if (item.assigneeId) people.add(item.assigneeId)
+    for (const watcherId of item.watcherIds) people.add(watcherId)
+  }
+  const outside = new Set(await validateMemberships([...people], projectId))
+  if (outside.size === 0) return { items, notes: items.map(() => []) }
+
+  const notes: string[][] = []
+  const kept = items.map((item) => {
+    const lost: string[] = []
+    const withoutAssignee = item.assigneeId != null && outside.has(item.assigneeId)
+    if (withoutAssignee) lost.push(`without its assignee (${FORMER_MEMBER})`)
+    const watcherIds = item.watcherIds.filter((watcherId) => !outside.has(watcherId))
+    const watchersLost = item.watcherIds.length - watcherIds.length
+    if (watchersLost === 1) lost.push(`without 1 watcher (${FORMER_MEMBER})`)
+    if (watchersLost > 1) {
+      lost.push(`without ${watchersLost} watchers (no longer members of the project)`)
+    }
+    notes.push(lost)
+    return lost.length === 0
+      ? item
+      : { ...item, assigneeId: withoutAssignee ? null : item.assigneeId, watcherIds }
+  })
+  return { items: kept, notes }
+}
 
 /** The user creating the tickets: the result of `requireAuth()`. */
 export interface TicketCreator {

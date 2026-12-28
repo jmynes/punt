@@ -101,19 +101,25 @@ describe('imperative API helpers', () => {
   })
 
   it('batchCreateTicketsAPI sends every ticket in one request and maps temp ids in order', async () => {
-    provider.createTickets = vi
-      .fn()
-      .mockResolvedValue([createMockTicket({ id: 'srv-a' }), createMockTicket({ id: 'srv-b' })])
+    const notes = [{ ticketId: 'srv-b', key: 'PUNT-2', notes: ['without its assignee (left)'] }]
+    provider.createTickets = vi.fn().mockResolvedValue({
+      tickets: [createMockTicket({ id: 'srv-a' }), createMockTicket({ id: 'srv-b' })],
+      notes,
+    })
 
-    const map = await batchCreateTicketsAPI(P, [
+    const { tickets: map, notes: reported } = await batchCreateTicketsAPI(P, [
       { tempId: 'tmp-a', columnId: 'col-1', ticketData: { title: 'A' } },
       { tempId: 'tmp-b', columnId: 'col-2', ticketData: { title: 'B' } },
     ])
 
     expect(provider.createTickets).toHaveBeenCalledTimes(1)
     expect(provider.createTicket).not.toHaveBeenCalled()
-    const [projectId, inputs] = provider.createTickets.mock.calls[0]
+    const [projectId, inputs, options] = provider.createTickets.mock.calls[0]
     expect(projectId).toBe(P)
+    // A copy is made without the people of the original who left the project,
+    // and what the server says it left out is passed on
+    expect(options).toEqual({ dropFormerMembers: true })
+    expect(reported).toEqual(notes)
     expect(inputs.map((i: { title: string; columnId: string }) => [i.title, i.columnId])).toEqual([
       ['A', 'col-1'],
       ['B', 'col-2'],
@@ -134,7 +140,7 @@ describe('imperative API helpers', () => {
       creatorId: 'user-9',
       watchers: [{ id: 'user-2' }, { id: 'user-3' }] as never,
     })
-    provider.createTickets = vi.fn().mockResolvedValue([copied])
+    provider.createTickets = vi.fn().mockResolvedValue({ tickets: [copied], notes: [] })
 
     await batchCreateTicketsAPI(P, [{ tempId: 'tmp-a', columnId: 'col-1', ticketData: copied }])
 
@@ -166,7 +172,7 @@ describe('imperative API helpers', () => {
   it('batchCreateTicketsAPI makes no request for an empty list', async () => {
     provider.createTickets = vi.fn()
 
-    const map = await batchCreateTicketsAPI(P, [])
+    const { tickets: map } = await batchCreateTicketsAPI(P, [])
 
     expect(map.size).toBe(0)
     expect(provider.createTickets).not.toHaveBeenCalled()

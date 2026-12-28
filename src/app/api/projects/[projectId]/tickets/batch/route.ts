@@ -9,8 +9,10 @@ import { transformTicket } from '@/lib/prisma-selects'
 import {
   batchCreateTicketsSchema,
   insertTickets,
+  type TicketCreateNote,
   type TicketCreateValidationContext,
   validateTicketCreate,
+  withoutFormerMembers,
 } from '@/lib/ticket-create'
 import { ticketAllocationTransactionOptions } from '@/lib/ticket-number'
 
@@ -32,6 +34,12 @@ const ACTIVITY_LOG_CONCURRENCY = 5
  * Every ticket is checked by the rules of POST /tickets. When one fails, the
  * answer is that rule's message with `index`, the position of the ticket in
  * the request.
+ *
+ * One rule can be relaxed. With `dropFormerMembers: true` in the body, a
+ * ticket whose assignee or watcher is not a member of the project is created
+ * without that person instead of failing the request, and the answer says so
+ * in `notes`: `[{ ticketId, key, notes: ['without its assignee (...)'] }]`.
+ * Paste sends it: the copied ticket's people may have left since it was copied.
  */
 export async function POST(
   request: Request,
@@ -72,7 +80,11 @@ export async function POST(
       return validationError(parsed)
     }
 
-    const items = parsed.data.tickets
+    // Paste asks for a copy to be made without people who have left the
+    // project; any other request is refused if it names one
+    const { items, notes: lost } = parsed.data.dropFormerMembers
+      ? await withoutFormerMembers(parsed.data.tickets, projectId)
+      : { items: parsed.data.tickets, notes: parsed.data.tickets.map((): string[] => []) }
 
     // Every ticket must pass before any is created
     const context: TicketCreateValidationContext = { cache: new Map() }
@@ -114,8 +126,26 @@ export async function POST(
       })
     }
 
+    // What each ticket was created without (only with `dropFormerMembers`)
+    const notes: TicketCreateNote[] = []
+    if (lost.some((phrases) => phrases.length > 0)) {
+      const project = await db.project.findUnique({
+        where: { id: projectId },
+        select: { key: true },
+      })
+      tickets.forEach((ticket, index) => {
+        if (lost[index].length === 0) return
+        notes.push({
+          ticketId: ticket.id,
+          key: `${project?.key ?? projectKey}-${ticket.number}`,
+          notes: lost[index],
+        })
+      })
+    }
+
     return NextResponse.json(
       {
+        notes,
         tickets: tickets.map((ticket, index) => {
           const activityId = activityIds[index]
           return {

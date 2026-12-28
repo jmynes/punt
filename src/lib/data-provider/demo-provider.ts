@@ -15,6 +15,7 @@ import {
   type BurndownData,
   type BurndownUnit,
   type CompleteSprintInput,
+  type CreatedTickets,
   type CreateLabelInput,
   type CreateProjectInput,
   type CreateSprintInput,
@@ -192,15 +193,13 @@ export class DemoDataProvider implements DataProvider {
     })
   }
 
-  async createTickets(
-    projectId: string,
-    tickets: CreateTicketInput[],
-  ): Promise<TicketWithRelations[]> {
+  async createTickets(projectId: string, tickets: CreateTicketInput[]): Promise<CreatedTickets> {
     const created: TicketWithRelations[] = []
     for (const data of tickets) {
       created.push(await this.createTicket(projectId, data))
     }
-    return created
+    // Nobody leaves a demo project: there is never anyone to leave out
+    return { tickets: created, notes: [] }
   }
 
   async updateTicket(
@@ -286,7 +285,7 @@ export class DemoDataProvider implements DataProvider {
       }
     }
 
-    const restored: RestoredTickets = { tickets: [], notes: [] }
+    const restored: RestoredTickets = { tickets: [], notes: [], alreadyRestored: [] }
     for (const { ticket } of deleted) {
       const { ticket: saved, notes } = demoStorage.restoreTicket(projectId, ticket)
       restored.tickets.push(saved)

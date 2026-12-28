@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
-import { getDataProvider, type TicketRestoreNote } from '@/lib/data-provider'
+import { getDataProvider, type TicketCreateNote, type TicketRestoreNote } from '@/lib/data-provider'
 import { isDemoMode } from '@/lib/demo'
 import { HttpError } from '@/lib/http-error'
 import { areServerIds, isTempId } from '@/lib/temp-id'
@@ -322,26 +322,39 @@ export interface BatchCreateTicket {
   ticketData: Partial<TicketWithRelations> & { title: string }
 }
 
+/** The tickets created by `batchCreateTicketsAPI`. */
+export interface BatchCreateResult {
+  /** The saved ticket for each temp id, for replacing the optimistic tickets */
+  tickets: Map<string, TicketWithRelations>
+  /** What a ticket was created without: an assignee or watchers who left the project */
+  notes: TicketCreateNote[]
+}
+
 /**
- * Create several new tickets with one request (paste). All of them are saved,
+ * Create copies of tickets with one request (paste). All of them are saved,
  * numbered in the order given, or none is: on failure this throws and nothing
  * was created.
  *
- * Returns map of temp ID -> server ticket for replacing optimistic tickets
+ * A copy names the people of the original. Someone who is no longer a member
+ * of the project is left off the copy rather than failing the paste; `notes`
+ * says which tickets lost whom.
  */
 export async function batchCreateTicketsAPI(
   projectId: string,
   tickets: BatchCreateTicket[],
-): Promise<Map<string, TicketWithRelations>> {
-  if (tickets.length === 0) return new Map()
+): Promise<BatchCreateResult> {
+  if (tickets.length === 0) return { tickets: new Map(), notes: [] }
 
   const provider = getDataProvider(getTabId())
   const inputs = tickets.map(({ columnId, ticketData }) =>
     toCreateTicketInput(columnId, ticketData),
   )
-  const serverTickets = await provider.createTickets(projectId, inputs)
+  const created = await provider.createTickets(projectId, inputs, { dropFormerMembers: true })
 
-  return new Map(tickets.map(({ tempId }, index) => [tempId, serverTickets[index]]))
+  return {
+    tickets: new Map(tickets.map(({ tempId }, index) => [tempId, created.tickets[index]])),
+    notes: created.notes,
+  }
 }
 
 /** Deleted tickets brought back by `restoreTicketsAPI`. */
@@ -350,6 +363,8 @@ export interface RestoredTicketsResult {
   tickets: Map<string, TicketWithRelations>
   /** What was left out of a ticket because it no longer exists (a deleted label, ...) */
   notes: TicketRestoreNote[]
+  /** The ids of tickets an earlier request with the same token had already restored */
+  alreadyRestored: string[]
 }
 
 /**
@@ -357,18 +372,22 @@ export interface RestoredTicketsResult {
  * paste or create), given the undo tokens their deletes answered with. Each
  * ticket comes back exactly as it was, under its own id and number. All of
  * them are restored or none is: on failure this throws `TicketBatchError`.
+ *
+ * Safe to send again when the answer was lost (a timeout): a ticket the first
+ * request restored is answered as it is now and listed in `alreadyRestored`.
  */
 export async function restoreTicketsAPI(
   projectId: string,
   undoTokens: string[],
 ): Promise<RestoredTicketsResult> {
-  if (undoTokens.length === 0) return { tickets: new Map(), notes: [] }
+  if (undoTokens.length === 0) return { tickets: new Map(), notes: [], alreadyRestored: [] }
 
   const provider = getDataProvider(getTabId())
   const restored = await provider.restoreTickets(projectId, undoTokens)
   return {
     tickets: new Map(restored.tickets.map((ticket) => [ticket.id, ticket])),
     notes: restored.notes,
+    alreadyRestored: restored.alreadyRestored,
   }
 }
 
