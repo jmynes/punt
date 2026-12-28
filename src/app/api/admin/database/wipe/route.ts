@@ -9,6 +9,8 @@
 import { hash } from 'bcryptjs'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { isApiError } from '@/lib/api-errors'
+import { handleApiError } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
@@ -184,6 +186,7 @@ export async function POST(request: Request) {
       message: 'Database wiped successfully. Please log in with your new credentials.',
     })
   } catch (error) {
+    if (isApiError(error)) return handleApiError(error, 'wipe database')
     console.error('Database wipe error:', error)
     return Response.json({ error: 'Failed to wipe database' }, { status: 500 })
   }

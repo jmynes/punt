@@ -9,6 +9,8 @@ import {
 } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { PERMISSIONS } from '@/lib/permissions'
+import { getSystemSettings } from '@/lib/system-settings'
+import type { SprintSystemDefaults } from '@/types'
 
 // Time format validation regex (HH:mm)
 const timeRegex = /^([01]\d|2[0-3]):([0-5]\d)$/
@@ -25,9 +27,29 @@ const updateSettingsSchema = z.object({
 type RouteParams = { params: Promise<{ projectId: string }> }
 
 /**
+ * The system-wide sprint defaults, in the shape of the project settings.
+ *
+ * Sent with the project's settings so that members can resolve "use the global
+ * default" (the story point scale on every board and backlog load) and "reset
+ * to system defaults" without the admin-only GET /api/admin/settings. Only
+ * these five values are shared; nothing else from the system settings is.
+ */
+async function getSprintSystemDefaults(): Promise<SprintSystemDefaults> {
+  const system = await getSystemSettings()
+  return {
+    defaultSprintDuration: system.defaultSprintDuration,
+    autoCarryOverIncomplete: system.defaultAutoCarryOver,
+    defaultStartTime: system.defaultSprintStartTime,
+    defaultEndTime: system.defaultSprintEndTime,
+    storyPointScale: system.storyPointScale,
+  }
+}
+
+/**
  * GET /api/projects/[projectId]/sprints/settings - Get sprint settings
  * Requires project membership
- * Returns default settings if none configured
+ * Returns default settings if none configured, and the system-wide defaults
+ * (`systemDefaults`) next to the project's own values
  */
 export async function GET(_request: Request, { params }: RouteParams) {
   try {
@@ -66,6 +88,7 @@ export async function GET(_request: Request, { params }: RouteParams) {
       defaultStartTime: settings.defaultStartTime,
       defaultEndTime: settings.defaultEndTime,
       storyPointScale: settings.storyPointScale,
+      systemDefaults: await getSprintSystemDefaults(),
     })
   } catch (error) {
     return handleApiError(error, 'fetch sprint settings')
@@ -128,6 +151,7 @@ export async function PATCH(request: Request, { params }: RouteParams) {
       defaultStartTime: settings.defaultStartTime,
       defaultEndTime: settings.defaultEndTime,
       storyPointScale: settings.storyPointScale,
+      systemDefaults: await getSprintSystemDefaults(),
     })
   } catch (error) {
     return handleApiError(error, 'update sprint settings')

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { uniqueConflictToNull } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { DEMO_TEAM_MEMBERS, DEMO_USER, isDemoMode } from '@/lib/demo/demo-config'
@@ -374,27 +375,38 @@ export async function PATCH(
     // Update user
     // If password is being changed, also update passwordChangedAt to invalidate existing sessions
     // and clear totpLastUsedAt to prevent replay protection from blocking the new login
-    const user = await db.user.update({
-      where: { id: existingUser.id },
-      data: {
-        ...(updates.name && { name: updates.name }),
-        ...(updates.email && { email: updates.email }),
-        ...(passwordHash && { passwordHash, passwordChangedAt: new Date(), totpLastUsedAt: null }),
-        ...(updates.isSystemAdmin !== undefined && { isSystemAdmin: updates.isSystemAdmin }),
-        ...(updates.isActive !== undefined && { isActive: updates.isActive }),
-      },
-      select: {
-        id: true,
-        username: true,
-        email: true,
-        name: true,
-        avatar: true,
-        isSystemAdmin: true,
-        isActive: true,
-        createdAt: true,
-        updatedAt: true,
-      },
-    })
+    const user = await uniqueConflictToNull(
+      db.user.update({
+        where: { id: existingUser.id },
+        data: {
+          ...(updates.name && { name: updates.name }),
+          ...(updates.email && { email: updates.email }),
+          ...(passwordHash && {
+            passwordHash,
+            passwordChangedAt: new Date(),
+            totpLastUsedAt: null,
+          }),
+          ...(updates.isSystemAdmin !== undefined && { isSystemAdmin: updates.isSystemAdmin }),
+          ...(updates.isActive !== undefined && { isActive: updates.isActive }),
+        },
+        select: {
+          id: true,
+          username: true,
+          email: true,
+          name: true,
+          avatar: true,
+          isSystemAdmin: true,
+          isActive: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      }),
+    )
+
+    if (!user) {
+      // A concurrent request took the email between the check above and this update
+      return NextResponse.json({ error: 'Email already in use' }, { status: 400 })
+    }
 
     // If user became a system admin, ensure they have Admin role in all projects.
     // Record what changed so the client can undo exactly this promotion.

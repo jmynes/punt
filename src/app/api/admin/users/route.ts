@@ -5,6 +5,7 @@ import {
   handleApiError,
   passwordValidationError,
   rateLimitExceeded,
+  uniqueConflictToNull,
   validationError,
 } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
@@ -248,17 +249,29 @@ export async function POST(request: Request) {
     // Hash password and create user
     const passwordHash = await hashPassword(password)
 
-    const user = await db.user.create({
-      data: {
-        username,
-        email: email || null,
-        name,
-        passwordHash,
-        isSystemAdmin,
-        isActive: true,
-      },
-      select: USER_SELECT_CREATED,
-    })
+    const user = await uniqueConflictToNull(
+      db.user.create({
+        data: {
+          username,
+          email: email || null,
+          name,
+          passwordHash,
+          isSystemAdmin,
+          isActive: true,
+        },
+        select: USER_SELECT_CREATED,
+      }),
+    )
+
+    if (!user) {
+      // A concurrent request created the same username or email between the
+      // checks above and this insert. Answer as those checks would have.
+      const takenUsername = await db.user.findFirst({
+        where: { username: { equals: username, mode: 'insensitive' } },
+        select: { id: true },
+      })
+      return badRequestError(takenUsername ? 'Username already exists' : 'Email already exists')
+    }
 
     // If user is a system admin, add them to all existing projects
     if (isSystemAdmin) {

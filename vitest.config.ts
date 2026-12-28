@@ -16,6 +16,10 @@ export default defineConfig({
     globalSetup: ['./src/__tests__/global-setup.ts'],
     // Per-file setup for React Testing Library, mocks, etc.
     setupFiles: ['./src/__tests__/setup.ts'],
+    // next-auth imports "next/server" without a file extension, which Node's
+    // ESM resolver rejects; letting Vite process it makes the real proxy
+    // (src/proxy.ts) importable in tests.
+    server: { deps: { inline: ['next-auth'] } },
     // File selection is handled by projects below
     projects: [
       {

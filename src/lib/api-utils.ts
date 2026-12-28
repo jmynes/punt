@@ -1,15 +1,25 @@
 import { NextResponse } from 'next/server'
 import type { ZodError } from 'zod'
+import { isApiError } from '@/lib/api-errors'
 
 /**
  * Handles common API errors and returns appropriate NextResponse.
  * Use this in catch blocks of API routes to standardize error responses.
+ *
+ * A typed error from `@/lib/api-errors` (thrown by the auth helpers:
+ * unauthenticated, forbidden, project not found) is answered with its own
+ * status and message. Anything else is logged and answered with 500.
  *
  * @param error - The caught error
  * @param action - Description of the action that failed (for logging)
  * @returns NextResponse with appropriate status code
  */
 export function handleApiError(error: unknown, action: string): NextResponse {
+  if (isApiError(error)) {
+    return NextResponse.json({ error: error.message }, { status: error.status })
+  }
+  // Plain errors with the helpers' messages: kept for callers that still throw
+  // them (and tests that mock the helpers with them).
   if (error instanceof Error) {
     if (error.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -20,6 +30,43 @@ export function handleApiError(error: unknown, action: string): NextResponse {
   }
   console.error(`Failed to ${action}:`, error)
   return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+}
+
+/**
+ * True when a Prisma write failed on a unique constraint (code `P2002`).
+ *
+ * Routes check for an existing row before they insert, to answer "already
+ * exists" cleanly. Two requests can both pass that check; the database then
+ * rejects the second insert. Catch that with this and answer the same way as
+ * the pre-check, instead of letting it become a 500:
+ *
+ *   } catch (error) {
+ *     if (isUniqueConstraintError(error)) return badRequestError('Thing already exists')
+ *     throw error
+ *   }
+ *
+ * or use `uniqueConflictToNull` below. Only the code is checked: Prisma 7 with a driver adapter no longer reports
+ * `meta.target`, so the constraint that failed is not available. Wrap only the
+ * one write whose conflict you are describing.
+ */
+export function isUniqueConstraintError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002'
+}
+
+/**
+ * Awaits a Prisma write and resolves to `null`, instead of rejecting, when it
+ * failed on a unique constraint. Every other error is rethrown.
+ *
+ *   const label = await uniqueConflictToNull(db.label.create({ data }))
+ *   if (!label) return badRequestError('A label with this name already exists')
+ */
+export async function uniqueConflictToNull<T>(write: PromiseLike<T>): Promise<T | null> {
+  try {
+    return await write
+  } catch (error) {
+    if (isUniqueConstraintError(error)) return null
+    throw error
+  }
 }
 
 /**
