@@ -1,16 +1,14 @@
-import { unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { NextResponse } from 'next/server'
 import { handleApiError } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
-import { FilesystemStorage } from '@/lib/file-storage'
+import type { FileStorage } from '@/lib/file-storage'
 import { processLogoImage, sniffRasterImageType } from '@/lib/image-processing'
 import { logger } from '@/lib/logger'
 import { updateSystemSettingsRow } from '@/lib/system-settings'
-
-const fileStorage = new FilesystemStorage()
+import { getFileStorage } from '@/lib/upload-storage'
 
 const ALLOWED_LOGO_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/svg+xml']
 const MAX_LOGO_SIZE = 2 * 1024 * 1024 // 2MB
@@ -21,13 +19,40 @@ function generateLogoFilename(isSvg: boolean): string {
 }
 
 /**
+ * Remove the file of a stored logo URL. Only a file inside the branding
+ * directory is removed, and a failure is ignored: the file is no longer
+ * referenced either way.
+ */
+async function removeLogoFile(fileStorage: FileStorage, logoUrl: string | null | undefined) {
+  if (!logoUrl?.startsWith('/uploads/branding/')) return
+  try {
+    const brandingDir = fileStorage.join(process.cwd(), 'public', 'uploads', 'branding')
+    const logoPath = fileStorage.join(process.cwd(), 'public', logoUrl)
+
+    // Security: Verify resolved path is within the branding directory
+    const resolvedPath = path.resolve(logoPath)
+    const resolvedBrandingDir = path.resolve(brandingDir)
+    if (resolvedPath.startsWith(resolvedBrandingDir + path.sep)) {
+      await fileStorage.deleteFile(logoPath)
+    }
+  } catch {
+    // Ignore errors deleting the file
+  }
+}
+
+/**
  * POST /api/admin/settings/logo
  * Upload a custom logo
  * Requires system admin
+ *
+ * The new file is written first and the settings updated after. If the update
+ * fails the new file is removed again (the settings would never point to it);
+ * the previous file is removed only once the settings point to the new one.
  */
 export async function POST(request: Request) {
   try {
     const user = await requireSystemAdmin()
+    const fileStorage = getFileStorage()
 
     const formData = await request.formData()
     const file = formData.get('logo') as File | null
@@ -111,24 +136,16 @@ export async function POST(request: Request) {
     const logoUrl = `/uploads/branding/${filename}`
 
     // Update system settings with new logo URL
-    await updateSystemSettingsRow({ logoUrl, updatedBy: user.id })
-
-    // Delete old logo file if exists
-    if (currentSettings?.logoUrl?.startsWith('/uploads/branding/')) {
-      try {
-        const brandingDir = fileStorage.join(process.cwd(), 'public', 'uploads', 'branding')
-        const oldPath = fileStorage.join(process.cwd(), 'public', currentSettings.logoUrl)
-
-        // Security: Verify resolved path is within the branding directory
-        const resolvedPath = path.resolve(oldPath)
-        const resolvedBrandingDir = path.resolve(brandingDir)
-        if (resolvedPath.startsWith(resolvedBrandingDir + path.sep)) {
-          await unlink(oldPath)
-        }
-      } catch {
-        // Ignore errors deleting old file
-      }
+    try {
+      await updateSystemSettingsRow({ logoUrl, updatedBy: user.id })
+    } catch (error) {
+      // The settings do not point to the file that was just written
+      await fileStorage.deleteFile(filepath).catch(() => {})
+      throw error
     }
+
+    // Delete old logo file if exists, now that nothing points to it
+    await removeLogoFile(fileStorage, currentSettings?.logoUrl)
 
     // Emit branding event for real-time sync
     const tabId = request.headers.get('x-tab-id') || undefined
@@ -153,6 +170,7 @@ export async function POST(request: Request) {
 export async function DELETE(request: Request) {
   try {
     const user = await requireSystemAdmin()
+    const fileStorage = getFileStorage()
 
     // Get current logo for cleanup
     const currentSettings = await db.systemSettings.findUnique({
@@ -164,21 +182,7 @@ export async function DELETE(request: Request) {
     await updateSystemSettingsRow({ logoUrl: null, updatedBy: user.id })
 
     // Delete logo file if exists
-    if (currentSettings?.logoUrl?.startsWith('/uploads/branding/')) {
-      try {
-        const brandingDir = fileStorage.join(process.cwd(), 'public', 'uploads', 'branding')
-        const logoPath = fileStorage.join(process.cwd(), 'public', currentSettings.logoUrl)
-
-        // Security: Verify resolved path is within the branding directory
-        const resolvedPath = path.resolve(logoPath)
-        const resolvedBrandingDir = path.resolve(brandingDir)
-        if (resolvedPath.startsWith(resolvedBrandingDir + path.sep)) {
-          await unlink(logoPath)
-        }
-      } catch {
-        // Ignore errors deleting file
-      }
-    }
+    await removeLogoFile(fileStorage, currentSettings?.logoUrl)
 
     // Emit branding event for real-time sync
     const tabId = request.headers.get('x-tab-id') || undefined

@@ -1,7 +1,5 @@
 import sharp from 'sharp'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-
-const storage = vi.hoisted(() => ({ files: new Map<string, Buffer>() }))
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/db', () => ({
   db: { systemSettings: { findUnique: vi.fn() } },
@@ -19,24 +17,18 @@ vi.mock('@/lib/events', () => ({
   projectEvents: { emitBrandingEvent: vi.fn() },
 }))
 
-// Keep uploads in memory: the route must never write to public/uploads in tests
-vi.mock('@/lib/file-storage', () => ({
-  FilesystemStorage: class {
-    async ensureDirectoryExists() {}
-    async writeFile(filepath: string, buffer: Buffer) {
-      storage.files.set(filepath, buffer)
-    }
-    join(...paths: string[]) {
-      return paths.join('/')
-    }
-  },
-}))
-
 import { ForbiddenError, UnauthorizedError } from '@/lib/api-errors'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import { FilesystemStorage, InMemoryStorage } from '@/lib/file-storage'
 import { updateSystemSettingsRow } from '@/lib/system-settings'
+import { setFileStorage } from '@/lib/upload-storage'
 import { DELETE, POST } from '../logo/route'
+
+// Keep uploads in memory: the route must never write to public/uploads in tests
+const storage = new InMemoryStorage()
+setFileStorage(storage)
+afterAll(() => setFileStorage(new FilesystemStorage()))
 
 // biome-ignore lint/suspicious/noExplicitAny: partial mock for testing
 const mockDb = vi.mocked(db) as any
@@ -77,7 +69,7 @@ async function upload(content: Buffer, declaredType: string) {
 describe('POST /api/admin/settings/logo', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    storage.files.clear()
+    storage.clear()
     mockDb.systemSettings.findUnique.mockResolvedValue({ logoUrl: null })
   })
 
@@ -149,6 +141,58 @@ describe('POST /api/admin/settings/logo', () => {
     })
   })
 
+  // The file is written before the settings row is updated. Neither step may
+  // leave a file behind that the settings do not point to, or take away the
+  // file they still point to.
+  describe('the logo file and the settings change together', () => {
+    const OLD_URL = '/uploads/branding/logo-1.webp'
+    const oldPath = () => storage.join(process.cwd(), 'public', OLD_URL)
+
+    beforeEach(() => {
+      mockUpdateSettings.mockResolvedValue({} as never)
+      mockDb.systemSettings.findUnique.mockResolvedValue({ logoUrl: OLD_URL })
+      storage.files.set(oldPath(), Buffer.from('old logo'))
+    })
+
+    it('removes the old file once the settings point to the new one', async () => {
+      const { status, body } = await upload(await rasterImage().png().toBuffer(), 'image/png')
+
+      expect(status).toBe(200)
+      expect(storage.hasFile(oldPath())).toBe(false)
+      expect([...storage.files.keys()]).toEqual([
+        storage.join(process.cwd(), 'public', 'uploads', 'branding', body.logoUrl.split('/').pop()),
+      ])
+    })
+
+    it('removes the new file, and keeps the old one, when the settings cannot be updated', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      mockUpdateSettings.mockRejectedValue(new Error('connection lost'))
+
+      const { status } = await upload(await rasterImage().png().toBuffer(), 'image/png')
+
+      expect(status).toBe(500)
+      expect([...storage.files.keys()]).toEqual([oldPath()])
+    })
+
+    it('DELETE removes the file once the settings no longer point to it', async () => {
+      const response = await DELETE(new Request('http://localhost/api', { method: 'DELETE' }))
+
+      expect(response.status).toBe(200)
+      expect(mockUpdateSettings).toHaveBeenCalledWith(expect.objectContaining({ logoUrl: null }))
+      expect(storage.files.size).toBe(0)
+    })
+
+    it('DELETE keeps the file when the settings cannot be updated', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      mockUpdateSettings.mockRejectedValue(new Error('connection lost'))
+
+      const response = await DELETE(new Request('http://localhost/api', { method: 'DELETE' }))
+
+      expect(response.status).toBe(500)
+      expect([...storage.files.keys()]).toEqual([oldPath()])
+    })
+  })
+
   it('rejects a declared type that is not allowed', async () => {
     const { status, body } = await upload(Buffer.from('BM....'), 'image/bmp')
 
@@ -163,7 +207,7 @@ describe('POST /api/admin/settings/logo', () => {
 describe('logo routes when the caller is not a system admin', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    storage.files.clear()
+    storage.clear()
   })
 
   it.each([
