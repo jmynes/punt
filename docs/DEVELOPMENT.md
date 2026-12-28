@@ -100,7 +100,7 @@ Then push the schema:
 DATABASE_URL="postgresql://punt:punt@localhost:5432/punt_test" pnpm db:push
 ```
 
-Each test run then syncs the schema itself with a plain `prisma db push`, which never drops data. If a schema change cannot be applied because of rows left in the test database, the run stops; reset the database and run the tests again:
+Each test run then syncs the schema itself with a plain `prisma db push`, which never drops data, and creates the custom indexes (`prisma/create-indexes.ts`). If a schema change cannot be applied because of rows left in the test database, the run stops; reset the database and run the tests again:
 
 ```bash
 dropdb punt_test && createdb -O punt punt_test

@@ -178,7 +178,7 @@ All client-side state lives in Zustand stores with localStorage persistence:
 - **backlog-store**: Backlog view config (21 columns, multi-filter support, sorting, filter button configuration). Filters by type/priority/status/resolution/assignee/labels/sprint/story-points/due-date. Independent filter button visibility and drag-and-drop ordering.
 - **sprint-store**: Sprint-related state for sprint planning view.
 - **undo-store**: Undo/redo stack for all reversible actions (delete, move, paste, update, ticketCreate, projectCreate/Delete, columnRename, columnDelete, columnCreate). Each action has `toastId` for UI feedback.
-- **admin-undo-store**: Separate undo/redo for admin operations. Handles user management (enable/disable, admin toggle) and project member operations (add, remove, role changes). Supports both single and bulk operations with Ctrl+Z/Y keyboard shortcuts.
+- **admin-undo-store**: Separate undo/redo for admin operations. Handles user management (enable/disable, admin toggle) and project member operations (add, remove, role changes). Supports both single and bulk operations with Ctrl+Z/Y keyboard shortcuts. The stacks are shared by the Users page, each project's Members and Roles tabs and each user's page: a page states its scope and applies the most recent entry in it through `useAdminUndo(scope)` + `useAdminUndoShortcuts()` (`src/hooks/use-admin-undo.ts`, rules in `src/lib/admin-undo.ts`). Do not call the store's `undo()`/`redo()` from a page: they take the top entry whatever it is. A failed request puts its entry back on the stack it came from. While such a page is open, Ctrl+Z/Y does not reach the ticket undo.
 - **selection-store**: Multi-select with `selectedTicketIds: Set<string>`, clipboard via `copiedTicketIds`, and `ticketOrigins` map for arrow key navigation.
 - **projects-store**: Project list with sequential numeric ID generation.
 - **ui-store**: Modal/drawer/sidebar visibility states and `prefillTicketData` for form pre-population.
@@ -194,7 +194,7 @@ Schema in `prisma/schema.prisma`. Key models: User, Project, Ticket, Sprint, Lab
 
 **Json fields:** Role.permissions, ProjectMember.overrides, SystemSettings.defaultRolePermissions, User.totpRecoveryCodes, User.enabledMcpServers, Project.environmentBranches, Project.commitPatterns, ProjectSprintSettings.doneColumnIds, ChatMessage.metadata, SystemSettings.allowedImageTypes/allowedVideoTypes/allowedDocumentTypes. These are native PostgreSQL JSON - no manual `JSON.parse()`/`JSON.stringify()` needed. Use `Prisma.DbNull` (not `null`) when setting a nullable Json field to NULL.
 
-**Case-insensitive usernames:** PostgreSQL uses `findFirst` with `mode: 'insensitive'` instead of the old `usernameLower` column.
+**Case-insensitive usernames and emails:** PostgreSQL uses `findFirst` with `mode: 'insensitive'` instead of the old `usernameLower` column. Uniqueness is enforced by expression indexes on `lower(username)` and `lower(email)` that the Prisma schema cannot express: `ensureCustomIndexes()` (`src/lib/custom-indexes.ts`) creates them, run by `prisma/create-indexes.ts` (`pnpm db:push`, `pnpm db:indexes`, and the test global setup). When existing rows collide it lists them and skips that index instead of failing; fix the rows and run `pnpm db:indexes`.
 
 Types generated to `@/generated/prisma/client`, re-exported with relations from `@/types/index.ts`.
 
@@ -207,7 +207,7 @@ Types generated to `@/generated/prisma/client`, re-exported with relations from 
 - Connection URL parameters are read by node-postgres at runtime but by Prisma's own engine in the CLI, and they disagree: the app uses TLS only when `sslmode` is set (and verifies the certificate), ignores `?schema=` (always `public`), and ignores `connection_limit`/`pool_timeout`/`connect_timeout`. The pool is 10 connections per process. Details are in `.env.example`.
 - Unique-constraint errors still have `code === 'P2002'`, but `meta.target` is gone (details are under `meta.driverAdapterError`). Check the code only.
 - Stay on the 7.x line: `prisma@latest` is Prisma 8, a rewrite with a different query API.
-- Tests sync the schema with a plain `prisma db push` (`src/__tests__/global-setup.ts`). Prisma 7 refuses to run `db push --accept-data-loss` or `migrate reset` for an AI agent without the user's explicit consent; do not work around that. If the test database blocks a schema change, ask the user to reset it.
+- Tests sync the schema with a plain `prisma db push`, then create the custom indexes with `prisma/create-indexes.ts` (`src/__tests__/global-setup.ts`). Prisma 7 refuses to run `db push --accept-data-loss` or `migrate reset` for an AI agent without the user's explicit consent; do not work around that. If the test database blocks a schema change, ask the user to reset it.
 
 See `src/lib/prisma-selects.ts` for shared select clauses and `transformTicket()` helper.
 
@@ -223,7 +223,7 @@ See `src/lib/prisma-selects.ts` for shared select clauses and `transformTicket()
 
 ```
 SessionProvider (NextAuth)
-  └─ QueryClientProvider (React Query - 1min stale time)
+  └─ QueryClientProvider (React Query - 1min stale time, no retry on 4xx: `src/lib/query-client.ts`)
        └─ TooltipProvider (Radix)
 ```
 
@@ -305,11 +305,12 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 **File Upload:**
 - SVG blocked (XSS via embedded scripts)
 - File type whitelist + size limits per type (configurable via SystemSettings)
-- Content must match the declared type (`checkUploadContent`): image, video, PDF and Office uploads need that type's magic bytes; TXT/CSV are refused when identified as another format or when they begin like an HTML, SVG or XML document. A real file with the wrong label (a WebP named `.jpg`) is stored and served as the allowed type its content is identified as
+- Content must match the declared type (`checkUploadContent`): image, video, PDF and Office uploads need that type's magic bytes; TXT/CSV are refused when identified as another format or when they begin like an HTML, SVG or XML document; a file that only begins with a short signature (`BM`, `MZ`, `ID3`, `CWS`, `%!`) and decodes as text is accepted as text. A real file with the wrong label (a WebP named `.jpg`) is stored and served as the allowed type its content is identified as
 - Avatars and non-SVG logos must be JPEG, PNG, GIF or WebP by magic bytes (`sniffRasterImageType`) before they reach sharp
 - Unique filenames generated server-side (timestamp + random)
 - Avatar images: resize, metadata stripping, WebP conversion
 - Max 20 attachments per ticket (configurable)
+- A multi-file `POST /api/upload` is all-or-nothing: every file is validated before any is written, and a failed write removes the files already written
 
 **Client-side:**
 - localStorage validation during hydration prevents crashes from corrupted data
@@ -318,12 +319,13 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 
 | Module | Purpose |
 |--------|---------|
-| `src/lib/api-utils.ts` | API response helpers (`handleApiError`, `validationError`, `notFoundError`), unique-constraint races (`isUniqueConstraintError`, `uniqueConflictToNull`) |
+| `src/lib/api-utils.ts` | API response helpers (`handleApiError`, `validationError`, `notFoundError`), unique-constraint races (`isUniqueConstraintError`, `uniqueConflictToNull`), rows deleted before a write (`isRecordNotFoundError`: `handleApiError` answers Prisma `P2025` with 404) |
+| `src/lib/http-error.ts` | `HttpError` (an error with the response status). Throw it from a `queryFn` so `shouldRetryQuery()` can skip retries for 4xx |
 | `src/lib/api-errors.ts` | Typed errors thrown by the auth helpers (`UnauthorizedError` 401, `ForbiddenError` 403, `NotFoundError` 404); `handleApiError` maps them |
 | `src/lib/temp-id.ts` | Optimistic placeholder ids: `isTempId()`, `areServerIds()` for a query's `enabled` |
 | `src/lib/base-path.ts` | Subpath deployment support: `withBasePath()`, `apiFetch()` (also reports 401s, see `setUnauthorizedListener()`), `assetUrl()`. Client code must reach the API through `apiFetch()`, never a bare `fetch()` (enforced by `src/__tests__/no-bare-fetch.test.ts`) |
 | `src/lib/session-expiry.ts` | `handleUnauthorizedResponse()`, `signOutToLogin()`: send a tab whose session was rejected to the login page. `logOut()`: user-initiated sign-out |
-| `src/lib/project-cache.ts` | `pruneProjectCaches()` / `clearProjectCaches()`: drop project data persisted in localStorage when a project leaves the user's list (`useProjects`) or the session ends |
+| `src/lib/project-cache.ts` | `pruneProjectCaches()` / `forgetProjects()` / `clearProjectCaches()`: drop a project's data (localStorage board and backlog order, React Query results, ticket and member undo entries) when it leaves the user's list (`useProjects`), is deleted in this tab, or the session ends |
 | `src/lib/prisma-selects.ts` | Shared select clauses, `transformTicket()` |
 | `src/lib/project-visibility.ts` | `visibleProjectsWhere(user)`: Prisma filter for the projects a user can see (members; system admins see all). Use it for any query that reads across projects |
 | `src/lib/upload-content.ts` | `checkUploadContent()`: attachment content must match its declared MIME type; returns the type to store the file as |
