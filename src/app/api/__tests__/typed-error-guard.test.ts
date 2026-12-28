@@ -98,16 +98,10 @@ const NO_AUTH_HELPER: Record<string, string> = {
   '../auth/verify-email/route.ts': 'public, authorised by the verification token',
   '../branding/route.ts': 'public (the login page shows the app name and logo)',
   '../integrations/git-hook/route.ts': 'authorised by the project webhook secret',
-  '../users/[username]/route.ts': 'getCurrentUser(), which returns null and does not throw',
   '../webhooks/github/route.ts': 'authorised by the webhook signature',
 }
 
 // What the routes listed below do not map yet
-const MESSAGE_MATCHING_ADMIN = [
-  "ForbiddenError('Account disabled')",
-  "NotFoundError('Project')",
-  'ApiError(409)',
-]
 const MESSAGE_MATCHING_USER = [
   "ForbiddenError('Forbidden: System admin required')",
   "NotFoundError('Project')",
@@ -120,11 +114,6 @@ const MESSAGE_MATCHING_USER = [
  * shrinks: do not add a route to it, route its errors through handleApiError.
  */
 const KNOWN_FAILURES: Record<string, string[]> = {
-  // PUNT-465 (user management rework): admin/users/**
-  'GET ../admin/users/[username]/route.ts': MESSAGE_MATCHING_ADMIN,
-  'PATCH ../admin/users/[username]/route.ts': MESSAGE_MATCHING_ADMIN,
-  'DELETE ../admin/users/[username]/route.ts': MESSAGE_MATCHING_ADMIN,
-  'GET ../admin/users/[username]/available-projects/route.ts': MESSAGE_MATCHING_ADMIN,
   // PUNT-463 (upload content checks): upload, avatar and logo routes
   'POST ../me/avatar/route.ts': MESSAGE_MATCHING_USER,
   'DELETE ../me/avatar/route.ts': MESSAGE_MATCHING_USER,

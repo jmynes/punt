@@ -3,6 +3,7 @@
  * Builds system prompts with relevant project/ticket context
  */
 
+import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import { type ProjectViewer, visibleProjectsWhere } from '@/lib/project-visibility'
 
@@ -233,7 +234,7 @@ async function getMentionedUserContext(
 
     const user = await db.user.findFirst({
       where: {
-        name: { equals: username, mode: 'insensitive' },
+        name: equalsIgnoreCase(username),
         isActive: true,
         // Only the viewer themselves or someone they share a project with
         ...(!viewer.isSystemAdmin && {

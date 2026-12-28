@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server'
+import { handleApiError } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
+import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
 
@@ -23,7 +25,7 @@ export async function GET(
 
     // Look up the target user
     const user = await db.user.findFirst({
-      where: { username: { equals: username, mode: 'insensitive' } },
+      where: { username: equalsIgnoreCase(username) },
       select: {
         id: true,
         projects: {
@@ -63,15 +65,6 @@ export async function GET(
 
     return NextResponse.json(availableProjects)
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message.includes('Forbidden')) {
-        return NextResponse.json({ error: error.message }, { status: 403 })
-      }
-    }
-    console.error('Failed to fetch available projects:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'fetch available projects')
   }
 }

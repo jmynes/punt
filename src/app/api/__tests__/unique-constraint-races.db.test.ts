@@ -37,16 +37,9 @@ vi.mock('@/lib/auth', () => ({
 vi.mock('next/headers', () => ({
   headers: vi.fn(async () => new Headers()),
 }))
-vi.mock('@/lib/rate-limit', () => ({
-  consumeRateLimit: vi.fn(async () => ({
-    allowed: true,
-    remaining: 99,
-    resetAt: new Date(),
-    // The password confirmation gives its slot back when the password is right
-    refund: async () => {},
-  })),
-  getClientIp: vi.fn(() => '127.0.0.1'),
-}))
+vi.mock('@/lib/rate-limit', async () =>
+  (await import('@/__tests__/utils/rate-limit-mock')).mockRateLimitModule(),
+)
 
 import { PATCH as ADMIN_USER_PATCH } from '../admin/users/[username]/route'
 import { PATCH as ME_EMAIL_PATCH } from '../me/email/route'
@@ -291,9 +284,11 @@ describe('unique-constraint races answer "already exists", not 500', () => {
   it('PATCH /api/admin/users/[username]: two users given the same email', async () => {
     const results = await Promise.all(
       [USER_A, USER_B].map((username) =>
-        ADMIN_USER_PATCH(jsonRequest('PATCH', { email: 'unique-race@example.com' }), {
-          params: Promise.resolve({ username }),
-        }).then(read),
+        // Changing somebody's address needs the admin's password (PUNT-469)
+        ADMIN_USER_PATCH(
+          jsonRequest('PATCH', { email: 'unique-race@example.com', confirmPassword: PASSWORD }),
+          { params: Promise.resolve({ username }) },
+        ).then(read),
       ),
     )
 

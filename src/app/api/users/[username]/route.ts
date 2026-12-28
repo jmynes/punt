@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server'
-import { getCurrentUser } from '@/lib/auth-helpers'
+import { handleApiError } from '@/lib/api-utils'
+import { requireAuth } from '@/lib/auth-helpers'
+import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import { DEMO_TEAM_MEMBERS, DEMO_USER, isDemoMode } from '@/lib/demo/demo-config'
 import { DEMO_PROJECTS, DEMO_ROLES, getDemoMembersForProject } from '@/lib/demo/demo-data'
@@ -16,16 +18,11 @@ export async function GET(
   { params }: { params: Promise<{ username: string }> },
 ) {
   try {
-    const currentUser = await getCurrentUser()
-    if (!currentUser) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+    // 401 without a session, 403 for an account that has been disabled
+    const currentUser = await requireAuth()
 
     const { username } = await params
-    const isSelf =
-      'username' in currentUser &&
-      typeof currentUser.username === 'string' &&
-      currentUser.username.toLowerCase() === username.toLowerCase()
+    const isSelf = currentUser.username.toLowerCase() === username.toLowerCase()
     const isViewerAdmin = currentUser.isSystemAdmin
 
     // Must be self or admin to view
@@ -89,7 +86,7 @@ export async function GET(
     // For admin viewing another user, include roles for editing
     // For self-view, roles are not needed (read-only)
     const user = await db.user.findFirst({
-      where: { username: { equals: username, mode: 'insensitive' } },
+      where: { username: equalsIgnoreCase(username) },
       select: {
         id: true,
         username: true,
@@ -152,14 +149,6 @@ export async function GET(
       isViewerAdmin,
     })
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message.includes('Forbidden')) {
-        return NextResponse.json({ error: error.message }, { status: 403 })
-      }
-    }
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'fetch user profile')
   }
 }
