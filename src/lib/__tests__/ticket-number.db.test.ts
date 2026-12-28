@@ -29,7 +29,7 @@ async function cleanup() {
 /** Creates a ticket the way the app does: allocate, then insert. */
 function createNumberedTicket(title: string, projectId = PROJECT_ID, columnId = COLUMN_ID) {
   return db.$transaction(async (tx) => {
-    const { number, order } = await allocateTicketNumberAndOrder(tx, projectId, columnId)
+    const { number, order } = await allocateTicketNumberAndOrder(tx, projectId)
     return tx.ticket.create({ data: { title, number, order, projectId, columnId } })
   }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
 }
@@ -163,7 +163,7 @@ describe('ticket number counter', { timeout: 60_000 }, () => {
 
       await expect(
         db.$transaction(async (tx) => {
-          await allocateTicketNumberAndOrder(tx, PROJECT_ID, COLUMN_ID)
+          await allocateTicketNumberAndOrder(tx, PROJECT_ID)
           throw new Error('rolled back')
         }),
       ).rejects.toThrow('rolled back')

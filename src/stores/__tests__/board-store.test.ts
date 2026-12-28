@@ -271,6 +271,35 @@ describe('Board Store', () => {
     it('should update sprintId and order for multiple tickets', () => {
       const ticket1 = createMockTicket({ id: 'ticket-1', sprintId: 'sprint-1', order: 0 })
       const ticket2 = createMockTicket({ id: 'ticket-2', sprintId: 'sprint-1', order: 1 })
+      const ticket3 = createMockTicket({ id: 'ticket-3', sprintId: 'sprint-1', order: 2 })
+      useBoardStore.getState().setColumns(PROJECT_ID, [
+        {
+          id: 'col-1',
+          name: 'To Do',
+          order: 0,
+          projectId: PROJECT_ID,
+          tickets: [ticket1, ticket2, ticket3],
+        },
+      ])
+
+      // `order` is the rank in the project: the ticket takes it and the
+      // tickets in between shift, as the server does for the same PATCH
+      useBoardStore.getState().updateTickets(PROJECT_ID, [
+        { ticketId: 'ticket-1', updates: { sprintId: null, order: 2 } },
+        { ticketId: 'ticket-3', updates: { sprintId: null, order: 0 } },
+      ])
+
+      const tickets = useBoardStore.getState().getColumns(PROJECT_ID)[0].tickets
+      expect(tickets.map((t) => [t.id, t.order, t.sprintId])).toEqual([
+        ['ticket-3', 0, null],
+        ['ticket-2', 1, 'sprint-1'],
+        ['ticket-1', 2, null],
+      ])
+    })
+
+    it('never leaves two tickets on one position, whatever order is asked for', () => {
+      const ticket1 = createMockTicket({ id: 'ticket-1', order: 0 })
+      const ticket2 = createMockTicket({ id: 'ticket-2', order: 1 })
       useBoardStore.getState().setColumns(PROJECT_ID, [
         {
           id: 'col-1',
@@ -282,15 +311,15 @@ describe('Board Store', () => {
       ])
 
       useBoardStore.getState().updateTickets(PROJECT_ID, [
-        { ticketId: 'ticket-1', updates: { sprintId: null, order: 5 } },
-        { ticketId: 'ticket-2', updates: { sprintId: null, order: 6 } },
+        { ticketId: 'ticket-1', updates: { order: 1 } },
+        { ticketId: 'ticket-2', updates: { order: 99 } },
       ])
 
-      const columns = useBoardStore.getState().getColumns(PROJECT_ID)
-      expect(columns[0].tickets[0].sprintId).toBeNull()
-      expect(columns[0].tickets[0].order).toBe(5)
-      expect(columns[0].tickets[1].sprintId).toBeNull()
-      expect(columns[0].tickets[1].order).toBe(6)
+      const tickets = useBoardStore.getState().getColumns(PROJECT_ID)[0].tickets
+      expect(tickets.map((t) => [t.id, t.order])).toEqual([
+        ['ticket-1', 0],
+        ['ticket-2', 1],
+      ])
     })
 
     it('should handle empty updates array', () => {
@@ -459,6 +488,42 @@ describe('Board Store', () => {
 
       const nextNumber = useBoardStore.getState().getNextTicketNumber(PROJECT_ID)
       expect(nextNumber).toBe(6)
+    })
+  })
+
+  describe('getNextTicketOrder', () => {
+    it('is 0 for a project without tickets', () => {
+      useBoardStore
+        .getState()
+        .setColumns(PROJECT_ID, [
+          { id: 'col-1', name: 'To Do', order: 0, projectId: PROJECT_ID, tickets: [] },
+        ])
+
+      expect(useBoardStore.getState().getNextTicketOrder(PROJECT_ID)).toBe(0)
+    })
+
+    it('is one past the highest position of any column, not of one column', () => {
+      useBoardStore.getState().setColumns(PROJECT_ID, [
+        {
+          id: 'col-1',
+          name: 'To Do',
+          order: 0,
+          projectId: PROJECT_ID,
+          tickets: [createMockTicket({ id: 'ticket-1', columnId: 'col-1', order: 0 })],
+        },
+        {
+          id: 'col-2',
+          name: 'Done',
+          order: 1,
+          projectId: PROJECT_ID,
+          tickets: [
+            createMockTicket({ id: 'ticket-2', columnId: 'col-2', order: 1 }),
+            createMockTicket({ id: 'ticket-3', columnId: 'col-2', order: 7 }),
+          ],
+        },
+      ])
+
+      expect(useBoardStore.getState().getNextTicketOrder(PROJECT_ID)).toBe(8)
     })
   })
 

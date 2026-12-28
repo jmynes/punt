@@ -53,7 +53,7 @@ export function CreateTicketDialog() {
     clearPrefillData,
     activeProjectId,
   } = useUIStore()
-  const { getColumns, getNextTicketNumber } = useBoardStore()
+  const { getColumns, getNextTicketNumber, getNextTicketOrder } = useBoardStore()
   const currentUser = useCurrentUser()
   const [formData, setFormData] = useState<TicketFormData>(DEFAULT_TICKET_FORM)
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -187,7 +187,8 @@ export function CreateTicketDialog() {
       description: formData.description || null,
       type: formData.type,
       priority: formData.priority,
-      order: targetColumn.tickets.length,
+      // The bottom of the column: one past the highest rank in the project
+      order: getNextTicketOrder(projectId),
       storyPoints: formData.storyPoints,
       estimate: formData.estimate || null,
       startDate: formData.startDate,
@@ -284,6 +285,7 @@ export function CreateTicketDialog() {
     handleClose,
     projectId,
     getNextTicketNumber,
+    getNextTicketOrder,
     createTicketMutation,
     availableLabels,
     availableSprints,

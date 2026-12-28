@@ -196,13 +196,36 @@ describe('updateTicket maps inputs', () => {
 })
 
 describe('moveTickets', () => {
-  it('updates each ticket order and collects the successful results', async () => {
-    store.updateTicket.mockImplementation((_p, id) =>
-      id === 'missing' ? (undefined as never) : (createMockTicket({ id }) as never),
+  beforeEach(() => {
+    store.getTickets.mockReturnValue([
+      createMockTicket({ id: 'a', columnId: 'c1', order: 0 }),
+      createMockTicket({ id: 'b', columnId: 'c1', order: 1 }),
+      createMockTicket({ id: 'x', columnId: 'c2', order: 2 }),
+      createMockTicket({ id: 'y', columnId: 'c2', order: 3 }),
+    ])
+    store.updateTicket.mockImplementation(
+      (_p, id, updates) => createMockTicket({ id, ...updates }) as never,
     )
-    const result = await new DemoDataProvider().moveTickets('p1', ['a', 'missing', 'b'], 'c2', 0)
-    expect(result.map((t) => t.id)).toEqual(['a', 'b'])
-    expect(store.updateTicket).toHaveBeenCalledTimes(3)
+  })
+
+  it('returns the moved tickets and skips ids it does not know', async () => {
+    const result = await new DemoDataProvider().moveTickets('p1', ['b', 'missing', 'a'], 'c2', 0)
+
+    expect(result.map((t) => t.id)).toEqual(['b', 'a'])
+  })
+
+  it('places the tickets at the index and renumbers the tickets they pass', async () => {
+    await new DemoDataProvider().moveTickets('p1', ['b', 'a'], 'c2', 1)
+
+    // Rank order afterwards: x, b, a, y. No two tickets share a position.
+    const written = Object.fromEntries(
+      store.updateTicket.mock.calls.map(([, id, updates]) => [id, updates]),
+    )
+    expect(written).toEqual({
+      x: { columnId: 'c2', order: 0 },
+      b: { columnId: 'c2', order: 1 },
+      a: { columnId: 'c2', order: 2 },
+    })
   })
 })
 

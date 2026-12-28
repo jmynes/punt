@@ -5,6 +5,9 @@ import { requireAuth, requirePermission, requireProjectByKey } from '@/lib/auth-
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
+import { TICKET_ALLOCATION_TRANSACTION_OPTIONS } from '@/lib/ticket-number'
+import { sortByRank } from '@/lib/ticket-order'
+import { placeTickets } from '@/lib/ticket-positions'
 
 const updateColumnSchema = z.object({
   name: z.string().min(1).max(50).optional(),
@@ -172,18 +175,25 @@ export async function DELETE(
 
     // Use transaction to move tickets and delete column
     await db.$transaction(async (tx) => {
-      // Move tickets if needed
-      if (existingColumn._count.tickets > 0 && moveTicketsTo) {
-        await tx.ticket.updateMany({
+      // Move tickets if needed: to the bottom of the other column, in the
+      // order they had here (positions come from the shared rule, under the
+      // project lock, so they cannot tie with the tickets already there)
+      if (moveTicketsTo) {
+        const leaving = await tx.ticket.findMany({
           where: { columnId },
-          data: { columnId: moveTicketsTo },
+          select: { id: true, columnId: true, order: true, updatedAt: true, number: true },
         })
+        if (leaving.length > 0) {
+          await placeTickets(tx, projectId, [
+            { ticketIds: sortByRank(leaving).map((ticket) => ticket.id), columnId: moveTicketsTo },
+          ])
+        }
       }
 
       await tx.column.delete({
         where: { id: columnId },
       })
-    })
+    }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
 
     // Emit real-time event for other clients (tickets may have moved to another column)
     const tabId = request.headers.get('X-Tab-Id') || undefined

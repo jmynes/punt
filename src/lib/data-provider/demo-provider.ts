@@ -5,6 +5,7 @@
  * Used in demo mode for a fully client-side experience.
  */
 
+import { applyPlacements } from '@/lib/ticket-order'
 import type { ColumnWithTickets, LabelSummary, SprintSummary, TicketWithRelations } from '@/types'
 import { DEMO_TEAM_SUMMARIES, DEMO_USER_SUMMARY } from '../demo/demo-data'
 import { demoStorage } from '../demo/demo-storage'
@@ -295,15 +296,23 @@ export class DemoDataProvider implements DataProvider {
     toColumnId: string,
     startOrder: number,
   ): Promise<TicketWithRelations[]> {
+    // The same position rule as the server: the tickets land together at
+    // that index of the column, and every ticket they pass is renumbered
+    const tickets = demoStorage.getTickets(projectId)
+    const moved = new Set(ticketIds.filter((id) => tickets.some((t) => t.id === id)))
+    const placed = applyPlacements(tickets, [
+      { ticketIds: [...moved], columnId: toColumnId, index: startOrder },
+    ])
     const results: TicketWithRelations[] = []
-    for (let i = 0; i < ticketIds.length; i++) {
-      const updated = demoStorage.updateTicket(projectId, ticketIds[i], {
-        columnId: toColumnId,
-        order: startOrder + i,
-      })
-      if (updated) results.push(updated)
+    const byId = new Map(tickets.map((t) => [t.id, t]))
+    for (const { id, columnId, order } of placed) {
+      const was = byId.get(id)
+      if (was?.columnId === columnId && was.order === order && !moved.has(id)) continue
+      const updated = demoStorage.updateTicket(projectId, id, { columnId, order })
+      if (updated && moved.has(id)) results.push(updated)
     }
-    return results
+    // In the order they were asked for
+    return ticketIds.flatMap((id) => results.find((t) => t.id === id) ?? [])
   }
 
   // ============================================================================

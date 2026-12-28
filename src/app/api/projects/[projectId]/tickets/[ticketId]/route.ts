@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { isApiError } from '@/lib/api-errors'
 import { badRequestError, handleApiError, notFoundError, validationError } from '@/lib/api-utils'
 import {
   computeTicketChanges,
@@ -28,7 +29,9 @@ import {
   validateSprintInProject,
   validateSprintNotCompletedUnresolved,
 } from '@/lib/ticket-mutations-server'
-import { retireTicketNumber } from '@/lib/ticket-number'
+import { retireTicketNumber, TICKET_ALLOCATION_TRANSACTION_OPTIONS } from '@/lib/ticket-number'
+import type { TicketPlacement } from '@/lib/ticket-order'
+import { placeTickets } from '@/lib/ticket-positions'
 import { type IssueType, type Priority, RESOLUTIONS } from '@/types'
 
 const updateTicketSchema = z.object({
@@ -37,7 +40,12 @@ const updateTicketSchema = z.object({
   type: z.enum(['epic', 'story', 'task', 'bug', 'subtask']).optional(),
   priority: z.enum(['lowest', 'low', 'medium', 'high', 'highest', 'critical']).optional(),
   columnId: z.string().min(1).optional(),
+  // Where the ticket goes. `order` is the rank in the project, as stored and
+  // returned; the two neighbours name a ticket to land directly above or below.
+  // The server works out every position (src/lib/ticket-positions.ts).
   order: z.number().optional(),
+  beforeTicketId: z.string().min(1).optional(),
+  afterTicketId: z.string().min(1).optional(),
   assigneeId: z.string().nullable().optional(),
   reporterId: z.string().nullable().optional(),
   sprintId: z.string().nullable().optional(),
@@ -102,6 +110,13 @@ export async function GET(
 /**
  * PATCH /api/projects/[projectId]/tickets/[ticketId] - Update a ticket
  * Requires project membership
+ *
+ * Position: the ticket moves when the column changes or when one of `order`
+ * (its rank in the project), `beforeTicketId` or `afterTicketId` (a ticket of
+ * the project to land directly above or below) is given. A column change
+ * without a position puts it at the bottom of the new column. The tickets it
+ * passes are renumbered in the same transaction, so no two tickets of a
+ * column ever share a position; the answer carries the ticket's final `order`.
  */
 export async function PATCH(
   request: Request,
@@ -123,6 +138,7 @@ export async function PATCH(
         type: true,
         priority: true,
         columnId: true,
+        order: true,
         assigneeId: true,
         creatorId: true,
         sprintId: true,
@@ -159,7 +175,34 @@ export async function PATCH(
       return validationError(parsed)
     }
 
-    const { labelIds, watcherIds, reporterId, ...updateData } = parsed.data
+    const {
+      labelIds,
+      watcherIds,
+      reporterId,
+      order: requestedOrder,
+      beforeTicketId,
+      afterTicketId,
+      ...updateData
+    } = parsed.data
+
+    // A neighbour must be another ticket of this project. Checked before
+    // anything is written; the placement checks again under the project lock.
+    if (beforeTicketId !== undefined && afterTicketId !== undefined) {
+      return badRequestError('Give only one of beforeTicketId and afterTicketId')
+    }
+    const neighbourId = beforeTicketId ?? afterTicketId
+    if (neighbourId !== undefined) {
+      if (neighbourId === ticketId) {
+        return badRequestError('A ticket cannot be placed next to itself')
+      }
+      const neighbour = await db.ticket.findFirst({
+        where: { id: neighbourId, projectId },
+        select: { id: true },
+      })
+      if (!neighbour) {
+        return badRequestError('Neighbour ticket not found or does not belong to project')
+      }
+    }
 
     // If changing column, verify new column belongs to project
     if (updateData.columnId && updateData.columnId !== existingTicket.columnId) {
@@ -333,17 +376,47 @@ export async function PATCH(
     // Track sprint history when sprintId changes
     await trackSprintChange(ticketId, existingTicket.sprintId, newSprintId)
 
-    const ticket = await db.ticket
-      .update({
+    // Where the ticket goes, if it moves. Positions are never written here:
+    // placeTickets() computes them for the whole project under its lock.
+    const targetColumnId = dbUpdateData.columnId as string | undefined
+    const columnChanges = targetColumnId !== undefined && targetColumnId !== existingTicket.columnId
+    const column = columnChanges ? { columnId: targetColumnId } : {}
+    let placement: TicketPlacement | null = null
+    if (beforeTicketId !== undefined) {
+      placement = { ticketIds: [ticketId], ...column, beforeTicketId }
+    } else if (afterTicketId !== undefined) {
+      placement = { ticketIds: [ticketId], ...column, afterTicketId }
+    } else if (
+      requestedOrder !== undefined &&
+      (columnChanges || Math.trunc(requestedOrder) !== existingTicket.order)
+    ) {
+      placement = { ticketIds: [ticketId], ...column, rank: requestedOrder }
+    } else if (columnChanges) {
+      // A status change: the bottom of the new column
+      placement = { ticketIds: [ticketId], ...column }
+    }
+
+    const updateTicket = (client: Pick<typeof db, 'ticket'>) =>
+      client.ticket.update({
         where: { id: ticketId },
         data: dbUpdateData,
         select: TICKET_SELECT_FULL,
       })
-      .catch((dbError) => {
+
+    const ticketPlacement = placement
+    const ticket = await (ticketPlacement
+      ? db.$transaction(async (tx) => {
+          await placeTickets(tx, projectId, [ticketPlacement])
+          return updateTicket(tx)
+        }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
+      : updateTicket(db)
+    ).catch((dbError) => {
+      if (!isApiError(dbError)) {
         console.error('Prisma update error:', dbError)
         console.error('Update data was:', JSON.stringify(dbUpdateData, null, 2))
-        throw dbError
-      })
+      }
+      throw dbError
+    })
 
     // Log changes to audit trail (fire-and-forget)
     const oldSnapshot: Record<string, unknown> = {

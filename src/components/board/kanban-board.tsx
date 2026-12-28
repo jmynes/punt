@@ -29,6 +29,7 @@ import {
 import { apiFetch } from '@/lib/base-path'
 import { demoStorage, isDemoMode } from '@/lib/demo'
 import { PERMISSIONS } from '@/lib/permissions'
+import { columnIndexOfDrop } from '@/lib/ticket-order'
 import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
 import { useSelectionStore } from '@/stores/selection-store'
@@ -395,11 +396,22 @@ export function KanbanBoard({
           sourceColumn.tickets.some((t) => t.id === id),
         )
         if (allFromSameColumn) {
+          // `insertIndex` counts the cards that are not being dragged. One
+          // card takes that index; several land above the card that is there,
+          // which the action wants as its index in the whole column.
+          const targetIndex =
+            draggedIds.length === 1
+              ? insertIndex
+              : columnIndexOfDrop(
+                  sourceColumn.tickets.map((t) => t.id),
+                  draggedIds,
+                  insertIndex,
+                )
           reorderTicketsAction({
             projectId,
             columnId: targetColumnId,
             ticketIds: draggedIds,
-            targetIndex: insertIndex,
+            targetIndex,
             tabId,
           })
         } else {

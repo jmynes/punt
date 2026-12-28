@@ -26,20 +26,18 @@ import { TicketDetailDrawer } from '@/components/tickets'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useProjectSprints, useUpdateTicketSprint } from '@/hooks/queries/use-sprints'
-import {
-  updateTicketAPI,
-  useColumnsByProject,
-  useTicketsByProject,
-} from '@/hooks/queries/use-tickets'
+import { useColumnsByProject, useTicketsByProject } from '@/hooks/queries/use-tickets'
 import { useHasPermission } from '@/hooks/use-permissions'
-import { useRealtime } from '@/hooks/use-realtime'
+import { getTabId, useRealtime } from '@/hooks/use-realtime'
 import { useSprintCompletion } from '@/hooks/use-sprint-completion'
 import { getProjectViewTabs, useTabCycleShortcut } from '@/hooks/use-tab-cycle-shortcut'
 import { useTicketUrlSync } from '@/hooks/use-ticket-url-sync'
+import { rankTickets } from '@/lib/actions'
 import { filterTickets } from '@/lib/filter-tickets'
 import { PERMISSIONS } from '@/lib/permissions'
 import { evaluateQuery } from '@/lib/query-evaluator'
 import { parse, QueryParseError } from '@/lib/query-parser'
+import { compareTicketRank, neighbourInList } from '@/lib/ticket-order'
 import { sortTickets } from '@/lib/ticket-sort'
 import { showToast } from '@/lib/toast'
 import { showUndoRedoToast } from '@/lib/undo-toast'
@@ -312,7 +310,7 @@ export default function BacklogPage() {
   const project = getProjectByKey(projectKey)
   const projectId = project?.id || projectKey // Use ID if found, fallback to key for API calls
 
-  const { getColumns, updateTicket, updateTickets, _hasHydrated } = useBoardStore()
+  const { getColumns, updateTickets, _hasHydrated } = useBoardStore()
   const { setCreateTicketOpen, setActiveProjectId, activeTicketId, setActiveTicketId } =
     useUIStore()
   const { clearSelection, selectedTicketIds } = useSelectionStore()
@@ -513,9 +511,9 @@ export default function BacklogPage() {
       }
     })
 
-    // Sort tickets within each group by order
+    // Sort tickets within each group by rank, the order the board uses too
     Object.keys(groups).forEach((key) => {
-      groups[key].sort((a, b) => a.order - b.order)
+      groups[key].sort(compareTicketRank)
     })
 
     return groups
@@ -890,27 +888,18 @@ export default function BacklogPage() {
             clearSelection()
           }
 
-          // Persist order changes to API
-          const ticketsToUpdate: { id: string; order: number }[] = []
-          for (let i = 0; i < newOrderedTickets.length; i++) {
-            const ticket = newOrderedTickets[i]
-            if (ticket.order !== i) {
-              updateTicket(projectId, ticket.id, { order: i })
-              ticketsToUpdate.push({ id: ticket.id, order: i })
-            }
-          }
-
-          if (ticketsToUpdate.length > 0) {
-            ;(async () => {
-              try {
-                for (const { id, order } of ticketsToUpdate) {
-                  await updateTicketAPI(projectId, id, { order })
-                }
-              } catch (err) {
-                console.error('Failed to persist backlog reorder:', err)
-              }
-            })()
-          }
+          // Name the row the tickets now sit next to; the store and the
+          // server both work out the ranks from that (src/lib/ticket-order.ts),
+          // so no two tickets end up on the same position
+          rankTickets({
+            projectId,
+            ticketIds: draggedInOrder.map((t) => t.id),
+            ...neighbourInList(
+              newOrderedTickets.map((t) => t.id),
+              draggedIdSet,
+            ),
+            tabId: getTabId(),
+          })
           return
         }
 
@@ -935,25 +924,17 @@ export default function BacklogPage() {
           ...ticketsWithoutDragged.slice(effectiveInsertAt),
         ]
 
-        // Update order for each ticket based on new position
-        const ticketsToUpdate: { id: string; order: number }[] = []
-        for (let i = 0; i < reordered.length; i++) {
-          const ticket = reordered[i]
-          if (ticket.order !== i) {
-            updateTicket(projectId, ticket.id, { order: i })
-            ticketsToUpdate.push({ id: ticket.id, order: i })
-          }
-        }
-        // Persist to API
-        ;(async () => {
-          try {
-            for (const { id, order } of ticketsToUpdate) {
-              await updateTicketAPI(projectId, id, { order })
-            }
-          } catch (err) {
-            console.error('Failed to persist ticket reorder:', err)
-          }
-        })()
+        // Name the row the tickets now sit next to; ranks are computed by
+        // the shared rule in the store and on the server
+        rankTickets({
+          projectId,
+          ticketIds: draggedInOrder.map((t) => t.id),
+          ...neighbourInList(
+            reordered.map((t) => t.id),
+            draggedIdSet,
+          ),
+          tabId: getTabId(),
+        })
         return
       }
 
@@ -999,18 +980,17 @@ export default function BacklogPage() {
         ...ticketsNotMoving.slice(effectiveInsertAt),
       ]
 
-      // Create a map of ticket ID to new order
-      const newOrderMap = new Map<string, number>()
-      for (let idx = 0; idx < reorderedTarget.length; idx++) {
-        newOrderMap.set(reorderedTarget[idx].id, idx)
-      }
+      // Where the moved tickets rank: next to the row they were dropped by
+      const movedIds = ticketsChangingSprint.map((t) => t.id)
+      const position = neighbourInList(
+        reorderedTarget.map((t) => t.id),
+        new Set(movedIds),
+      )
 
-      // Capture original sprint IDs and orders for undo
+      // Capture original sprint IDs for undo
       const originalSprintIds = ticketsChangingSprint.map((t) => ({
         ticketId: t.id,
         sprintId: t.sprintId,
-        order: t.order,
-        newOrder: newOrderMap.get(t.id) ?? t.order,
       }))
 
       const fromSprints = new Set(ticketsChangingSprint.map((t) => t.sprintId ?? 'backlog'))
@@ -1027,27 +1007,14 @@ export default function BacklogPage() {
             : (sprints?.find((s) => s.id === Array.from(fromSprints)[0])?.name ?? 'Sprint')
           : 'multiple sprints'
 
-      // Calculate which existing tickets in target section need order updates
-      const existingTicketsToReorder: { id: string; oldOrder: number; newOrder: number }[] = []
-      for (const ticket of ticketsNotMoving) {
-        const newOrder = newOrderMap.get(ticket.id)
-        if (newOrder !== undefined && newOrder !== ticket.order) {
-          existingTicketsToReorder.push({ id: ticket.id, oldOrder: ticket.order, newOrder })
-        }
-      }
-
       // Optimistic update - batch all ticket updates in a single state change
-      const allUpdates = [
-        ...originalSprintIds.map((item) => ({
+      updateTickets(
+        projectId,
+        originalSprintIds.map((item) => ({
           ticketId: item.ticketId,
-          updates: { sprintId: targetSprintId, order: item.newOrder },
+          updates: { sprintId: targetSprintId },
         })),
-        ...existingTicketsToReorder.map((item) => ({
-          ticketId: item.id,
-          updates: { order: item.newOrder },
-        })),
-      ]
-      updateTickets(projectId, allUpdates)
+      )
 
       // When moving TO backlog, also update backlogOrder to preserve visual position
       if (targetSectionKey === 'backlog') {
@@ -1081,31 +1048,25 @@ export default function BacklogPage() {
         clearSelection()
       }
 
-      // Persist to database (moved tickets + reordered existing tickets)
+      // Persist to database: the sprint of each moved ticket, and one request
+      // for where they rank (optimistic in the store, rolled back if refused)
       Promise.all([
-        ...originalSprintIds.map(({ ticketId, newOrder }) =>
+        ...originalSprintIds.map(({ ticketId }) =>
           updateTicketSprintMutation.mutateAsync({
             ticketId,
             sprintId: targetSprintId,
-            order: newOrder,
           }),
         ),
-        ...existingTicketsToReorder.map(({ id: ticketId, newOrder }) =>
-          updateTicketAPI(projectId, ticketId, { order: newOrder }),
-        ),
+        rankTickets({ projectId, ticketIds: movedIds, ...position, tabId: getTabId() }),
       ]).catch((error) => {
         // Revert on error - batch all reverts in a single state change
-        const revertUpdates = [
-          ...originalSprintIds.map(({ ticketId, sprintId, order }) => ({
+        useBoardStore.getState().updateTickets(
+          projectId,
+          originalSprintIds.map(({ ticketId, sprintId }) => ({
             ticketId,
-            updates: { sprintId, order },
+            updates: { sprintId },
           })),
-          ...existingTicketsToReorder.map(({ id: ticketId, oldOrder }) => ({
-            ticketId,
-            updates: { order: oldOrder },
-          })),
-        ]
-        useBoardStore.getState().updateTickets(projectId, revertUpdates)
+        )
         showUndoRedoToast('error', {
           title: 'Failed to move tickets',
           description: error.message,
@@ -1116,7 +1077,6 @@ export default function BacklogPage() {
       allTickets,
       sprints,
       projectId,
-      updateTicket,
       updateTicketSprintMutation,
       backlogColumns,
       reorderColumns,

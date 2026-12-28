@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { requireAuth, requirePermission, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
+import { placeTickets } from '@/lib/ticket-positions'
 import { DELETE, PATCH } from '../[columnId]/route'
 import { POST as REORDER } from '../reorder/route'
 import { POST } from '../route'
@@ -22,10 +23,11 @@ vi.mock('@/lib/db', () => ({
       delete: vi.fn(),
       count: vi.fn(),
     },
-    ticket: { updateMany: vi.fn() },
+    ticket: { updateMany: vi.fn(), findMany: vi.fn() },
     $transaction: vi.fn(),
   },
 }))
+vi.mock('@/lib/ticket-positions', () => ({ placeTickets: vi.fn() }))
 vi.mock('@/lib/events', () => ({
   projectEvents: { emitColumnEvent: vi.fn() },
 }))
@@ -135,6 +137,10 @@ describe('column routes emit real-time events', () => {
       .mockResolvedValueOnce({ ...column, _count: { tickets: 2 } } as never)
       .mockResolvedValueOnce({ id: 'col-1' } as never)
     vi.mocked(db.column.count).mockResolvedValue(5 as never)
+    vi.mocked(db.ticket.findMany).mockResolvedValue([
+      { id: 't-second', columnId: 'col-9', order: 8, updatedAt: new Date(0), number: 2 },
+      { id: 't-first', columnId: 'col-9', order: 3, updatedAt: new Date(0), number: 1 },
+    ] as never)
 
     const res = await DELETE(
       request('/api/projects/PUNT/columns/col-9?moveTicketsTo=col-1', 'DELETE'),
@@ -142,10 +148,12 @@ describe('column routes emit real-time events', () => {
     )
 
     expect(res.status).toBe(200)
-    expect(db.ticket.updateMany).toHaveBeenCalledWith({
-      where: { columnId: 'col-9' },
-      data: { columnId: 'col-1' },
-    })
+    // The tickets go to the bottom of the other column in the order they had,
+    // through the position rule: never a bare column change that could tie
+    expect(db.ticket.updateMany).not.toHaveBeenCalled()
+    expect(placeTickets).toHaveBeenCalledWith(db, 'p1', [
+      { ticketIds: ['t-first', 't-second'], columnId: 'col-1' },
+    ])
     expect(mEmit).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'column.deleted',

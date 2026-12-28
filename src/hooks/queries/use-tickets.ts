@@ -297,6 +297,8 @@ export async function updateTicketAPI(
   projectId: string,
   ticketId: string,
   updates: Partial<TicketWithRelations>,
+  /** Where the ticket goes: the ticket to land directly above or below */
+  position: { beforeTicketId?: string; afterTicketId?: string } = {},
 ): Promise<TicketWithRelations> {
   // Skip API call for temp IDs (pasted tickets not yet synced)
   if (ticketId.startsWith('ticket-')) {
@@ -306,7 +308,7 @@ export async function updateTicketAPI(
   }
 
   const provider = getDataProvider(getTabId())
-  const apiUpdates = toUpdateTicketInput(updates)
+  const apiUpdates = { ...toUpdateTicketInput(updates), ...position }
   return provider.updateTicket(projectId, ticketId, apiUpdates)
 }
 

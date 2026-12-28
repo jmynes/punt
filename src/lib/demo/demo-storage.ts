@@ -367,9 +367,9 @@ class DemoStorage {
       ticketNumber = this.getNextTicketNumber(projectId)
     }
 
-    // Get the highest order in the column
-    const columnTickets = tickets.filter((t) => t.columnId === columnId)
-    const maxOrder = columnTickets.length > 0 ? Math.max(...columnTickets.map((t) => t.order)) : -1
+    // A ticket's order is its rank in the project (src/lib/ticket-order.ts):
+    // one past the highest puts it at the bottom of its column
+    const maxOrder = tickets.length > 0 ? Math.max(...tickets.map((t) => t.order)) : -1
 
     const newTicket: TicketWithRelations = {
       id: identity?.id ?? this.newTicketId(tickets),

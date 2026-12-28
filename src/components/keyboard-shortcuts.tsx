@@ -22,9 +22,9 @@ import {
 } from '@/hooks/queries/use-tickets'
 import { getTabId } from '@/hooks/use-realtime'
 import {
-  buildColumnRestoreUpdates,
   moveTickets as moveTicketsAction,
   pasteTickets,
+  persistColumnRestore,
   reorderTickets as reorderTicketsAction,
 } from '@/lib/actions'
 import { deleteActivityEntries } from '@/lib/actions/activity-utils'
@@ -511,17 +511,15 @@ export function KeyboardShortcuts() {
                 await deleteActivityEntries(entry.projectId, entry.activityMeta)
               }
               if (action.originalColumns) {
-                // Write back each moved ticket's exact column and order (plus
-                // resolution/resolvedAt), and the order of the tickets the
-                // move shifted, so the server matches the restored snapshot
-                const restoreUpdates = buildColumnRestoreUpdates(
+                // Send each moved ticket back to its column and to the card
+                // it sat next to (plus resolution/resolvedAt); the server
+                // computes the positions, so they match the restored snapshot
+                await persistColumnRestore(
+                  entry.projectId,
                   action.originalColumns,
                   columnsBeforeUndo,
                   action.moves,
                 )
-                for (const { ticketId, updates } of restoreUpdates) {
-                  await updateTicketAPI(entry.projectId, ticketId, updates)
-                }
               } else {
                 // Legacy entries without a snapshot: only the column is known
                 for (const move of action.moves) {
@@ -1365,17 +1363,15 @@ export function KeyboardShortcuts() {
           ;(async () => {
             try {
               if (action.afterColumns) {
-                // Write the column and order the move produced (plus
-                // resolution/resolvedAt) for the moved tickets, and the order
-                // of the tickets it shifts
-                const restoreUpdates = buildColumnRestoreUpdates(
+                // Send each moved ticket to the column and the neighbour the
+                // move gave it (plus resolution/resolvedAt); the server
+                // computes the positions
+                await persistColumnRestore(
+                  entry.projectId,
                   action.afterColumns,
                   currentStateBeforeRedo,
                   action.moves,
                 )
-                for (const { ticketId, updates } of restoreUpdates) {
-                  await updateTicketAPI(entry.projectId, ticketId, updates)
-                }
               } else {
                 // Legacy entries without a snapshot: only the column is known
                 for (const move of action.moves) {

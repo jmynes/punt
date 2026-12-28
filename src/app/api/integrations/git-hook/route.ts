@@ -7,6 +7,7 @@ import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { parseCommitMessage, type TicketAction } from '@/lib/git-hooks'
 import { isCompletedColumn } from '@/lib/sprint-utils'
+import { moveTicketToColumn } from '@/lib/ticket-positions'
 
 /**
  * Hash an MCP API key using SHA-256
@@ -225,13 +226,10 @@ async function processTicketAction(
 
       // Only update if not already done
       if (!isCompletedColumn(ticket.column.name)) {
-        await db.ticket.update({
-          where: { id: ticket.id },
-          data: {
-            columnId: doneColumn.id,
-            resolution: 'Done',
-            resolvedAt: new Date(),
-          },
+        // To the bottom of the column, ranked by the shared position rule
+        await moveTicketToColumn(db, project.id, ticket.id, doneColumn.id, {
+          resolution: 'Done',
+          resolvedAt: new Date(),
         })
 
         // Emit SSE event
@@ -274,14 +272,10 @@ async function processTicketAction(
         currentColName === 'doing'
 
       if (!isAlreadyInProgress && !isCompletedColumn(ticket.column.name)) {
-        await db.ticket.update({
-          where: { id: ticket.id },
-          data: {
-            columnId: inProgressColumn.id,
-            // Clear resolution if moving back to in progress
-            resolution: null,
-            resolvedAt: null,
-          },
+        // To the bottom of the column; clear the resolution if it was done
+        await moveTicketToColumn(db, project.id, ticket.id, inProgressColumn.id, {
+          resolution: null,
+          resolvedAt: null,
         })
 
         // Emit SSE event
