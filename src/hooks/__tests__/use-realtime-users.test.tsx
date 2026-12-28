@@ -19,8 +19,13 @@ const P = 'p1'
 const OTHER_TAB = 'some-other-tab'
 
 const updateSession = vi.fn()
+// What useSession() returns; tests replace it to play a session refetch
+let session: { data: { user: { id: string } } | null; update: () => void } = {
+  data: { user: { id: 'user-me' } },
+  update: updateSession,
+}
 vi.mock('next-auth/react', () => ({
-  useSession: () => ({ data: { user: { id: 'user-me' } }, update: updateSession }),
+  useSession: () => session,
   signOut: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('@/lib/session-expiry', () => ({
@@ -94,6 +99,7 @@ beforeEach(() => {
   FakeEventSource.reset()
   vi.stubGlobal('EventSource', FakeEventSource)
   queryClient = makeClient()
+  session = { data: { user: { id: ME } }, update: updateSession }
   useProjectsStore.setState({ projects: [project as never], isLoading: false, error: null })
 })
 
@@ -105,6 +111,56 @@ describe('useRealtimeUsers', () => {
   it('subscribes to the user event stream', () => {
     const { source } = connect()
     expect(source.url).toBe('/api/users/events')
+  })
+
+  describe('one connection per tab', () => {
+    // Each open stream takes one of the browser's six connections per host
+    it('keeps its connection when the session is refetched', () => {
+      const { rerender } = renderHook(() => useRealtimeUsers(true), { wrapper: Wrapper })
+      const first = FakeEventSource.latest()
+
+      // next-auth hands out a new session object and a new `update` function
+      // every time it refetches the session (on mount, on window focus)
+      const laterUpdate = vi.fn()
+      session = { data: { user: { id: ME } }, update: laterUpdate }
+      rerender()
+
+      expect(FakeEventSource.instances).toHaveLength(1)
+      expect(first.readyState).toBe(FakeEventSource.OPEN)
+    })
+
+    it('handles events with the session as it is now, not as it was when it connected', () => {
+      // Connected before the session had loaded its user
+      session = { data: null, update: updateSession }
+      const { rerender } = renderHook(() => useRealtimeUsers(true), { wrapper: Wrapper })
+      const source = FakeEventSource.latest()
+      act(() => source.emit({ type: 'connected', listenerId: ME }))
+
+      const laterUpdate = vi.fn()
+      session = { data: { user: { id: ME } }, update: laterUpdate }
+      rerender()
+      act(() => source.emit(userEvent(ME, { isSystemAdmin: true })))
+      act(() => source.emit(userEvent(ME, { sessionInvalidated: true })))
+
+      expect(FakeEventSource.instances).toHaveLength(1)
+      expect(laterUpdate).toHaveBeenCalledTimes(1)
+      expect(updateSession).not.toHaveBeenCalled()
+      expect(signOutToLogin).toHaveBeenCalledTimes(1)
+    })
+
+    it('closes the connection when it is disabled and opens one when enabled again', () => {
+      const { rerender } = renderHook(({ enabled }) => useRealtimeUsers(enabled), {
+        wrapper: Wrapper,
+        initialProps: { enabled: true },
+      })
+      const first = FakeEventSource.latest()
+
+      rerender({ enabled: false })
+      expect(first.readyState).toBe(FakeEventSource.CLOSED)
+
+      rerender({ enabled: true })
+      expect(FakeEventSource.instances).toHaveLength(2)
+    })
   })
 
   describe('member events about the current user', () => {
