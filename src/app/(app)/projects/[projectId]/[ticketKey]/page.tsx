@@ -1,6 +1,8 @@
 import { notFound, redirect } from 'next/navigation'
+import { getCurrentUser } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo'
+import { visibleProjectsWhere } from '@/lib/project-visibility'
 
 interface TicketPageProps {
   params: Promise<{
@@ -39,9 +41,16 @@ export default async function TicketPage({ params }: TicketPageProps) {
     redirect(`/projects/${projectKey}/backlog?ticket=${ticketKey.toUpperCase()}`)
   }
 
+  // Only look in projects the user can see, so the answer for someone else's
+  // project is the same whether or not the project or the ticket exists
+  const user = await getCurrentUser()
+  if (!user?.isActive) {
+    notFound()
+  }
+
   // Look up project by key
-  const project = await db.project.findUnique({
-    where: { key: projectKey.toUpperCase() },
+  const project = await db.project.findFirst({
+    where: { key: projectKey.toUpperCase(), ...visibleProjectsWhere(user) },
     select: { id: true, key: true },
   })
 
