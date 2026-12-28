@@ -157,8 +157,15 @@ export function useCreateProject() {
  * the key in the URL, so a key that changes in the store sends them away
  * from the project (see `ProjectSettingsShell`), and a refused change (the
  * key is taken) would leave the user on another page than the form it failed in.
+ *
+ * @param options.optimistic `false` applies every request only once the
+ *   server has accepted it. For a form that shows the store's project (the
+ *   General settings tab): the store taking on the new values and then the
+ *   old ones again, when the save is refused, would reset the form to the old
+ *   ones and lose what was typed.
  */
-export function useUpdateProject() {
+export function useUpdateProject(options: { optimistic?: boolean } = {}) {
+  const optimisticAllowed = options.optimistic ?? true
   const queryClient = useQueryClient()
   const updateProjectInStore = useProjectsStore((s) => s.updateProject)
   const restoreProjectInStore = useProjectsStore((s) => s.restoreProject)
@@ -182,7 +189,7 @@ export function useUpdateProject() {
       await queryClient.cancelQueries({ queryKey: projectKeys.all })
 
       const previousProjects = queryClient.getQueryData<ProjectSummary[]>(projectKeys.all)
-      const optimistic = data.key === undefined
+      const optimistic = optimisticAllowed && data.key === undefined
       const inStore = optimistic ? snapshotStoreProject(id) : null
 
       // Optimistic update, unless the key changes (see above)
@@ -204,6 +211,17 @@ export function useUpdateProject() {
     },
     onSuccess: (_, { id, ...data }, context) => {
       if (!context?.optimistic) updateProjectInStore(id, data)
+      // The cached list has to say the same as the store. Every component
+      // that calls useProjects() writes that list to the store when it
+      // mounts, and until the refetch below has answered it would write the
+      // old values back: after a change of the key, the page the user is sent
+      // to (under the new key) then finds no project and leaves again.
+      const saved = Object.fromEntries(
+        Object.entries(data).filter(([, value]) => value !== undefined),
+      )
+      queryClient.setQueryData<ProviderProjectSummary[]>(projectKeys.all, (list) =>
+        list?.map((project) => (project.id === id ? { ...project, ...saved } : project)),
+      )
       showToast.success('Project updated')
     },
     onSettled: (_, __, variables) => {

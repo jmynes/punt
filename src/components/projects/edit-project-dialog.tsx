@@ -167,6 +167,9 @@ export function EditProjectDialog() {
       const project = getProject(editProjectId)
       if (!project) return
 
+      // A refusal (wrong password) rejects this call: the password dialog
+      // shows it and stays open. No `onError` that throws it again: an error
+      // thrown from a mutation callback is caught by nobody.
       await deleteProject.mutateAsync(
         {
           id: editProjectId,
@@ -181,9 +184,6 @@ export function EditProjectDialog() {
               duration: 4000,
             })
             handleClose()
-          },
-          onError: (error) => {
-            throw error
           },
         },
       )

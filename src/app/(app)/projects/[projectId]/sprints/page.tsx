@@ -1,7 +1,7 @@
 'use client'
 
 import { Loader2, Settings2, Target } from 'lucide-react'
-import { useParams, useRouter } from 'next/navigation'
+import { useParams } from 'next/navigation'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { BacklogFilters, ColumnConfig } from '@/components/backlog'
 import { SprintBacklogView, SprintHeader } from '@/components/sprints'
@@ -9,6 +9,7 @@ import { TicketDetailDrawer } from '@/components/tickets'
 import { Button } from '@/components/ui/button'
 import { useProjectSprints } from '@/hooks/queries/use-sprints'
 import { useColumnsByProject, useTicketsByProject } from '@/hooks/queries/use-tickets'
+import { useProjectPageRedirect } from '@/hooks/use-project-page-redirect'
 import { useRealtime } from '@/hooks/use-realtime'
 import { useSprintCompletion } from '@/hooks/use-sprint-completion'
 import { getProjectViewTabs, useTabCycleShortcut } from '@/hooks/use-tab-cycle-shortcut'
@@ -25,7 +26,6 @@ import { useUIStore } from '@/stores/ui-store'
 
 export default function SprintPlanningPage() {
   const params = useParams()
-  const router = useRouter()
   const projectKey = params.projectId as string // URL now uses project key
   const { getProjectByKey, isLoading: projectsLoading } = useProjectsStore()
   const project = getProjectByKey(projectKey)
@@ -227,12 +227,9 @@ export default function SprintPlanningPage() {
     columns,
   })
 
-  // Redirect to dashboard if project doesn't exist after loading
-  useEffect(() => {
-    if (!projectsLoading && !project) {
-      router.replace('/')
-    }
-  }, [projectsLoading, project, router])
+  // Follow the project to its new key when it is renamed; leave for the
+  // dashboard when it is gone or never existed
+  useProjectPageRedirect(project, 'sprints')
 
   // Show nothing while redirecting
   if (!projectsLoading && !project) {
