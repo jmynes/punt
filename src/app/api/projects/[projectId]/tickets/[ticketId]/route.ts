@@ -36,8 +36,8 @@ import {
 } from '@/lib/ticket-number'
 import type { TicketPlacement } from '@/lib/ticket-order'
 import { placeTickets } from '@/lib/ticket-positions'
-import { captureTicketSnapshot } from '@/lib/ticket-snapshot'
-import { type ActivityUndoData, issueUndoToken } from '@/lib/undo-token'
+import { captureTicketSnapshot, TICKET_SNAPSHOT_VERSION } from '@/lib/ticket-snapshot'
+import { ACTIVITY_UNDO_VERSION, type ActivityUndoData, issueUndoToken } from '@/lib/undo-token'
 import { type IssueType, type Priority, RESOLUTIONS } from '@/types'
 
 const updateTicketSchema = z.object({
@@ -637,11 +637,15 @@ export async function PATCH(
         // (POST activity/batch-delete accepts nothing else)
         undoToken:
           activityIds.length > 0 || activityGroupId
-            ? issueUndoToken({ kind: 'activity', projectId, userId: user.id }, {
-                ticketId,
-                activityIds,
-                groupId: activityGroupId,
-              } satisfies ActivityUndoData)
+            ? issueUndoToken(
+                {
+                  kind: 'activity',
+                  projectId,
+                  userId: user.id,
+                  version: ACTIVITY_UNDO_VERSION,
+                },
+                { ticketId, activityIds, groupId: activityGroupId } satisfies ActivityUndoData,
+              )
             : null,
       },
     })
@@ -656,7 +660,7 @@ export async function PATCH(
  *
  * Answers `{ success: true, undoToken }`. The token holds the deleted ticket
  * and everything that was deleted with it, signed for the user who deleted it;
- * POST /tickets/restore takes it to undo the delete. It is null when the
+ * POST /tickets/restore takes it to undo the delete, once. It is null when the
  * server cannot sign (no auth secret): the delete then cannot be undone.
  */
 export async function DELETE(
@@ -781,7 +785,10 @@ export async function DELETE(
 
     // The only thing that can bring the ticket back: the snapshot, signed for
     // this user (see POST /tickets/restore)
-    const undoToken = issueUndoToken({ kind: 'ticket', projectId, userId: user.id }, snapshot)
+    const undoToken = issueUndoToken(
+      { kind: 'ticket', projectId, userId: user.id, version: TICKET_SNAPSHOT_VERSION },
+      snapshot,
+    )
 
     // Emit real-time event for other clients
     // Include tabId from header so the originating tab can skip the event

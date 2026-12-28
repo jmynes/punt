@@ -188,7 +188,7 @@ describe('POST activity/batch-delete', () => {
     const result = await batchDelete(MINE, { undoToken: activity.undoToken })
 
     expect(result.status).toBe(200)
-    expect(result.body).toEqual({ deleted: 1 })
+    expect(result.body).toEqual({ deleted: 1, alreadyUndone: false })
     expect(await activityIds(MINE)).toEqual([`${P}-mine-created`])
   })
 
@@ -199,7 +199,7 @@ describe('POST activity/batch-delete', () => {
 
     const result = await batchDelete(MINE, { undoToken: activity.undoToken })
 
-    expect(result.body).toEqual({ deleted: 3 })
+    expect(result.body).toEqual({ deleted: 3, alreadyUndone: false })
     expect(await activityIds(MINE)).toEqual([`${P}-mine-created`])
   })
 
@@ -291,7 +291,7 @@ describe('POST activity/batch-delete', () => {
     const again = await batchDelete(MINE, { undoToken: activity.undoToken })
 
     expect(again.status).toBe(200)
-    expect(again.body).toEqual({ deleted: 0 })
+    expect(again.body).toEqual({ deleted: 0, alreadyUndone: true })
     expect(await activityIds(MINE)).toEqual([`${P}-mine-created`])
   })
 

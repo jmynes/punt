@@ -36,6 +36,20 @@ import { restoredRankPlacements } from '@/lib/ticket-restore-rank'
 type Tx = Prisma.TransactionClient
 
 /**
+ * Version of `TicketSnapshot`, carried by every ticket undo token. A token
+ * lives for a day, so one can be issued by the code before a deploy and
+ * redeemed by the code after it; a snapshot of another version is refused
+ * (410) instead of being written back with columns missing or misread.
+ *
+ * Raise it whenever the shape of a snapshot changes: a column added to,
+ * removed from or retyped in Ticket or any model whose rows a snapshot holds,
+ * or a field of `TicketSnapshot` itself. A test compares the shape with the
+ * one recorded for this version (restore/__tests__/route.db.test.ts) and fails
+ * until both are updated.
+ */
+export const TICKET_SNAPSHOT_VERSION = 1
+
+/**
  * What a snapshot holds for each model that refers to a ticket, by model name.
  * Every model with a relation to Ticket must be listed (a test checks the
  * schema against this), so a new one cannot be forgotten:
