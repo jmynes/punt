@@ -180,6 +180,30 @@ export async function getCurrentUser(): Promise<AuthenticatedUser | null> {
 }
 
 /**
+ * The browser session the current request is authenticated with, for binding
+ * a short-lived re-auth grant to it (see reauth.ts): a grant issued in one
+ * session must not work in another session of the same user.
+ *
+ * The session is identified by the moment it signed in, a claim that is set
+ * at sign-in and moves only when the server renews the session after a
+ * two-factor change (auth.ts). That change moves passwordChangedAt as well,
+ * which ends a grant in any case.
+ *
+ * Returns null when there is nothing to bind to: no session cookie (a request
+ * authenticated with an API key alone), demo mode, a rejected session, or a
+ * session from before that claim existed.
+ */
+export async function getSessionBinding(): Promise<{ userId: string; sessionId: string } | null> {
+  if (isDemoMode()) return null
+
+  const session = await auth()
+  if (!session?.user?.id || typeof session.signedInAt !== 'number') {
+    return null
+  }
+  return { userId: session.user.id, sessionId: String(session.signedInAt) }
+}
+
+/**
  * Require authentication - throws if not authenticated.
  *
  * The helpers in this file throw the typed errors of `@/lib/api-errors`

@@ -399,3 +399,82 @@ describe('applyAdminAction: which failures can be retried', () => {
     )
   })
 })
+
+// The admin user route asks for the password to be confirmed with a 400
+// (`reauthRequired` in the body). By its status alone that would be a refusal
+// that drops the entry: it must be kept, and the caller told to ask.
+describe('applyAdminAction: a request that waits for the password confirmation', () => {
+  const askForPassword = () =>
+    json({ error: 'Password is required to confirm this action', reauthRequired: true }, 400)
+
+  it.each(['undo', 'redo'] as const)('%s: the action is kept, not removed', async (direction) => {
+    server(() => askForPassword())
+    const disable = userAction()
+
+    const outcome = await applyAdminAction(disable, direction, 't')
+
+    expect(outcome).toMatchObject({
+      applied: null,
+      failed: disable,
+      removed: null,
+      reauthRequired: true,
+      // Nothing to report: the page asks for the password instead
+      message: null,
+    })
+  })
+
+  it('sends no credentials and nothing that claims the confirmation can be skipped', async () => {
+    server(() => json({}))
+
+    await applyAdminAction(userAction(), 'undo', 't')
+
+    expect(sent.map((request) => request.body)).toEqual([{ isActive: true }])
+  })
+
+  it('a 400 without the flag is still a refusal', async () => {
+    server(() => json({ error: 'Password is required to confirm this action' }, 400))
+    const disable = userAction()
+
+    const outcome = await applyAdminAction(disable, 'undo', 't')
+
+    expect(outcome).toMatchObject({ failed: null, removed: disable, reauthRequired: false })
+  })
+
+  it('keeps the users that wait apart from those the server refused for good', async () => {
+    const users = ['ada', 'bob', 'cyd', 'dee'].map((id) => ({
+      id,
+      username: id,
+      name: id,
+      email: '',
+      isSystemAdmin: false,
+      isActive: true,
+    }))
+    const disable = action((s) => s.pushUserDisable(users))
+    server((request) => {
+      if (request.url.endsWith('/bob')) return askForPassword()
+      if (request.url.endsWith('/cyd')) return json({ error: 'User not found' }, 404)
+      if (request.url.endsWith('/dee')) return askForPassword()
+      return json({})
+    })
+
+    const outcome = await applyAdminAction(disable, 'undo', 't')
+
+    const names = (a: AdminUndoAction | null) => (a && 'users' in a ? a.users.map((u) => u.id) : a)
+    expect(names(outcome.applied)).toEqual(['ada'])
+    expect(names(outcome.failed)).toEqual(['bob', 'dee'])
+    expect(names(outcome.removed)).toEqual(['cyd'])
+    expect(outcome.reauthRequired).toBe(true)
+    expect(outcome.message).toBe(
+      '1 of 4 users could not be undone and was removed from history: User not found',
+    )
+  })
+
+  it('is false for everything else', async () => {
+    server(() => json({ error: 'Invalid password' }, 401))
+
+    const outcome = await applyAdminAction(userAction(), 'undo', 't')
+
+    expect(outcome.reauthRequired).toBe(false)
+    expect(outcome.message).toBe('Failed to undo: Invalid password')
+  })
+})

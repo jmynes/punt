@@ -1,6 +1,9 @@
 /**
  * Integration tests for the project memberships that "Make admin" creates,
  * and for undoing them (real test database, auth mocked).
+ *
+ * The requests carry what the admin Users page sends: no credentials, and the
+ * grant from a password confirmation made a moment ago (see reauth.ts).
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -14,16 +17,35 @@ const PROJECT_IDS = ['admin-memberships-p1', 'admin-memberships-p2', 'admin-memb
 
 vi.mock('@/lib/auth-helpers', () => ({
   requireSystemAdmin: vi.fn().mockResolvedValue({ id: 'admin-memberships-actor' }),
+  getSessionBinding: vi.fn().mockResolvedValue({
+    userId: 'admin-memberships-actor',
+    sessionId: 'admin-memberships-session',
+  }),
 }))
 
+import { encodeReauthGrant, reauthGrantCookieName } from '@/lib/reauth'
 import { PATCH } from '../route'
+
+/** The cookie a password confirmation by the actor, in this session, just set. */
+function grantCookie() {
+  const now = Date.now()
+  const grant = encodeReauthGrant({
+    uid: ACTOR_ID,
+    sid: 'admin-memberships-session',
+    purpose: 'admin-users',
+    pca: 0,
+    iat: now,
+    exp: now + 60_000,
+  })
+  return `${reauthGrantCookieName('admin-users')}=${grant}`
+}
 
 async function patchUser(body: Record<string, unknown>) {
   const response = await PATCH(
     new Request('http://localhost/api', {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...body, skipReauth: true }),
+      headers: { 'Content-Type': 'application/json', Cookie: grantCookie() },
+      body: JSON.stringify(body),
     }),
     { params: Promise.resolve({ username: TARGET_USERNAME }) },
   )
@@ -54,6 +76,7 @@ const roleId = (projectId: string, name: RoleName) => `${projectId}-${name.toLow
 
 describe('PATCH /api/admin/users/[username]: system admin memberships', () => {
   beforeEach(async () => {
+    vi.stubEnv('AUTH_SECRET', 'admin-memberships-test-secret')
     await cleanup()
     await db.user.createMany({
       data: [
@@ -95,7 +118,10 @@ describe('PATCH /api/admin/users/[username]: system admin memberships', () => {
     })
   })
 
-  afterEach(cleanup)
+  afterEach(async () => {
+    vi.unstubAllEnvs()
+    await cleanup()
+  })
 
   it('reports the memberships it created and the roles it changed', async () => {
     const before = await targetMemberships()

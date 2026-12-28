@@ -48,6 +48,7 @@ All configuration is done through environment variables in `.env`. See `.env.exa
 | `AUTH_TRUST_HOST` | Trust the host header (set `true` behind a reverse proxy or with `pnpm start`) | _not set_ |
 | `NEXTAUTH_URL` | Canonical app URL in production (e.g., `https://punt.example.com`) | _auto-detected_ |
 | `TRUST_PROXY` | Trust `X-Forwarded-For` for rate limiting (only behind a trusted proxy) | `false` |
+| `REAUTH_GRANT_TTL_SECONDS` | How long one password confirmation covers bulk changes and undo on the admin Users page (at most 900) | `300` |
 | `NEXT_PUBLIC_DEBUG` | Enable debug logging in the browser console | `false` |
 | `NEXT_PUBLIC_DEMO_MODE` | Run in demo mode (no database) | `false` |
 | `EMAIL_RESEND_API_KEY` | API key for [Resend](https://resend.com) email provider | _not set_ |

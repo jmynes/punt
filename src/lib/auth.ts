@@ -259,6 +259,12 @@ const nextAuth = NextAuth({
         session.user.isSystemAdmin = token.isSystemAdmin as boolean
         session.user.avatar = token.avatar as string | null
         session.user.avatarColor = token.avatarColor as string | null
+        // When this session signed in: it identifies the session among the
+        // user's sessions, so a re-auth grant can be bound to it (see
+        // getSessionBinding in auth-helpers.ts). Not a secret.
+        if (typeof token.signedInAt === 'number') {
+          session.signedInAt = token.signedInAt
+        }
       }
 
       return session
@@ -293,6 +299,8 @@ export async function renewCurrentSession(renewal: SessionRenewal): Promise<void
 // Type augmentation for Auth.js
 declare module 'next-auth' {
   interface Session {
+    /** Epoch ms of the sign-in this session comes from. Absent on sessions older than the claim. */
+    signedInAt?: number
     user: {
       id: string
       username: string

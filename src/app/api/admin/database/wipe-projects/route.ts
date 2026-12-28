@@ -6,15 +6,13 @@
  * Requires system admin authentication
  */
 
-import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { isApiError } from '@/lib/api-errors'
 import { handleApiError } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
-import { verifyPassword } from '@/lib/password'
-import { reauthSecondFactorError, verifyAndConsumeSecondFactor } from '@/lib/second-factor'
+import { requireReauth } from '@/lib/reauth'
 
 const WipeProjectsRequestSchema = z.object({
   // Current admin's password for verification
@@ -25,51 +23,6 @@ const WipeProjectsRequestSchema = z.object({
 })
 
 const REQUIRED_CONFIRMATION = 'DELETE ALL PROJECTS'
-
-async function verifyReauth(
-  userId: string,
-  password: string,
-  totpCode?: string,
-  isRecoveryCode?: boolean,
-): Promise<NextResponse | null> {
-  const user = await db.user.findUnique({
-    where: { id: userId },
-    select: {
-      passwordHash: true,
-      totpEnabled: true,
-      totpSecret: true,
-    },
-  })
-
-  if (!user?.passwordHash) {
-    return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
-  }
-
-  const isValidPassword = await verifyPassword(password, user.passwordHash)
-  if (!isValidPassword) {
-    return NextResponse.json({ error: 'Invalid password' }, { status: 401 })
-  }
-
-  // If 2FA is enabled, require TOTP code or recovery code
-  if (user.totpEnabled && user.totpSecret) {
-    if (!totpCode) {
-      return NextResponse.json({ error: '2FA code required', requires2fa: true }, { status: 401 })
-    }
-
-    // Verifying a code and using it up is one atomic step, shared by every
-    // route: one code authorises one request (see second-factor.ts)
-    const secondFactor = await verifyAndConsumeSecondFactor(
-      userId,
-      totpCode,
-      isRecoveryCode ? 'recovery' : 'totp',
-    )
-    if (!secondFactor.ok) {
-      return reauthSecondFactorError(secondFactor)
-    }
-  }
-
-  return null // Success
-}
 
 export async function POST(request: Request) {
   try {
@@ -86,7 +39,11 @@ export async function POST(request: Request) {
     const { confirmPassword, confirmText, totpCode, isRecoveryCode } = result.data
 
     // Verify the current admin's password and 2FA
-    const authError = await verifyReauth(currentAdmin.id, confirmPassword, totpCode, isRecoveryCode)
+    const authError = await requireReauth(request, currentAdmin, {
+      password: confirmPassword,
+      totpCode,
+      isRecoveryCode,
+    })
     if (authError) return authError
 
     // Verify confirmation text

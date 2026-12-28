@@ -2,6 +2,10 @@
  * Undo / redo on the admin Users page: a request that fails must not be
  * reported as a success, and its entry must stay where it was so it can be
  * retried.
+ *
+ * The requests carry no credentials and no flag about them (PUNT-456). When
+ * the server wants the admin's password confirmed first, that is not an
+ * error: the entry stays, and the hook says so by resolving to true.
  */
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -84,7 +88,7 @@ describe('useAdminUserUndo', () => {
       const [url, init] = mockApiFetch.mock.calls[0]
       expect(url).toBe('/api/admin/users/ada')
       expect(init?.method).toBe('PATCH')
-      expect(JSON.parse(init?.body as string)).toEqual({ isActive: true, skipReauth: true })
+      expect(JSON.parse(init?.body as string)).toEqual({ isActive: true })
       expect(showToast.success).toHaveBeenCalledWith('Re-enabled 1 user (Ctrl+Y to redo)')
       expect(showToast.error).not.toHaveBeenCalled()
       expect(stacks().undoStack).toHaveLength(0)
@@ -250,7 +254,6 @@ describe('useAdminUserUndo', () => {
 
       expect(JSON.parse(mockApiFetch.mock.calls[0][1]?.body as string)).toEqual({
         isSystemAdmin: false,
-        skipReauth: true,
         revertMemberships: membershipChanges,
       })
     })
@@ -265,7 +268,6 @@ describe('useAdminUserUndo', () => {
 
       expect(JSON.parse(mockApiFetch.mock.calls[0][1]?.body as string)).toEqual({
         isSystemAdmin: true,
-        skipReauth: true,
         keepMemberships: true,
       })
       expect(showToast.success).toHaveBeenCalledWith('Restored admin to 1 user (Ctrl+Y to redo)')
@@ -281,7 +283,6 @@ describe('useAdminUserUndo', () => {
 
       expect(JSON.parse(mockApiFetch.mock.calls[0][1]?.body as string)).toEqual({
         isSystemAdmin: false,
-        skipReauth: true,
       })
     })
 
@@ -295,7 +296,6 @@ describe('useAdminUserUndo', () => {
 
       expect(JSON.parse(mockApiFetch.mock.calls[0][1]?.body as string)).toEqual({
         isSystemAdmin: true,
-        skipReauth: true,
       })
     })
   })
@@ -317,7 +317,6 @@ describe('useAdminUserUndo', () => {
 
       expect(JSON.parse(mockApiFetch.mock.calls[0][1]?.body as string)).toEqual({
         isActive: false,
-        skipReauth: true,
       })
       expect(showToast.success).toHaveBeenCalledWith('Re-disabled 1 user (Ctrl+Z to undo)')
       expect(usernames(stacks().undoStack)).toEqual(['ada'])
@@ -467,6 +466,232 @@ describe('useAdminUserUndo', () => {
 
       expect(mockApiFetch).not.toHaveBeenCalled()
       expect(stacks()).toEqual(before)
+    })
+  })
+
+  describe('when the password has to be confirmed first', () => {
+    const reauthRequired = () =>
+      new Response(
+        JSON.stringify({
+          error: 'Password is required to confirm this action',
+          reauthRequired: true,
+        }),
+        { status: 400 },
+      )
+
+    it('never sends anything that claims the confirmation can be skipped', async () => {
+      useAdminUndoStore.getState().pushUserDisable([ada, bob])
+      useAdminUndoStore.getState().pushUserMakeAdmin([cyd])
+      const { result } = renderUndo()
+
+      await act(() => result.current.handleUndo())
+      await act(() => result.current.handleUndo())
+      await act(() => result.current.handleRedo())
+      await act(() => result.current.handleRedo())
+
+      expect(mockApiFetch).toHaveBeenCalledTimes(6)
+      for (const [, init] of mockApiFetch.mock.calls) {
+        const body = JSON.parse(init?.body as string)
+        expect(Object.keys(body).filter((key) => /skip|confirm|password|totp/i.test(key))).toEqual(
+          [],
+        )
+      }
+    })
+
+    it('resolves to false when the undo went through: nothing to ask', async () => {
+      useAdminUndoStore.getState().pushUserDisable([ada, bob, cyd])
+      const { result } = renderUndo()
+
+      let needsReauth: boolean | undefined
+      await act(async () => {
+        needsReauth = await result.current.handleUndo()
+      })
+
+      expect(needsReauth).toBe(false)
+      expect(showToast.success).toHaveBeenCalledWith('Re-enabled 3 users (Ctrl+Y to redo)')
+    })
+
+    it('keeps the undo entry, reports no error and resolves to true', async () => {
+      useAdminUndoStore.getState().pushUserDisable([ada, bob, cyd])
+      const entry = stacks().undoStack[0]
+      mockApiFetch.mockImplementation(async () => reauthRequired())
+      const { result } = renderUndo()
+
+      let needsReauth: boolean | undefined
+      await act(async () => {
+        needsReauth = await result.current.handleUndo()
+      })
+
+      expect(needsReauth).toBe(true)
+      expect(showToast.error).not.toHaveBeenCalled()
+      expect(showToast.success).not.toHaveBeenCalled()
+      expect(stacks().undoStack).toEqual([entry])
+      expect(stacks().redoStack).toHaveLength(0)
+    })
+
+    it('applies the kept entry when undo is called again after the confirmation', async () => {
+      useAdminUndoStore.getState().pushUserDisable([ada, bob, cyd])
+      mockApiFetch.mockImplementation(async () => reauthRequired())
+      const { result } = renderUndo()
+      await act(() => result.current.handleUndo())
+      mockApiFetch.mockImplementation(async () => ok())
+
+      let needsReauth: boolean | undefined
+      await act(async () => {
+        needsReauth = await result.current.handleUndo()
+      })
+
+      expect(needsReauth).toBe(false)
+      expect(showToast.success).toHaveBeenCalledWith('Re-enabled 3 users (Ctrl+Y to redo)')
+      expect(stacks().undoStack).toHaveLength(0)
+      expect(usernames(stacks().redoStack)).toEqual(['ada', 'bob', 'cyd'])
+    })
+
+    it('keeps the redo entry and resolves to true', async () => {
+      useAdminUndoStore.getState().pushUserMakeAdmin([ada])
+      const { result } = renderUndo()
+      await act(() => result.current.handleUndo())
+      vi.clearAllMocks()
+      const entry = stacks().redoStack[0]
+      mockApiFetch.mockImplementation(async () => reauthRequired())
+
+      let needsReauth: boolean | undefined
+      await act(async () => {
+        needsReauth = await result.current.handleRedo()
+      })
+
+      expect(needsReauth).toBe(true)
+      expect(showToast.error).not.toHaveBeenCalled()
+      expect(stacks().redoStack).toEqual([entry])
+      expect(stacks().undoStack).toHaveLength(0)
+    })
+
+    it('when the confirmation ran out in the middle of a batch: keeps the rest, asks, and loses nothing', async () => {
+      useAdminUndoStore.getState().pushUserDisable([ada, bob, cyd])
+      respondByUser({ ada: () => ok(), bob: () => reauthRequired(), cyd: () => reauthRequired() })
+      const { result } = renderUndo()
+
+      let needsReauth: boolean | undefined
+      await act(async () => {
+        needsReauth = await result.current.handleUndo()
+      })
+
+      expect(needsReauth).toBe(true)
+      expect(showToast.error).not.toHaveBeenCalled()
+      expect(usernames(stacks().undoStack)).toEqual(['bob', 'cyd'])
+      expect(usernames(stacks().redoStack)).toEqual(['ada'])
+    })
+
+    it('still reports a real error that came with it', async () => {
+      useAdminUndoStore.getState().pushUserDisable([ada, bob, cyd])
+      respondByUser({
+        ada: () => ok(),
+        bob: () => reauthRequired(),
+        cyd: () => failure(404, 'User not found'),
+      })
+      const { result } = renderUndo()
+
+      let needsReauth: boolean | undefined
+      await act(async () => {
+        needsReauth = await result.current.handleUndo()
+      })
+
+      expect(needsReauth).toBe(true)
+      expect(showToast.error).toHaveBeenCalledWith(
+        '1 of 3 users could not be undone and was removed from history: User not found',
+      )
+      // Cyd is gone for good; Bob only waits for the confirmation and is kept
+      expect(usernames(stacks().undoStack)).toEqual(['bob'])
+      expect(usernames(stacks().redoStack)).toEqual(['ada'])
+    })
+
+    // The server asks for the confirmation with a 400. Any other 400 means the
+    // action can no longer be applied and its entry is dropped; this one must
+    // never be, or an expired confirmation would cost the admin their history.
+    it('with no valid confirmation: keeps every entry, then undoes them all once confirmed', async () => {
+      useAdminUndoStore.getState().pushUserMakeAdmin([cyd])
+      useAdminUndoStore.getState().pushUserDisable([ada, bob])
+      const before = stacks()
+      mockApiFetch.mockImplementation(async () => reauthRequired())
+      const { result } = renderUndo()
+
+      // Ctrl+Z, more than once, while the server keeps asking
+      for (let press = 0; press < 3; press++) {
+        let needsReauth: boolean | undefined
+        await act(async () => {
+          needsReauth = await result.current.handleUndo()
+        })
+        expect(needsReauth).toBe(true)
+      }
+
+      expect(stacks()).toEqual(before)
+      expect(showToast.error).not.toHaveBeenCalled()
+      expect(showToast.success).not.toHaveBeenCalled()
+
+      // The password has been confirmed: the same requests now pass
+      mockApiFetch.mockClear()
+      mockApiFetch.mockImplementation(async () => ok())
+      await act(() => result.current.handleUndo())
+      await act(() => result.current.handleUndo())
+
+      expect(mockApiFetch.mock.calls.map(([url]) => url)).toEqual([
+        '/api/admin/users/ada',
+        '/api/admin/users/bob',
+        '/api/admin/users/cyd',
+      ])
+      expect(showToast.success).toHaveBeenCalledWith('Re-enabled 2 users (Ctrl+Y to redo)')
+      expect(showToast.success).toHaveBeenCalledWith('Removed admin from 1 user (Ctrl+Y to redo)')
+      expect(stacks().undoStack).toHaveLength(0)
+      expect(stacks().redoStack).toHaveLength(2)
+    })
+
+    it.each([
+      [401, 'Invalid password'],
+      [429, 'Too many requests. Please try again in 14 minutes.'],
+    ])('keeps the entry when the server answers %i', async (status, error) => {
+      useAdminUndoStore.getState().pushUserDisable([ada])
+      const entry = stacks().undoStack[0]
+      mockApiFetch.mockImplementation(async () => failure(status, error))
+      const { result } = renderUndo()
+
+      let needsReauth: boolean | undefined
+      await act(async () => {
+        needsReauth = await result.current.handleUndo()
+      })
+
+      expect(needsReauth).toBe(false)
+      expect(showToast.error).toHaveBeenCalledWith(`Failed to undo: ${error}`)
+      expect(stacks().undoStack).toEqual([entry])
+    })
+
+    it('does not ask for a confirmation because of any other 400, and drops that entry', async () => {
+      useAdminUndoStore.getState().pushUserDisable([ada])
+      mockApiFetch.mockImplementation(async () => failure(400, 'Invalid request data'))
+      const { result } = renderUndo()
+
+      let needsReauth: boolean | undefined
+      await act(async () => {
+        needsReauth = await result.current.handleUndo()
+      })
+
+      expect(needsReauth).toBe(false)
+      expect(showToast.error).toHaveBeenCalledWith(
+        'This action could not be undone and was removed from history: Invalid request data',
+      )
+      expect(stacks().undoStack).toHaveLength(0)
+      expect(stacks().redoStack).toHaveLength(0)
+    })
+
+    it('has nothing to ask when there is nothing to undo', async () => {
+      const { result } = renderUndo()
+
+      let needsReauth: boolean | undefined
+      await act(async () => {
+        needsReauth = await result.current.handleUndo()
+      })
+
+      expect(needsReauth).toBe(false)
+      expect(mockApiFetch).not.toHaveBeenCalled()
     })
   })
 })

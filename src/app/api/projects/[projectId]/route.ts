@@ -8,11 +8,9 @@ import {
   requireProjectByKey,
 } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
-import { isDemoMode } from '@/lib/demo/demo-config'
 import { projectEvents } from '@/lib/events'
-import { verifyPassword } from '@/lib/password'
 import { PERMISSIONS } from '@/lib/permissions'
-import { reauthSecondFactorError, verifyAndConsumeSecondFactor } from '@/lib/second-factor'
+import { requireReauth } from '@/lib/reauth'
 import { getSystemSettings } from '@/lib/system-settings'
 
 const updateProjectSchema = z.object({
@@ -222,64 +220,20 @@ export async function DELETE(
     // Check project delete permission
     await requirePermission(user.id, projectId, PERMISSIONS.PROJECT_DELETE)
 
-    // Require password reauthentication (skip in demo mode)
-    if (!isDemoMode()) {
-      let body: {
-        confirmPassword?: string
-        totpCode?: string
-        isRecoveryCode?: boolean
-      } = {}
-      try {
-        body = await request.json()
-      } catch {
-        // No body provided
-      }
-
-      if (!body.confirmPassword) {
-        return NextResponse.json(
-          { error: 'Password is required to confirm this action' },
-          { status: 400 },
-        )
-      }
-
-      const currentUser = await db.user.findUnique({
-        where: { id: user.id },
-        select: {
-          passwordHash: true,
-          totpEnabled: true,
-          totpSecret: true,
-        },
-      })
-
-      if (!currentUser?.passwordHash) {
-        return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
-      }
-
-      const isValidPassword = await verifyPassword(body.confirmPassword, currentUser.passwordHash)
-      if (!isValidPassword) {
-        return NextResponse.json({ error: 'Invalid password' }, { status: 401 })
-      }
-
-      if (currentUser.totpEnabled && currentUser.totpSecret) {
-        if (!body.totpCode) {
-          return NextResponse.json(
-            { error: '2FA code required', requires2fa: true },
-            { status: 401 },
-          )
-        }
-
-        // Verifying a code and using it up is one atomic step, shared by every
-        // route: one code authorises one request (see second-factor.ts)
-        const secondFactor = await verifyAndConsumeSecondFactor(
-          user.id,
-          body.totpCode,
-          body.isRecoveryCode ? 'recovery' : 'totp',
-        )
-        if (!secondFactor.ok) {
-          return reauthSecondFactorError(secondFactor)
-        }
-      }
+    // Require password reauthentication (requireReauth skips it in demo mode)
+    let body: { confirmPassword?: unknown; totpCode?: unknown; isRecoveryCode?: unknown } = {}
+    try {
+      body = (await request.json()) ?? {}
+    } catch {
+      // No body provided
     }
+
+    const denied = await requireReauth(request, user, {
+      password: body.confirmPassword,
+      totpCode: body.totpCode,
+      isRecoveryCode: body.isRecoveryCode,
+    })
+    if (denied) return denied
 
     // Check if project exists and get all members (for SSE events after deletion)
     const project = await db.project.findUnique({

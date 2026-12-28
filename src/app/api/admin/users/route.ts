@@ -10,15 +10,10 @@ import {
 } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
-import { hashPassword, validatePasswordStrength, verifyPassword } from '@/lib/password'
+import { hashPassword, validatePasswordStrength } from '@/lib/password'
 import { USER_SELECT_ADMIN_LIST, USER_SELECT_CREATED } from '@/lib/prisma-selects'
-import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
-import {
-  decryptTotpSecret,
-  markRecoveryCodeUsed,
-  verifyRecoveryCode,
-  verifyTotpToken,
-} from '@/lib/totp'
+import { consumeRateLimit } from '@/lib/rate-limit'
+import { requireReauth } from '@/lib/reauth'
 
 const createUserSchema = z.object({
   username: z
@@ -37,63 +32,6 @@ const createUserSchema = z.object({
   totpCode: z.string().optional(),
   isRecoveryCode: z.boolean().optional(),
 })
-
-async function verifyReauth(
-  userId: string,
-  password: string,
-  totpCode?: string,
-  isRecoveryCode?: boolean,
-): Promise<NextResponse | null> {
-  const user = await db.user.findUnique({
-    where: { id: userId },
-    select: {
-      passwordHash: true,
-      totpEnabled: true,
-      totpSecret: true,
-      totpRecoveryCodes: true,
-    },
-  })
-
-  if (!user?.passwordHash) {
-    return NextResponse.json({ error: 'Invalid credentials' }, { status: 401 })
-  }
-
-  const isValidPassword = await verifyPassword(password, user.passwordHash)
-  if (!isValidPassword) {
-    return NextResponse.json({ error: 'Invalid password' }, { status: 401 })
-  }
-
-  if (user.totpEnabled && user.totpSecret) {
-    if (!totpCode) {
-      return NextResponse.json({ error: '2FA code required', requires2fa: true }, { status: 401 })
-    }
-
-    if (isRecoveryCode) {
-      if (!user.totpRecoveryCodes) {
-        return NextResponse.json({ error: 'No recovery codes available' }, { status: 401 })
-      }
-
-      const codeIndex = await verifyRecoveryCode(totpCode, user.totpRecoveryCodes)
-      if (codeIndex === -1) {
-        return NextResponse.json({ error: 'Invalid recovery code' }, { status: 401 })
-      }
-
-      const updatedCodes = markRecoveryCodeUsed(user.totpRecoveryCodes, codeIndex)
-      await db.user.update({
-        where: { id: userId },
-        data: { totpRecoveryCodes: updatedCodes },
-      })
-    } else {
-      const secret = decryptTotpSecret(user.totpSecret)
-      const isValidTotp = verifyTotpToken(totpCode, secret)
-      if (!isValidTotp) {
-        return NextResponse.json({ error: 'Invalid 2FA code' }, { status: 401 })
-      }
-    }
-  }
-
-  return null // Authentication successful
-}
 
 /**
  * GET /api/admin/users - List all users
@@ -191,9 +129,8 @@ export async function POST(request: Request) {
   try {
     const admin = await requireSystemAdmin()
 
-    // Rate limiting
-    const ip = getClientIp(request)
-    const rateLimit = await consumeRateLimit(ip, 'admin/users')
+    // Rate limiting, per admin: the request headers are no identity
+    const rateLimit = await consumeRateLimit(admin.id, 'admin/users')
     if (!rateLimit.allowed) {
       return rateLimitExceeded(rateLimit)
     }
@@ -217,7 +154,11 @@ export async function POST(request: Request) {
     } = parsed.data
 
     // Verify the admin's password (and 2FA if enabled)
-    const authError = await verifyReauth(admin.id, confirmPassword, totpCode, isRecoveryCode)
+    const authError = await requireReauth(request, admin, {
+      password: confirmPassword,
+      totpCode,
+      isRecoveryCode,
+    })
     if (authError) return authError
 
     // Validate password strength

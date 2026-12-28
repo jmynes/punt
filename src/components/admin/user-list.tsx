@@ -25,7 +25,7 @@ import {
 } from 'lucide-react'
 import Link from 'next/link'
 import { signOut } from 'next-auth/react'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { PageHeader } from '@/components/common'
 import { ReauthDialog } from '@/components/profile/reauth-dialog'
 import {
@@ -75,12 +75,15 @@ import { useAdminUserUndo } from '@/hooks/use-admin-user-undo'
 import { useCurrentUser } from '@/hooks/use-current-user'
 import { useDeleteUser } from '@/hooks/use-delete-user'
 import { getTabId } from '@/hooks/use-realtime'
+import { type GatedAction, useReauthGate } from '@/hooks/use-reauth-gate'
+import { patchAdminUsers } from '@/lib/admin-user-requests'
 import { apiFetch, withBasePath } from '@/lib/base-path'
 import { demoStorage, isDemoMode } from '@/lib/demo'
 import { HttpError } from '@/lib/http-error'
+import { isReauthRequired } from '@/lib/reauth-client'
 import { showToast } from '@/lib/toast'
 import { getAvatarColor, getInitials } from '@/lib/utils'
-import { type AdminMembershipChanges, useAdminUndoStore } from '@/stores/admin-undo-store'
+import { useAdminUndoStore } from '@/stores/admin-undo-store'
 import { CreateUserDialog } from './create-user-dialog'
 
 interface User {
@@ -104,6 +107,21 @@ type SortField = 'name' | 'lastLoginAt' | 'createdAt'
 type SortDir = 'asc' | 'desc'
 type RoleFilter = 'all' | 'admin' | 'standard'
 type BulkAction = 'disable' | 'enable' | 'makeAdmin' | 'removeAdmin' | null
+
+/** What a mutation resolves to when the server wants the password confirmed first. */
+const REAUTH_REQUIRED = { reauthRequired: true } as const
+
+/**
+ * Adapt a mutation to the re-auth gate: true when it changed nothing because
+ * the password has to be confirmed first. A failed mutation has already been
+ * reported by its own onError.
+ */
+function needsReauth(mutation: Promise<object>): Promise<boolean> {
+  return mutation.then(
+    (result) => 'reauthRequired' in result,
+    () => false,
+  )
+}
 
 const sortLabels: Record<SortField, string> = {
   name: 'Name',
@@ -130,10 +148,11 @@ export function UserList() {
   const tabId = getTabId()
   const [deleteUsername, setDeleteUsername] = useState<string | null>(null)
   const [showDeleteReauthDialog, setShowDeleteReauthDialog] = useState(false)
-  const [adminToggleUsername, setAdminToggleUsername] = useState<string | null>(null)
-  const [showAdminReauthDialog, setShowAdminReauthDialog] = useState(false)
-  const [activeToggleUsername, setActiveToggleUsername] = useState<string | null>(null)
-  const [showActiveReauthDialog, setShowActiveReauthDialog] = useState(false)
+  // Enable/disable and make/remove admin (single, bulk, undo and redo) need the
+  // admin's password to have been confirmed recently. The server decides; this
+  // asks for it only when the server says so.
+  const reauth = useReauthGate('admin-users')
+  const runWithReauth = reauth.run
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [lastSelectedId, setLastSelectedId] = useState<string | null>(null)
   const [bulkAction, setBulkAction] = useState<BulkAction>(null)
@@ -250,40 +269,33 @@ export function UserList() {
       username,
       updates,
       previousUser,
-      confirmPassword,
-      totpCode,
-      isRecoveryCode,
     }: {
       username: string
       updates: Partial<User>
       previousUser?: User
-      confirmPassword?: string
-      totpCode?: string
-      isRecoveryCode?: boolean
     }) => {
       if (isDemoMode()) {
         // Demo mode: simulate success
         showToast.info('User management is read-only in demo mode')
         return { user: { username, ...updates }, updates, previousUser }
       }
-      const body: Record<string, unknown> = { ...updates }
-      if (confirmPassword) body.confirmPassword = confirmPassword
-      if (totpCode) body.totpCode = totpCode
-      if (isRecoveryCode) body.isRecoveryCode = isRecoveryCode
       const res = await apiFetch(`/api/admin/users/${username}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
-        body: JSON.stringify(body),
+        body: JSON.stringify(updates),
       })
       if (!res.ok) {
         const error = await res.json()
+        // Nothing changed: the password has to be confirmed first
+        if (isReauthRequired(error)) return REAUTH_REQUIRED
         throw new Error(error.error || 'Failed to update user')
       }
       const updatedUser = await res.json()
       return { user: updatedUser, updates, previousUser }
     },
-    onSuccess: ({ user, updates, previousUser }) => {
-      if (isDemoMode()) return
+    onSuccess: (result) => {
+      if ('reauthRequired' in result || isDemoMode()) return
+      const { user, updates, previousUser } = result
 
       // If the user disabled or demoted themselves, sign them out
       if (user.username === currentUser?.username) {
@@ -367,31 +379,19 @@ export function UserList() {
         return { succeeded: 0, failed: 0, skipped, updates, updatedUsers: [] }
       }
 
-      const results = await Promise.allSettled(
-        usersToUpdate.map((user) =>
-          apiFetch(`/api/admin/users/${user.username}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
-            body: JSON.stringify({ ...updates, skipReauth: true }),
-          }).then((res) => {
-            if (!res.ok) throw new Error('Failed')
-            return res.json()
-          }),
-        ),
-      )
-      const succeeded = results.filter((r) => r.status === 'fulfilled').length
-      const failed = results.filter((r) => r.status === 'rejected').length
+      const { results, reauthRequired } = await patchAdminUsers(usersToUpdate, updates, tabId)
+      if (reauthRequired) return REAUTH_REQUIRED
+      const succeeded = results.filter((r) => r.ok).length
+      const failed = results.length - succeeded
       // Pair each user that was updated with the membership changes the server reported
-      const updatedUsers = usersToUpdate.flatMap((user, index) => {
-        const result = results[index]
-        if (result.status !== 'fulfilled') return []
-        const membershipChanges: AdminMembershipChanges | undefined =
-          result.value?.membershipChanges
-        return [{ user, membershipChanges }]
-      })
+      const updatedUsers = results.flatMap((result) =>
+        result.ok ? [{ user: result.user, membershipChanges: result.membershipChanges }] : [],
+      )
       return { succeeded, failed, skipped, updates, updatedUsers }
     },
-    onSuccess: ({ succeeded, failed, skipped, updates, updatedUsers }) => {
+    onSuccess: (result) => {
+      if ('reauthRequired' in result) return
+      const { succeeded, failed, skipped, updates, updatedUsers } = result
       queryClient.invalidateQueries({ queryKey: ['admin', 'users'] })
 
       // Track admin changes for undo
@@ -466,30 +466,27 @@ export function UserList() {
         return { succeeded: 0, failed: 0, skipped: userIds.length, actualUsers: [] }
       }
 
-      const results = await Promise.allSettled(
-        usersToDisable.map((user) =>
-          apiFetch(`/api/admin/users/${user.username}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
-            body: JSON.stringify({ isActive: false, skipReauth: true }),
-          }).then((res) => {
-            if (!res.ok) throw new Error('Failed')
-            return res.json()
-          }),
-        ),
+      const { results, reauthRequired } = await patchAdminUsers(
+        usersToDisable,
+        { isActive: false },
+        tabId,
       )
-      const succeeded = results.filter((r) => r.status === 'fulfilled').length
-      const failed = results.filter((r) => r.status === 'rejected').length
+      if (reauthRequired) return REAUTH_REQUIRED
+      const changedUsers = results.flatMap((r) => (r.ok ? [r.user] : []))
+      const succeeded = changedUsers.length
+      const failed = results.length - succeeded
       const skipped = userIds.length - usersToDisable.length
-      return { succeeded, failed, skipped, actualUsers: usersToDisable }
+      return { succeeded, failed, skipped, actualUsers: changedUsers }
     },
-    onSuccess: ({ succeeded, failed, skipped, actualUsers }) => {
+    onSuccess: (result) => {
+      if ('reauthRequired' in result) return
+      const { succeeded, failed, skipped, actualUsers } = result
       queryClient.invalidateQueries({ queryKey: ['admin', 'users'] })
 
       // Store for undo - only the users that were actually disabled
       if (actualUsers.length > 0 && succeeded > 0) {
         pushUserDisable(
-          actualUsers.slice(0, succeeded).map((u) => ({
+          actualUsers.map((u) => ({
             id: u.id,
             username: u.username,
             name: u.name,
@@ -529,30 +526,27 @@ export function UserList() {
         return { succeeded: 0, failed: 0, skipped: userIds.length, actualUsers: [] }
       }
 
-      const results = await Promise.allSettled(
-        usersToEnable.map((user) =>
-          apiFetch(`/api/admin/users/${user.username}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
-            body: JSON.stringify({ isActive: true, skipReauth: true }),
-          }).then((res) => {
-            if (!res.ok) throw new Error('Failed')
-            return res.json()
-          }),
-        ),
+      const { results, reauthRequired } = await patchAdminUsers(
+        usersToEnable,
+        { isActive: true },
+        tabId,
       )
-      const succeeded = results.filter((r) => r.status === 'fulfilled').length
-      const failed = results.filter((r) => r.status === 'rejected').length
+      if (reauthRequired) return REAUTH_REQUIRED
+      const changedUsers = results.flatMap((r) => (r.ok ? [r.user] : []))
+      const succeeded = changedUsers.length
+      const failed = results.length - succeeded
       const skipped = userIds.length - usersToEnable.length
-      return { succeeded, failed, skipped, actualUsers: usersToEnable }
+      return { succeeded, failed, skipped, actualUsers: changedUsers }
     },
-    onSuccess: ({ succeeded, failed, skipped, actualUsers }) => {
+    onSuccess: (result) => {
+      if ('reauthRequired' in result) return
+      const { succeeded, failed, skipped, actualUsers } = result
       queryClient.invalidateQueries({ queryKey: ['admin', 'users'] })
 
       // Store for undo - only the users that were actually enabled
       if (actualUsers.length > 0 && succeeded > 0) {
         pushUserEnable(
-          actualUsers.slice(0, succeeded).map((u) => ({
+          actualUsers.map((u) => ({
             id: u.id,
             username: u.username,
             name: u.name,
@@ -598,21 +592,24 @@ export function UserList() {
         throw new Error(error.error || 'Invalid credentials')
       }
 
-      // Now delete users permanently
-      const results = await Promise.allSettled(
-        usernames.map((uname) =>
-          apiFetch(`/api/admin/users/${uname}?permanent=true`, {
+      // Now delete users permanently. One at a time: every request has its
+      // password checked, and the server limits how many checks of one user's
+      // password may be in flight at once.
+      let succeeded = 0
+      let failed = 0
+      for (const uname of usernames) {
+        try {
+          const res = await apiFetch(`/api/admin/users/${uname}?permanent=true`, {
             method: 'DELETE',
             headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
             body: JSON.stringify({ confirmPassword: password }),
-          }).then((res) => {
-            if (!res.ok) throw new Error('Failed')
-            return res.json()
-          }),
-        ),
-      )
-      const succeeded = results.filter((r) => r.status === 'fulfilled').length
-      const failed = results.filter((r) => r.status === 'rejected').length
+          })
+          if (res.ok) succeeded++
+          else failed++
+        } catch {
+          failed++
+        }
+      }
       return { succeeded, failed }
     },
     onSuccess: ({ succeeded, failed }) => {
@@ -755,15 +752,64 @@ export function UserList() {
 
   // Undo / redo of the user actions above (Ctrl+Z / Ctrl+Y)
   const { handleUndo, handleRedo } = useAdminUserUndo(tabId)
-  useAdminUndoShortcuts(handleUndo, handleRedo)
+
+  // Ctrl+Z / Ctrl+Y. When the password confirmation has run out, the undo is
+  // refused, its entry is kept, and the dialog asks before it is applied.
+  const undoWithReauth = useCallback(
+    () =>
+      runWithReauth(handleUndo, {
+        title: 'Confirm Undo',
+        description: 'Enter your password to undo this change.',
+        actionLabel: 'Undo',
+      }),
+    [runWithReauth, handleUndo],
+  )
+  const redoWithReauth = useCallback(
+    () =>
+      runWithReauth(handleRedo, {
+        title: 'Confirm Redo',
+        description: 'Enter your password to redo this change.',
+        actionLabel: 'Redo',
+      }),
+    [runWithReauth, handleRedo],
+  )
+  useAdminUndoShortcuts(undoWithReauth, redoWithReauth)
+
+  const toggleAdmin = (user: User) => {
+    const action: GatedAction = () =>
+      needsReauth(
+        updateUser.mutateAsync({
+          username: user.username,
+          updates: { isSystemAdmin: !user.isSystemAdmin },
+          previousUser: user,
+        }),
+      )
+    runWithReauth(action, {
+      title: user.isSystemAdmin ? 'Confirm Remove Admin' : 'Confirm Make Admin',
+      description: `Enter your password to ${user.isSystemAdmin ? 'remove admin privileges from' : 'grant admin privileges to'} ${user.name}.`,
+      actionLabel: user.isSystemAdmin ? 'Remove Admin' : 'Make Admin',
+      actionVariant: user.isSystemAdmin ? 'destructive' : 'default',
+    })
+  }
+
+  const toggleActive = (user: User) => {
+    const action: GatedAction = () =>
+      needsReauth(
+        updateUser.mutateAsync({
+          username: user.username,
+          updates: { isActive: !user.isActive },
+          previousUser: user,
+        }),
+      )
+    runWithReauth(action, {
+      title: user.isActive ? 'Confirm Disable User' : 'Confirm Enable User',
+      description: `Enter your password to ${user.isActive ? 'disable' : 'enable'} ${user.name}.`,
+      actionLabel: user.isActive ? 'Disable User' : 'Enable User',
+      actionVariant: user.isActive ? 'destructive' : 'default',
+    })
+  }
 
   const userToDelete = deleteUsername ? users?.find((u) => u.username === deleteUsername) : null
-  const userToToggleAdmin = adminToggleUsername
-    ? users?.find((u) => u.username === adminToggleUsername)
-    : null
-  const userToToggleActive = activeToggleUsername
-    ? users?.find((u) => u.username === activeToggleUsername)
-    : null
   const selectedUsers = users?.filter((u) => selectedIds.has(u.id)) || []
   const allSelectedEnabled = selectedUsers.length > 0 && selectedUsers.every((u) => u.isActive)
   const allSelectedDisabled = selectedUsers.length > 0 && selectedUsers.every((u) => !u.isActive)
@@ -987,10 +1033,7 @@ export function UserList() {
                 </DropdownMenuItem>
                 <DropdownMenuSeparator className="bg-zinc-800" />
                 <DropdownMenuItem
-                  onClick={() => {
-                    setAdminToggleUsername(user.username)
-                    setShowAdminReauthDialog(true)
-                  }}
+                  onClick={() => toggleAdmin(user)}
                   className="text-zinc-300 focus:text-zinc-100 focus:bg-zinc-800"
                 >
                   {user.isSystemAdmin ? (
@@ -1007,10 +1050,7 @@ export function UserList() {
                 </DropdownMenuItem>
                 <DropdownMenuSeparator className="bg-zinc-800" />
                 <DropdownMenuItem
-                  onClick={() => {
-                    setActiveToggleUsername(user.username)
-                    setShowActiveReauthDialog(true)
-                  }}
+                  onClick={() => toggleActive(user)}
                   className={
                     user.isActive
                       ? 'text-red-400 focus:text-red-300 focus:bg-zinc-800'
@@ -1103,21 +1143,45 @@ export function UserList() {
   }
 
   const confirmBulkAction = () => {
+    if (!bulkAction) return
     const ids = [...selectedIds]
-    switch (bulkAction) {
-      case 'disable':
-        bulkDisableUsers.mutate(ids)
-        break
-      case 'enable':
-        bulkEnableUsers.mutate(ids)
-        break
-      case 'makeAdmin':
-        bulkUpdateUsers.mutate({ userIds: ids, updates: { isSystemAdmin: true } })
-        break
-      case 'removeAdmin':
-        bulkUpdateUsers.mutate({ userIds: ids, updates: { isSystemAdmin: false } })
-        break
-    }
+    const plural = ids.length !== 1 ? 's' : ''
+    const bulk = {
+      disable: {
+        send: () => bulkDisableUsers.mutateAsync(ids),
+        title: 'Confirm Disable Users',
+        description: `Enter your password to disable ${ids.length} user${plural}.`,
+        actionLabel: 'Disable Users',
+        actionVariant: 'destructive',
+      },
+      enable: {
+        send: () => bulkEnableUsers.mutateAsync(ids),
+        title: 'Confirm Enable Users',
+        description: `Enter your password to enable ${ids.length} user${plural}.`,
+        actionLabel: 'Enable Users',
+        actionVariant: 'default',
+      },
+      makeAdmin: {
+        send: () => bulkUpdateUsers.mutateAsync({ userIds: ids, updates: { isSystemAdmin: true } }),
+        title: 'Confirm Make Admin',
+        description: `Enter your password to grant admin privileges to ${ids.length} user${plural}.`,
+        actionLabel: 'Make Admin',
+        actionVariant: 'default',
+      },
+      removeAdmin: {
+        send: () =>
+          bulkUpdateUsers.mutateAsync({ userIds: ids, updates: { isSystemAdmin: false } }),
+        title: 'Confirm Remove Admin',
+        description: `Enter your password to remove admin privileges from ${ids.length} user${plural}.`,
+        actionLabel: 'Remove Admin',
+        actionVariant: 'destructive',
+      },
+    } as const
+    const { send, ...prompt } = bulk[bulkAction]
+    // This dialog has done its part: what follows is either the result or the
+    // password prompt
+    setBulkAction(null)
+    runWithReauth(() => needsReauth(send()), prompt)
   }
 
   const handleBulkDelete = () => {
@@ -1601,54 +1665,17 @@ export function UserList() {
           }}
         />
 
+        {/* Asked for only when the server wants the password confirmed first */}
         <ReauthDialog
-          open={showAdminReauthDialog}
+          open={reauth.open}
           onOpenChange={(open) => {
-            setShowAdminReauthDialog(open)
-            if (!open) setAdminToggleUsername(null)
+            if (!open) reauth.cancel()
           }}
-          title={userToToggleAdmin?.isSystemAdmin ? 'Confirm Remove Admin' : 'Confirm Make Admin'}
-          description={`Enter your password to ${userToToggleAdmin?.isSystemAdmin ? 'remove admin privileges from' : 'grant admin privileges to'} ${userToToggleAdmin?.name ?? 'this user'}.`}
-          actionLabel={userToToggleAdmin?.isSystemAdmin ? 'Remove Admin' : 'Make Admin'}
-          actionVariant={userToToggleAdmin?.isSystemAdmin ? 'destructive' : 'default'}
-          onConfirm={async (password, totpCode, isRecoveryCode) => {
-            if (!adminToggleUsername || !userToToggleAdmin) return
-            await updateUser.mutateAsync({
-              username: adminToggleUsername,
-              updates: { isSystemAdmin: !userToToggleAdmin.isSystemAdmin },
-              previousUser: userToToggleAdmin,
-              confirmPassword: password,
-              totpCode,
-              isRecoveryCode,
-            })
-            setShowAdminReauthDialog(false)
-            setAdminToggleUsername(null)
-          }}
-        />
-
-        <ReauthDialog
-          open={showActiveReauthDialog}
-          onOpenChange={(open) => {
-            setShowActiveReauthDialog(open)
-            if (!open) setActiveToggleUsername(null)
-          }}
-          title={userToToggleActive?.isActive ? 'Confirm Disable User' : 'Confirm Enable User'}
-          description={`Enter your password to ${userToToggleActive?.isActive ? 'disable' : 'enable'} ${userToToggleActive?.name ?? 'this user'}.`}
-          actionLabel={userToToggleActive?.isActive ? 'Disable User' : 'Enable User'}
-          actionVariant={userToToggleActive?.isActive ? 'destructive' : 'default'}
-          onConfirm={async (password, totpCode, isRecoveryCode) => {
-            if (!activeToggleUsername || !userToToggleActive) return
-            await updateUser.mutateAsync({
-              username: activeToggleUsername,
-              updates: { isActive: !userToToggleActive.isActive },
-              previousUser: userToToggleActive,
-              confirmPassword: password,
-              totpCode,
-              isRecoveryCode,
-            })
-            setShowActiveReauthDialog(false)
-            setActiveToggleUsername(null)
-          }}
+          title={reauth.prompt?.title ?? ''}
+          description={reauth.prompt?.description ?? ''}
+          actionLabel={reauth.prompt?.actionLabel ?? 'Confirm'}
+          actionVariant={reauth.prompt?.actionVariant}
+          onConfirm={reauth.confirm}
         />
 
         {/* Bulk action confirmation dialog */}

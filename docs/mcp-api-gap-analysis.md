@@ -170,7 +170,7 @@ The MCP server currently exposes 31 tools covering tickets, projects, sprints, m
 |--------------|----------|-------------|
 | GET /api/admin/users | Low* | List users (already used by `list_users`) |
 | POST /api/admin/users | Low | Create user account |
-| PATCH /api/admin/users/[username] | Low | Update user (enable/disable, admin toggle) |
+| PATCH /api/admin/users/[username] | Low | Update user (enable/disable, admin toggle). Needs `confirmPassword` in every request from an API-key client |
 | DELETE /api/admin/users/[username] | Low | Delete user |
 | GET /api/admin/settings | Low | Get system settings |
 | PATCH /api/admin/settings | Low | Update system settings |
@@ -215,6 +215,7 @@ All authentication endpoints now exist in the API. They are intentionally exclud
 |--------------|-------|
 | POST /api/auth/register | Public registration |
 | POST /api/auth/verify-credentials | Credential validation |
+| POST /api/me/reauth | Password confirmation for a batch of admin user changes (browser sessions only; an API key cannot obtain or use the grant) |
 | POST /api/auth/forgot-password | Password reset request (rate limited, constant-time response) |
 | GET/POST /api/auth/reset-password | Validate token / complete reset |
 | POST /api/auth/send-verification | Send verification email |
