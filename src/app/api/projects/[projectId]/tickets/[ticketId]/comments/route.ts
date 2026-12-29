@@ -5,6 +5,7 @@ import { handleApiError, notFoundError, validationError } from '@/lib/api-utils'
 import { agentColumns } from '@/lib/audit'
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import { loadDeletedUserNames, withDeletedAuthor } from '@/lib/deleted-users'
 import { projectEvents } from '@/lib/events'
 import { USER_SELECT_SUMMARY } from '@/lib/prisma-selects'
 
@@ -51,8 +52,12 @@ export async function GET(
     })
 
     const liveAgentNames = await loadLiveAgentNames(comments)
+    // A comment whose author was deleted says who that was, by name only
+    const deletedNames = await loadDeletedUserNames(comments.map((c) => c.deletedAuthorId))
 
-    return NextResponse.json(comments.map((c) => withAgentSummary(c, liveAgentNames)))
+    return NextResponse.json(
+      comments.map((c) => withDeletedAuthor(withAgentSummary(c, liveAgentNames), deletedNames)),
+    )
   } catch (error) {
     return handleApiError(error, 'fetch comments')
   }
@@ -121,7 +126,9 @@ export async function POST(
       timestamp: Date.now(),
     })
 
-    return NextResponse.json(withAgentSummary(comment), { status: 201 })
+    return NextResponse.json(withDeletedAuthor(withAgentSummary(comment), new Map()), {
+      status: 201,
+    })
   } catch (error) {
     return handleApiError(error, 'create comment')
   }

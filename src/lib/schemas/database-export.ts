@@ -174,6 +174,8 @@ export const SprintSchema = z.object({
   status: z.string(),
   completedAt: nullableDate,
   completedById: z.string().nullable(),
+  // Optional so backups written before deleted accounts were recorded still import
+  deletedCompletedById: z.string().nullable().optional(),
   completedTicketCount: z.number().nullable(),
   incompleteTicketCount: z.number().nullable(),
   completedStoryPoints: z.number().nullable(),
@@ -231,6 +233,7 @@ export const TicketSchema = z.object({
   columnId: z.string(),
   assigneeId: z.string().nullable(),
   creatorId: z.string().nullable(),
+  deletedCreatorId: z.string().nullable().optional(),
   sprintId: z.string().nullable(),
   isCarriedOver: z.boolean(),
   carriedFromSprintId: z.string().nullable(),
@@ -267,7 +270,9 @@ export const CommentSchema = z.object({
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
   ticketId: z.string(),
-  authorId: z.string(),
+  // Null for a comment whose author's account was deleted
+  authorId: z.string().nullable(),
+  deletedAuthorId: z.string().nullable().optional(),
   // Optional so backups written before these fields were exported still import
   isSystemGenerated: z.boolean().optional(),
   source: z.string().nullable().optional(),
@@ -289,6 +294,7 @@ export const TicketActivitySchema = z.object({
   id: z.string(),
   ticketId: z.string(),
   userId: z.string().nullable(),
+  deletedUserId: z.string().nullable().optional(),
   action: z.string(),
   field: z.string().nullable(),
   oldValue: z.string().nullable(),
@@ -309,6 +315,7 @@ export const AttachmentSchema = z.object({
   createdAt: z.string().datetime(),
   ticketId: z.string(),
   uploaderId: z.string().nullable(),
+  deletedUploaderId: z.string().nullable().optional(),
 })
 
 export const TicketSprintHistorySchema = z.object({
@@ -344,6 +351,18 @@ export const AgentSchema = z.object({
   isActive: z.boolean(),
 })
 
+/** The record of a deleted account (see @/lib/deleted-users). */
+export const DeletedUserSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  username: z.string(),
+  email: z.string().nullable(),
+  avatarColor: z.string().nullable(),
+  joinedAt: z.string().datetime(),
+  deletedAt: z.string().datetime(),
+  deletedByName: z.string().nullable(),
+})
+
 // ============================================================================
 // Export data schema
 // ============================================================================
@@ -369,6 +388,8 @@ export const ExportDataSchema = z.object({
   ticketSprintHistory: z.array(TicketSprintHistorySchema),
   invitations: z.array(InvitationSchema),
   agents: z.array(AgentSchema).optional().default([]),
+  // Optional so backups written before deleted accounts were recorded still import
+  deletedUsers: z.array(DeletedUserSchema).optional().default([]),
 })
 
 export type ExportData = z.infer<typeof ExportDataSchema>

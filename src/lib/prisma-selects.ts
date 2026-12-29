@@ -121,6 +121,8 @@ export const TICKET_SELECT_FULL = {
   creator: {
     select: USER_SELECT_SUMMARY,
   },
+  // The record of a reporter whose account was deleted (see @/lib/deleted-users)
+  deletedCreatorId: true,
   createdByAgentId: true,
   createdByAgent: {
     select: { id: true, name: true, ownerId: true },

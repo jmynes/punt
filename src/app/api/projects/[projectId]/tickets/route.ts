@@ -17,6 +17,7 @@ import {
   requireTicketPermission,
 } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import { withDeletedCreators } from '@/lib/deleted-users'
 import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
 import { TICKET_SELECT_FULL, transformTicket } from '@/lib/prisma-selects'
@@ -72,7 +73,7 @@ export async function GET(
       orderBy: [{ columnId: 'asc' }, { order: 'asc' }],
     })
 
-    return NextResponse.json(tickets.map(transformTicket))
+    return NextResponse.json(await withDeletedCreators(tickets.map(transformTicket)))
   } catch (error) {
     return handleApiError(error, 'fetch tickets')
   }

@@ -59,6 +59,7 @@ export interface ImportResult {
     ticketSprintHistory: number
     invitations: number
     agents: number
+    deletedUsers: number
   }
   files: {
     attachmentsRestored: number
@@ -454,6 +455,7 @@ async function wipeDatabase(tx: Parameters<Parameters<typeof db.$transaction>[0]
   await tx.session.deleteMany()
   await tx.account.deleteMany()
   await tx.user.deleteMany()
+  await safeDeleteAll('DeletedUser')
   // Keep SystemSettings - we'll update it instead
 }
 
@@ -485,6 +487,7 @@ export async function importDatabase(
     ticketSprintHistory: 0,
     invitations: 0,
     agents: 0,
+    deletedUsers: 0,
   }
 
   let files = {
@@ -1030,6 +1033,20 @@ export async function importDatabase(
           }
           counts.agents = agents.length
         }
+      }
+
+      // Step 20: Import the records of deleted accounts. No relations: the
+      // comments and history imported above name them by id.
+      const deletedUsers = dataToImport.deletedUsers ?? []
+      if (deletedUsers.length > 0) {
+        await tx.deletedUser.createMany({
+          data: deletedUsers.map((record) => ({
+            ...record,
+            joinedAt: new Date(record.joinedAt),
+            deletedAt: new Date(record.deletedAt),
+          })),
+        })
+        counts.deletedUsers = deletedUsers.length
       }
 
       // Step 20: Upload rows. An export does not carry them, and without one

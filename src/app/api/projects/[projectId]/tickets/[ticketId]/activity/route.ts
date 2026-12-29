@@ -3,6 +3,8 @@ import { type AgentSummary, loadLiveAgentNames, toAgentSummary } from '@/lib/age
 import { handleApiError, notFoundError } from '@/lib/api-utils'
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import type { DeletedUserSummary } from '@/lib/deleted-user-label'
+import { loadDeletedUserNames, toDeletedUserSummary } from '@/lib/deleted-users'
 import { USER_SELECT_SUMMARY } from '@/lib/prisma-selects'
 
 /**
@@ -70,6 +72,7 @@ export async function GET(
               createdAt: true,
               agentId: true,
               agentName: true,
+              deletedUserId: true,
               user: { select: USER_SELECT_SUMMARY },
             },
             orderBy: { createdAt: 'desc' },
@@ -92,6 +95,7 @@ export async function GET(
               source: true,
               agentId: true,
               agentName: true,
+              deletedAuthorId: true,
               author: { select: USER_SELECT_SUMMARY },
             },
             orderBy: { createdAt: 'desc' },
@@ -126,14 +130,23 @@ export async function GET(
         : []
     const userMap = new Map(resolvedUsers.map((u) => [u.id, u]))
 
+    // The names of deleted users, in one query: who did an entry, who wrote a
+    // comment, and anybody named in an assignee change who is no longer a user
+    const deletedNames = await loadDeletedUserNames([
+      ...activities.map((a) => a.deletedUserId),
+      ...comments.map((c) => c.deletedAuthorId),
+      ...[...userIdsToResolve].filter((id) => !userMap.has(id)),
+    ])
+
     // Resolve the agents that performed any of these entries
     const liveAgentNames = await loadLiveAgentNames([...activities, ...comments])
 
     // Group activities by groupId for batched changes
     const groupedActivities = groupActivitiesByGroupId(
-      activities.map(({ agentId, agentName, ...activity }) => ({
+      activities.map(({ agentId, agentName, deletedUserId, ...activity }) => ({
         ...activity,
         agent: toAgentSummary({ agentId, agentName }, liveAgentNames),
+        deletedUser: toDeletedUserSummary(deletedUserId, deletedNames),
       })),
     )
 
@@ -142,11 +155,16 @@ export async function GET(
       value: string | null,
       action: string,
       field: string | null,
-    ): string | UserInfo | null => {
+    ): string | UserInfo | DeletedAssignee | null => {
       if (!value) return null
       // Only resolve for assignee changes, and only if value looks like an ID (not JSON)
       if ((action === 'assigned' || field === 'assignee') && !value.startsWith('{')) {
-        return userMap.get(value) ?? value // Return user object or fallback to ID string
+        const user = userMap.get(value)
+        if (user) return user
+        // Deleted since: the name they had, marked as deleted
+        const deletedName = deletedNames.get(value)
+        if (deletedName !== undefined) return { id: value, name: deletedName, deleted: true }
+        return value // Fallback to the ID string
       }
       return value
     }
@@ -162,6 +180,7 @@ export async function GET(
           type: 'activity_group',
           id: activity.groupId,
           user: activity.user,
+          deletedUser: activity.deletedUser,
           agent: activity.agent,
           changes: activity.changes.map((change) => ({
             ...change,
@@ -176,6 +195,7 @@ export async function GET(
           type: 'activity',
           id: activity.id,
           user: activity.user,
+          deletedUser: activity.deletedUser,
           agent: activity.agent,
           action: activity.action,
           field: activity.field,
@@ -191,6 +211,7 @@ export async function GET(
         type: 'comment',
         id: comment.id,
         user: comment.author,
+        deletedUser: toDeletedUserSummary(comment.deletedAuthorId, deletedNames),
         agent: toAgentSummary(comment, liveAgentNames),
         content: comment.content,
         isSystemGenerated: comment.isSystemGenerated,
@@ -246,9 +267,17 @@ type UserInfo = {
   avatarColor: string | null
 } | null
 
+/** Somebody named in an assignee change whose account was deleted since. */
+interface DeletedAssignee {
+  id: string
+  name: string
+  deleted: true
+}
+
 interface GroupedActivity {
   groupId: string
   user: UserInfo
+  deletedUser: DeletedUserSummary | null
   agent: AgentSummary | null
   changes: ActivityChange[]
   createdAt: Date
@@ -261,6 +290,7 @@ interface SingleActivity {
   oldValue: string | null
   newValue: string | null
   user: UserInfo
+  deletedUser: DeletedUserSummary | null
   agent: AgentSummary | null
   createdAt: Date
 }
@@ -279,6 +309,7 @@ function groupActivitiesByGroupId(
     groupId: string | null
     createdAt: Date
     user: UserInfo
+    deletedUser: DeletedUserSummary | null
     agent: AgentSummary | null
   }[],
 ): (SingleActivity | GroupedActivity)[] {
@@ -304,6 +335,7 @@ function groupActivitiesByGroupId(
     result.push({
       groupId,
       user: groupActivities[0].user,
+      deletedUser: groupActivities[0].deletedUser,
       agent: groupActivities[0].agent,
       changes: groupActivities.map((a) => ({
         action: a.action,
