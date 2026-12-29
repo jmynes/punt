@@ -12,7 +12,8 @@
  * Each step changes the board at once and then asks the server. A restore is
  * one request that restores all of its tickets or none. If the server refuses,
  * the tickets are taken off the board again and the user is told; when trying
- * again could work, the undo/redo entry goes back where it was.
+ * again could work, the undo/redo entry goes back where it was, and when it
+ * never can (undo-failure.ts) the entry is dropped and the message says so.
  *
  * Every function returns a promise that settles when the server work is done
  * and never rejects. The caller holds the undo store's processing lock until
@@ -30,7 +31,8 @@ import {
   restoreTicketsAPI,
   ticketKeys,
 } from '@/hooks/queries/use-tickets'
-import { TicketBatchError, type TicketRestoreNote } from '@/lib/data-provider'
+import type { TicketRestoreNote } from '@/lib/data-provider'
+import { statusOfError } from '@/lib/http-error'
 import { formatTicketId } from '@/lib/ticket-format'
 import { getEffectiveDuration, showToast } from '@/lib/toast'
 import { showUndoRedoToast } from '@/lib/undo-toast'
@@ -42,11 +44,7 @@ import type { TicketWithRelations } from '@/types'
 import { discardFailedCreates } from './failed-creates'
 import { withSavedTickets } from './pending-creates'
 import type { DeletedTicketWithToken, TicketWithColumn } from './types'
-
-/** Whether trying the same restore again could succeed. */
-function isRetriable(error: unknown): boolean {
-  return !(error instanceof TicketBatchError) || error.retriable
-}
+import { canRetry, failureVerdict, type UndoDirection } from './undo-failure'
 
 /** Swap the rows shown while the request was in flight for the saved tickets. */
 function showSavedTickets(
@@ -106,8 +104,8 @@ interface RestoreParams {
   verb: string
   /** The toast that announces the step as done */
   toast: { title: string; duration: number }
-  /** How to try again, as a sentence: "Press Ctrl+Z to try again." */
-  retryHint: string
+  /** Which key this step belongs to: what the message of a failure names */
+  direction: UndoDirection
   queryClient?: QueryClient
 }
 
@@ -122,7 +120,7 @@ type RestoreOutcome =
  * from their undo tokens, and settle the board on the outcome.
  */
 async function restoreDeletedTickets(params: RestoreParams): Promise<RestoreOutcome> {
-  const { projectId, tickets, verb, retryHint, queryClient } = params
+  const { projectId, tickets, verb, direction, queryClient } = params
 
   // A delete the server gave no token for cannot be undone
   const restorable = tickets.filter((t) => typeof t.undoToken === 'string')
@@ -155,7 +153,7 @@ async function restoreDeletedTickets(params: RestoreParams): Promise<RestoreOutc
     )
   } catch (err) {
     console.error(`Failed to bring tickets back (${verb}):`, err)
-    const retriable = isRetriable(err)
+    const retriable = canRetry(err)
     // Nothing was restored: the tickets are still deleted
     discardFailedCreates({
       projectId,
@@ -163,7 +161,7 @@ async function restoreDeletedTickets(params: RestoreParams): Promise<RestoreOutc
       verb,
       error: err,
       optimisticToastId: toastId,
-      retryHint: retriable ? retryHint : undefined,
+      retryHint: failureVerdict(retriable, direction),
     })
     return { status: 'failed', retriable }
   }
@@ -195,12 +193,20 @@ async function restoreDeletedTickets(params: RestoreParams): Promise<RestoreOutc
 interface RemoveParams {
   projectId: string
   tickets: TicketWithColumn[]
+  /** Which key this step belongs to: what the message of a failure names */
+  direction: UndoDirection
 }
 
 interface RemoveOutcome {
-  /** The tickets the server deleted, each with the undo token of its delete */
+  /**
+   * The tickets that are gone, each with the undo token of its delete (null
+   * for a ticket somebody else had deleted already: there is no token of ours)
+   */
   deleted: DeletedTicketWithToken[]
-  /** The tickets the server did not delete: they are back on the board */
+  /**
+   * The tickets the server did not delete and that can be tried again: they
+   * are back on the board, and the step is still to be done for them
+   */
   kept: TicketWithColumn[]
 }
 
@@ -208,8 +214,16 @@ interface RemoveOutcome {
  * Delete tickets again (undo of a paste or create, redo of a delete): take
  * them off the board at once, delete them on the server, and keep the undo
  * tokens for the step that brings them back.
+ *
+ * A ticket the server refuses to delete for good (the user may no longer
+ * delete it) is shown again and left out of `kept`: asking again gets the same
+ * answer.
  */
-async function removeTickets({ projectId, tickets }: RemoveParams): Promise<RemoveOutcome> {
+async function removeTickets({
+  projectId,
+  tickets,
+  direction,
+}: RemoveParams): Promise<RemoveOutcome> {
   const boardState = useBoardStore.getState()
   for (const { ticket } of tickets) {
     boardState.removeTicket(projectId, ticket.id)
@@ -223,19 +237,28 @@ async function removeTickets({ projectId, tickets }: RemoveParams): Promise<Remo
   }
   useSelectionStore.getState().clearSelection()
 
-  const { failed, undoTokens } = await batchDeleteTicketsAPI(projectId, [...ids])
+  const { failed, undoTokens, errors } = await batchDeleteTicketsAPI(projectId, [...ids])
 
-  const failedIds = new Set(failed)
-  const kept = tickets.filter(({ ticket }) => failedIds.has(ticket.id))
-  for (const { ticket, columnId } of kept) {
+  // Gone already (deleted in another tab or by somebody else): deleted, not by us
+  const goneIds = new Set(failed.filter((id) => statusOfError(errors.get(id)) === 404))
+  const failedIds = new Set(failed.filter((id) => !goneIds.has(id)))
+  const stillThere = tickets.filter(({ ticket }) => failedIds.has(ticket.id))
+  for (const { ticket, columnId } of stillThere) {
     boardState.addTicket(projectId, columnId, ticket)
   }
-  if (kept.length > 0) {
+  const kept = stillThere.filter(({ ticket }) => canRetry(errors.get(ticket.id)))
+  for (const [retryable, group] of [
+    [true, kept],
+    [false, stillThere.filter((t) => !kept.includes(t))],
+  ] as const) {
+    if (group.length === 0) continue
     showToast.error(
-      kept.length === 1
+      group.length === 1
         ? 'Ticket could not be removed'
-        : `${kept.length} tickets could not be removed`,
-      { description: kept.map(({ ticket }) => formatTicketId(ticket)).join(', ') },
+        : `${group.length} tickets could not be removed`,
+      {
+        description: `${group.map(({ ticket }) => formatTicketId(ticket)).join(', ')}. ${failureVerdict(retryable, direction)}`,
+      },
     )
   }
 
@@ -280,7 +303,7 @@ export async function undoDeleteTickets(
       title: deleted.length === 1 ? 'Ticket restored' : `${deleted.length} tickets restored`,
       duration: 3000,
     },
-    retryHint: 'Press Ctrl+Z to try again.',
+    direction: 'undo',
     queryClient,
   })
 
@@ -318,7 +341,7 @@ export async function redoDeleteTickets(entry: UndoEntry): Promise<void> {
     return current ? [{ ticket: current, columnId }] : []
   })
 
-  const { deleted, kept } = await removeTickets({ projectId, tickets })
+  const { deleted, kept } = await removeTickets({ projectId, tickets, direction: 'redo' })
 
   if (deleted.length > 0) {
     showUndoRedoToast('error', {
@@ -353,7 +376,7 @@ export async function undoPasteTickets(entry: UndoEntry): Promise<void> {
   const pasted = await withSavedTickets(entry.action.tickets)
   if (pasted.length === 0) return
 
-  const { deleted, kept } = await removeTickets({ projectId, tickets: pasted })
+  const { deleted, kept } = await removeTickets({ projectId, tickets: pasted, direction: 'undo' })
 
   if (deleted.length > 0) {
     // Redo brings them back from the tokens
@@ -389,7 +412,7 @@ export async function redoPasteTickets(entry: UndoEntry, queryClient?: QueryClie
       title: pasted.length === 1 ? 'Ticket pasted' : `${pasted.length} tickets pasted`,
       duration: getEffectiveDuration(5000),
     },
-    retryHint: 'Press Ctrl+Y to try again.',
+    direction: 'redo',
     queryClient,
   })
 
@@ -415,7 +438,11 @@ export async function undoTicketCreate(entry: UndoEntry): Promise<void> {
   const [created] = await withSavedTickets([{ ticket: entry.action.ticket, columnId }])
   if (!created) return
 
-  const { deleted, kept } = await removeTickets({ projectId, tickets: [created] })
+  const { deleted, kept } = await removeTickets({
+    projectId,
+    tickets: [created],
+    direction: 'undo',
+  })
 
   if (deleted.length > 0) {
     const [{ ticket, undoToken }] = deleted
@@ -450,7 +477,7 @@ export async function redoTicketCreate(entry: UndoEntry, queryClient?: QueryClie
     tickets: [{ ticket, columnId, undoToken }],
     verb: 'created',
     toast: { title: 'Ticket created', duration: getEffectiveDuration(5000) },
-    retryHint: 'Press Ctrl+Y to try again.',
+    direction: 'redo',
     queryClient,
   })
 

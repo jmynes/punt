@@ -485,6 +485,7 @@ describe('restoreTicketPlaces', () => {
         'b',
         { columnId: 'todo', resolution: null, resolvedAt: null },
         { afterTicketId: 'a' },
+        undefined,
       ],
     ])
   })

@@ -94,6 +94,7 @@ export type {
   SprintSettings,
   StartSprintInput,
   TicketCreateNote,
+  TicketFileInput,
   TicketRestoreNote,
   UpdateLabelInput,
   UpdateProjectInput,

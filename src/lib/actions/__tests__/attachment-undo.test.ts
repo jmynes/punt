@@ -228,7 +228,7 @@ describe('undoAttachmentDelete', () => {
     ])
     expect(attachmentsOf(redoStack[0]).map((a) => a.attachment.id)).toEqual(['a', 'b'])
     expect(showToast.error).toHaveBeenCalledWith('Attachment could not be restored', {
-      description: undefined,
+      description: 'Press Ctrl+Z to try again.',
     })
   })
 
@@ -239,7 +239,7 @@ describe('undoAttachmentDelete', () => {
 
     expect(stacks()).toEqual({ undoStack: [], redoStack: [] })
     expect(showToast.error).toHaveBeenCalledWith('3 attachments could not be restored', {
-      description: 'This undo has already been used',
+      description: 'This undo has already been used. It can no longer be undone.',
     })
   })
 
@@ -251,7 +251,7 @@ describe('undoAttachmentDelete', () => {
     expect(mockFetch).not.toHaveBeenCalled()
     expect(stacks()).toEqual({ undoStack: [], redoStack: [] })
     expect(showToast.error).toHaveBeenCalledWith('Attachment could not be restored', {
-      description: 'The server kept nothing to bring them back from.',
+      description: 'The server kept nothing to bring them back from. It can no longer be undone.',
     })
   })
 })
@@ -357,7 +357,7 @@ describe('undoAttachmentAdd and redoAttachmentAdd', () => {
     expect(redoStack).toHaveLength(0)
     expect(attachmentsOf(undoStack[0]).map((a) => a.attachment.id)).toEqual(['a', 'b'])
     expect(showToast.error).toHaveBeenCalledWith('Failed to undo attachment add', {
-      description: 'Internal server error',
+      description: 'Internal server error. Press Ctrl+Z to try again.',
     })
   })
 })

@@ -7,16 +7,21 @@
  * - Resolution auto-coupling (client-side)
  * - Undo registration
  * - API persistence (batch for multi-ticket)
- * - Error rollback
+ * - Error rollback: only what the failed action changed is taken back, on
+ *   the board as it is by then (rollback.ts), and its undo entry is dropped
  */
 
+import { keepActivityTokens } from '@/lib/actions/activity-tokens'
 import { changedPositions } from '@/lib/actions/column-restore'
+import { rollbackEdits, rollbackPlaces } from '@/lib/actions/rollback'
 import {
   applyServerCoupling,
+  correctEditEntry,
   type ShownCoupling,
   shownCoupling,
 } from '@/lib/actions/server-coupling'
 import { effectiveTicketChanges, placesForEdits } from '@/lib/actions/ticket-edits'
+import { lastRegistered } from '@/lib/actions/undo-failure'
 import { apiFetch } from '@/lib/base-path'
 import { landingPlacement } from '@/lib/board-drop'
 import { isDemoMode } from '@/lib/demo'
@@ -27,7 +32,7 @@ import { placementAtIndex, type TicketPlacement } from '@/lib/ticket-order'
 import { showToast } from '@/lib/toast'
 import { showUndoRedoToast } from '@/lib/undo-toast'
 import { useBoardStore } from '@/stores/board-store'
-import { useUndoStore } from '@/stores/undo-store'
+import { type UndoEntry, useUndoStore } from '@/stores/undo-store'
 import type { ColumnWithTickets, TicketWithRelations } from '@/types'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -83,6 +88,11 @@ function isSavedTicketId(id: string): boolean {
   return !id.startsWith('ticket-') && !id.startsWith('temp-')
 }
 
+/** The action did not happen: there is nothing to undo. */
+function dropEntry(entry: UndoEntry | undefined): void {
+  if (entry) useUndoStore.getState().discardEntry(entry)
+}
+
 /** Demo mode keeps tickets in localStorage: store what the placement changed. */
 function persistPositionsToDemoStorage(
   projectId: string,
@@ -105,10 +115,10 @@ async function persistPlacement(
   placement: TicketPlacement,
   tabId: string,
   failureMessage: string,
-): Promise<void> {
-  if (isDemoMode()) return
+): Promise<unknown> {
+  if (isDemoMode()) return null
   const ticketIds = placement.ticketIds.filter(isSavedTicketId)
-  if (ticketIds.length === 0) return
+  if (ticketIds.length === 0) return null
 
   const { columnId, beforeTicketId, afterTicketId } = placement
   const where = {
@@ -134,6 +144,8 @@ async function persistPlacement(
           }),
         })
   if (!response.ok) throw new Error(failureMessage)
+  // The answer names the history the move wrote (activity-tokens.ts)
+  return response.json().catch(() => null)
 }
 
 // ─── moveTickets ─────────────────────────────────────────────────────────────
@@ -258,10 +270,12 @@ export async function moveTickets({
   }))
 
   // 4. Undo registration
+  let entry: UndoEntry | undefined
   if (undo) {
     useUndoStore
       .getState()
       .pushMove(projectId, moves, fromColumnName, toColumnName, beforeColumns, afterColumns)
+    entry = lastRegistered()
   }
 
   // 5. Toast
@@ -277,17 +291,20 @@ export async function moveTickets({
 
   // 6. API persistence: one request; the server computes the positions
   try {
-    await persistPlacement(
+    const answer = await persistPlacement(
       projectId,
       serverPlacement,
       tabId,
       actuallyMoving.length === 1 ? 'Failed to move ticket' : 'Failed to move tickets',
     )
+    // Undo takes the history of the move with it
+    keepActivityTokens(entry, answer)
   } catch (err) {
-    // 7. Error rollback
+    // 7. Error rollback: the moved tickets go back, nothing else changes
     if (optimistic) {
-      useBoardStore.getState().setColumns(projectId, beforeColumns)
+      rollbackPlaces(projectId, beforeColumns, afterColumns, placement.ticketIds)
     }
+    dropEntry(entry)
     showToast.error(err instanceof Error ? err.message : 'Failed to move tickets')
   }
 }
@@ -372,35 +389,50 @@ export async function updateTickets({
   // 3. Undo registration. The entry holds the tickets before and after; undo
   // writes back only the fields that differ (ticket-edits.ts). An edit that
   // moves a ticket to another column also remembers where it sat.
+  const placesBefore = placesForEdits(edits, beforeColumns)
+  let entry: UndoEntry | undefined
   if (undo) {
-    useUndoStore
-      .getState()
-      .pushUpdate(projectId, edits, false, placesForEdits(edits, beforeColumns))
+    useUndoStore.getState().pushUpdate(projectId, edits, false, placesBefore)
+    entry = lastRegistered()
   }
 
   // 4. API persistence with activity capture
+  let saved = 0
   try {
     for (const edit of edits) {
-      if (isDemoMode() || edit.ticketId.startsWith('ticket-')) continue
+      if (!isDemoMode() && !edit.ticketId.startsWith('ticket-')) {
+        // The user's change alone: never a field the user did not touch
+        const body = toUpdateTicketInput(edit.changes)
+        if (Object.keys(body).length > 0) {
+          const response = await apiFetch(`/api/projects/${projectId}/tickets/${edit.ticketId}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
+            body: JSON.stringify(body),
+          })
+          if (!response.ok) throw new Error('Failed to update ticket')
 
-      // The user's change alone: never a field the user did not touch
-      const body = toUpdateTicketInput(edit.changes)
-      if (Object.keys(body).length === 0) continue
-
-      const response = await apiFetch(`/api/projects/${projectId}/tickets/${edit.ticketId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
-        body: JSON.stringify(body),
-      })
-      if (!response.ok) throw new Error('Failed to update ticket')
-
-      // What the server made of it: the status and resolution it coupled
-      applyServerCoupling(projectId, await savedTicket(response), edit.shown)
+          // What the server made of it: the status and resolution it coupled
+          const answer = await savedTicket(response)
+          applyServerCoupling(projectId, answer, edit.shown)
+          // ...which undo has to know too, with the token that takes the
+          // history of this edit back
+          correctEditEntry(projectId, entry, answer)
+          keepActivityTokens(entry, answer)
+        }
+      }
+      saved++
     }
   } catch (err) {
-    // 5. Error rollback
-    if (optimistic) {
-      useBoardStore.getState().setColumns(projectId, beforeColumns)
+    // 5. Error rollback. The edits before the refused one are saved and
+    // stay; the refused one and the ones after it (never sent) are taken
+    // back, each field on its own (rollback.ts).
+    const notSaved = edits.slice(saved)
+    if (optimistic) rollbackEdits(projectId, notSaved, placesBefore)
+    if (entry?.action.type === 'update') {
+      // Undo covers what happened: the saved edits, or nothing
+      const failedIds = new Set(notSaved.map((edit) => edit.ticketId))
+      entry.action.tickets = entry.action.tickets.filter((t) => !failedIds.has(t.ticketId))
+      if (entry.action.tickets.length === 0) dropEntry(entry)
     }
     showToast.error(err instanceof Error ? err.message : 'Failed to update tickets')
   }
@@ -469,6 +501,7 @@ export async function reorderTickets({
   const afterColumns = snapshotColumns(projectId)
 
   // 3. Undo registration
+  let entry: UndoEntry | undefined
   if (undo) {
     const columnName = column?.name ?? 'Unknown'
     const moves = ticketIds.map((id) => ({
@@ -479,6 +512,7 @@ export async function reorderTickets({
     useUndoStore
       .getState()
       .pushMove(projectId, moves, columnName, columnName, beforeColumns, afterColumns)
+    entry = lastRegistered()
   }
 
   // 4. API persistence: one request naming the neighbour; the server
@@ -496,9 +530,8 @@ export async function reorderTickets({
       )
     }
   } catch (err) {
-    if (optimistic) {
-      useBoardStore.getState().setColumns(projectId, beforeColumns)
-    }
+    if (optimistic) rollbackPlaces(projectId, beforeColumns, afterColumns, ticketIds)
+    dropEntry(entry)
     showToast.error(err instanceof Error ? err.message : 'Failed to reorder tickets')
   }
 }
@@ -594,10 +627,11 @@ export async function rankTicketGroups({
   }
   const afterColumns = snapshotColumns(projectId)
 
+  const named = new Set(placements.flatMap((placement) => placement.ticketIds))
+  let entry: UndoEntry | undefined
   if (undo) {
     // Registered like a reorder: undo and redo restore the snapshot and send
     // each ticket back next to its neighbour (column-restore.ts)
-    const named = new Set(placements.flatMap((placement) => placement.ticketIds))
     const moved = changedPositions(beforeColumns, afterColumns).filter((ticket) =>
       named.has(ticket.ticketId),
     )
@@ -624,6 +658,7 @@ export async function rankTicketGroups({
         false,
         rankOnly,
       )
+      entry = lastRegistered()
     }
   }
 
@@ -664,8 +699,10 @@ export async function rankTicketGroups({
     return true
   } catch (err) {
     if (optimistic) {
-      useBoardStore.getState().setColumns(projectId, beforeColumns)
+      // The ranks go back; a status somebody changed meanwhile stays
+      rollbackPlaces(projectId, beforeColumns, afterColumns, [...named], { rankOnly: true })
     }
+    dropEntry(entry)
     showToast.error(err instanceof Error ? err.message : 'Failed to reorder tickets')
     return false
   }

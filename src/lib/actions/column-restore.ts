@@ -19,6 +19,7 @@
  */
 
 import { updateTicketAPI } from '@/hooks/queries/use-tickets'
+import type { ActivityExchange } from '@/lib/actions/activity-tokens'
 import type { BoardPlaces } from '@/lib/actions/types'
 import { isDemoMode } from '@/lib/demo'
 import { demoStorage } from '@/lib/demo/demo-storage'
@@ -199,6 +200,8 @@ export async function persistColumnRestore(
   projectId: string,
   updates: ColumnRestoreUpdate[],
   before: ColumnWithTickets[],
+  /** The history side of the requests: tokens to send, answers to keep */
+  activity: ActivityExchange = {},
 ): Promise<void> {
   if (isDemoMode()) {
     const after = useBoardStore.getState().getColumns(projectId)
@@ -217,7 +220,14 @@ export async function persistColumnRestore(
 
   // One after the other: each request is placed against the result of the last
   for (const { ticketId, updates: fields, position } of updates) {
-    await updateTicketAPI(projectId, ticketId, fields, position)
+    const answer = await updateTicketAPI(
+      projectId,
+      ticketId,
+      fields,
+      position,
+      activity.tokensFor?.(ticketId),
+    )
+    activity.onAnswer?.(answer)
   }
 }
 
@@ -225,7 +235,7 @@ export interface TicketPlaceRestore {
   /** The board as it was just before the tickets were put back */
   boardBefore: ColumnWithTickets[]
   /** Bring the server (or the demo data) to the same state */
-  persist: () => Promise<void>
+  persist: (activity?: ActivityExchange) => Promise<void>
 }
 
 /**
@@ -260,6 +270,6 @@ export function restoreTicketPlaces(
 
   return {
     boardBefore,
-    persist: () => persistColumnRestore(projectId, updates, boardBefore),
+    persist: (activity) => persistColumnRestore(projectId, updates, boardBefore, activity),
   }
 }

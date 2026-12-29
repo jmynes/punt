@@ -5,6 +5,7 @@
  * by either the API (production) or localStorage (demo mode).
  */
 
+import { isRetryableStatus } from '@/lib/http-error'
 import type {
   ColumnWithTickets,
   IssueType,
@@ -54,6 +55,24 @@ export interface CreateTicketInput {
   labelIds?: string[]
   parentId?: string | null
   watcherIds?: string[]
+  /**
+   * Files to create the ticket with: uploads, as POST /api/upload answered
+   * (`TicketFileInput`). The server attaches them in the transaction that
+   * creates the ticket. Only a single create takes them (not `createTickets`).
+   */
+  attachments?: TicketFileInput[]
+}
+
+/**
+ * An uploaded file to attach. Only `filename` identifies it to the server,
+ * which reads the size and type from the stored file.
+ */
+export interface TicketFileInput {
+  filename: string
+  /** The name the user's file had: what the attachment is shown under */
+  originalName?: string
+  url?: string
+  mimeType?: string
 }
 
 /** What deleting a ticket answers with. */
@@ -128,10 +147,11 @@ export class TicketBatchError extends Error {
 
   /**
    * Whether repeating the same request could succeed: the server did not
-   * answer or failed (5xx), as opposed to refusing the request (4xx).
+   * answer, failed (5xx), wants the user signed in again (401) or is rate
+   * limiting (429), as opposed to refusing the request (any other 4xx).
    */
   get retriable(): boolean {
-    return this.status === undefined || this.status >= 500
+    return isRetryableStatus(this.status)
   }
 }
 
@@ -162,6 +182,11 @@ export interface UpdateTicketInput {
   affectedVersion?: string | null
   fixVersion?: string | null
   labelIds?: string[]
+  /**
+   * Undo: the activity tokens of the change this request reverts. The server
+   * deletes that change's history entries if the request does revert it.
+   */
+  activityUndoTokens?: string[]
 }
 
 export interface CreateLabelInput {

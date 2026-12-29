@@ -32,7 +32,6 @@ vi.mock('@/lib/auth-helpers', async (importOriginal) => {
   }
 })
 
-import { POST as BATCH_DELETE } from '../../[ticketId]/activity/batch-delete/route'
 import { PATCH, DELETE as TICKET_DELETE } from '../../[ticketId]/route'
 import { POST as RESTORE } from '../route'
 
@@ -65,12 +64,19 @@ async function patch(ticketId: string, body: unknown) {
   return { status: response.status, body: await response.json() }
 }
 
-async function takeBack(ticketId: string, undoToken: string) {
-  const response = await BATCH_DELETE(jsonRequest({ undoToken }), {
-    params: Promise.resolve({ projectId: KEY, ticketId }),
-  })
-  return { status: response.status, body: await response.json() }
-}
+/** The undo of a title change: the PATCH that puts the title back, with the change's token. */
+const takeBack = (ticketId: string, title: string, undoToken: string) =>
+  patch(ticketId, { title, activityUndoTokens: [undoToken] })
+
+/** The title changes in a ticket's history, oldest first. */
+const titleHistory = async (ticketId: string) =>
+  (
+    await db.ticketActivity.findMany({
+      where: { ticketId, field: 'title' },
+      orderBy: { createdAt: 'asc' },
+      select: { oldValue: true, newValue: true },
+    })
+  ).map((entry) => `${entry.oldValue} > ${entry.newValue}`)
 
 const titleOf = async (ticketId: string) =>
   (await db.ticket.findUnique({ where: { id: ticketId }, select: { title: true } }))?.title ?? null
@@ -197,26 +203,51 @@ describe('a ticket undo token is redeemed once', () => {
 })
 
 describe('an activity undo token is redeemed once', () => {
-  it('takes the entries back once, and says so when the token comes again', async () => {
+  it('takes the entries back with the request that reverts; sent again it changes nothing', async () => {
     const { body } = await patch(mine, { title: 'second draft' })
     const token: string = body._activity.undoToken
     expect(token).toEqual(expect.any(String))
+    expect(await titleHistory(mine)).toEqual(['first draft > second draft'])
 
-    const first = await takeBack(mine, token)
-    const again = await takeBack(mine, token)
+    const first = await takeBack(mine, 'first draft', token)
+    expect(first.status).toBe(200)
+    expect(await titleHistory(mine)).toEqual([])
 
-    expect(first).toEqual({ status: 200, body: { deleted: 1, alreadyUndone: false } })
-    expect(again).toEqual({ status: 200, body: { deleted: 0, alreadyUndone: true } })
+    const again = await takeBack(mine, 'first draft', token)
+    expect(again.status).toBe(200)
+    expect(await titleHistory(mine)).toEqual([])
+    expect(await titleOf(mine)).toBe('first draft')
   })
 
-  it('takes the entries back once when the same token arrives twice at the same moment', async () => {
+  it('a used token takes nothing back from the same change made again', async () => {
+    const { body } = await patch(mine, { title: 'second draft' })
+    const token: string = body._activity.undoToken
+    await takeBack(mine, 'first draft', token)
+    // The same change again: it has entries, and a token, of its own
+    await patch(mine, { title: 'second draft' })
+
+    const replayed = await takeBack(mine, 'first draft', token)
+
+    // An ordinary change: the entry stays and the reversal is written
+    expect(replayed.status).toBe(200)
+    expect(await titleHistory(mine)).toEqual([
+      'first draft > second draft',
+      'second draft > first draft',
+    ])
+  })
+
+  it('takes the entries back once when the same undo arrives twice at the same moment', async () => {
     const { body } = await patch(mine, { title: 'second draft' })
     const token: string = body._activity.undoToken
 
-    const answers = await Promise.all([takeBack(mine, token), takeBack(mine, token)])
+    const answers = await Promise.all([
+      takeBack(mine, 'first draft', token),
+      takeBack(mine, 'first draft', token),
+    ])
 
     expect(answers.map((a) => a.status)).toEqual([200, 200])
-    expect(answers.map((a) => a.body.alreadyUndone).sort()).toEqual([false, true])
-    expect(answers.map((a) => a.body.deleted).sort()).toEqual([0, 1])
+    // One took the entry back; the other found nothing to change and wrote nothing
+    expect(await titleHistory(mine)).toEqual([])
+    expect(await titleOf(mine)).toBe('first draft')
   })
 })

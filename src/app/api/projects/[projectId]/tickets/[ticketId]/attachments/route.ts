@@ -1,47 +1,17 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import { ApiError } from '@/lib/api-errors'
 import { badRequestError, handleApiError, notFoundError, validationError } from '@/lib/api-utils'
 import { requireAttachmentAdd } from '@/lib/attachment-permissions'
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
-import {
-  attachmentDisplayName,
-  attachmentMediaType,
-  findStoredUpload,
-  isStoredUploadName,
-  lockAttachmentChanges,
-  type StoredUpload,
-  storedUploadUrl,
-} from '@/lib/stored-uploads'
-import { getSystemSettings } from '@/lib/system-settings'
+import { attachmentRequestSchema, attachUploads, resolveUploads } from '@/lib/ticket-attachments'
 
-/**
- * A file to attach: the name POST /api/upload stored it under. Clients send
- * back the whole entry the upload answered with (`originalName`, `size`, ...);
- * of that, only the name identifies the file. Its size and type are read from
- * the stored file, and its address follows from the name. `originalName` is
- * kept as the name the attachment is shown under.
- */
+// What a file to attach looks like, and how it is attached: shared with the
+// creation of a ticket with files (src/lib/ticket-attachments.ts)
 const addAttachmentsSchema = z.object({
-  attachments: z.array(
-    z.object({
-      filename: z.string().min(1),
-      // What the file is called where it is shown: the name the user chose
-      // for it. Display text only (see attachmentDisplayName); it never says
-      // which file this is.
-      originalName: z.string().optional(),
-      // If given, it must be the address of that file: `/uploads/<filename>`
-      url: z.string().min(1).optional(),
-      // Only consulted for a file the server stores without a type of its own
-      // (see attachmentMediaType)
-      mimeType: z.string().min(1).optional(),
-    }),
-  ),
+  attachments: z.array(attachmentRequestSchema),
 })
-
-const NOT_AN_UPLOAD = 'Attachments must be files uploaded to this server'
 
 /**
  * GET /api/projects/[projectId]/tickets/[ticketId]/attachments
@@ -136,87 +106,15 @@ export async function POST(
       return validationError(parsed)
     }
 
-    // Get system settings for max attachments limit
-    const settings = await getSystemSettings()
-    const allowedTypes = [
-      ...settings.allowedImageTypes,
-      ...settings.allowedVideoTypes,
-      ...settings.allowedDocumentTypes,
-    ]
-
     // Every file must be one the server stored. What is recorded about it
     // comes from the storage.
-    const files: Array<StoredUpload & { mimeType: string; displayName: string }> = []
-    for (const requested of parsed.data.attachments) {
-      if (requested.url !== undefined && requested.url !== storedUploadUrl(requested.filename)) {
-        return badRequestError(NOT_AN_UPLOAD)
-      }
-      const stored = await findStoredUpload(requested.filename)
-      if (!stored) {
-        // Only a name that could be an upload's is repeated in the answer
-        return badRequestError(
-          isStoredUploadName(requested.filename)
-            ? `${requested.filename} is not an uploaded file`
-            : NOT_AN_UPLOAD,
-        )
-      }
-      // SVG is never an attachment (scripts); the upload route stores none
-      if (stored.mediaType === 'image/svg+xml') {
-        return badRequestError(NOT_AN_UPLOAD)
-      }
-      if (files.some((file) => file.filename === stored.filename)) {
-        return badRequestError(`${stored.filename} is listed twice`)
-      }
-      files.push({
-        ...stored,
-        mimeType: attachmentMediaType(stored, requested.mimeType, allowedTypes),
-        displayName: attachmentDisplayName(stored, requested.originalName),
-      })
+    const uploads = await resolveUploads(parsed.data.attachments)
+    if ('invalid' in uploads) {
+      return badRequestError(uploads.invalid)
     }
 
-    const created = await db.$transaction(async (tx) => {
-      // One request at a time per ticket (the limit below) and per file (a
-      // file is attached once)
-      await lockAttachmentChanges(
-        tx,
-        ticketId,
-        files.map((file) => file.filename),
-      )
-
-      const attached =
-        files.length > 0
-          ? await tx.attachment.findFirst({
-              where: { url: { in: files.map((file) => file.url) } },
-              select: { url: true },
-            })
-          : null
-      if (attached) {
-        const file = files.find((candidate) => candidate.url === attached.url)
-        throw new ApiError(400, `${file?.filename ?? 'A file'} is already attached to a ticket`)
-      }
-
-      // Count existing attachments
-      const existingCount = await tx.attachment.count({ where: { ticketId } })
-      if (existingCount + files.length > settings.maxAttachmentsPerTicket) {
-        throw new ApiError(
-          400,
-          `Cannot add ${files.length} attachments. Ticket already has ${existingCount} of ${settings.maxAttachmentsPerTicket} maximum attachments.`,
-        )
-      }
-
-      // Create attachment records with uploader tracking
-      return tx.attachment.createManyAndReturn({
-        data: files.map((file) => ({
-          ticketId,
-          // The name it is shown under. Which file it is: `url`.
-          filename: file.displayName,
-          mimeType: file.mimeType,
-          size: file.size,
-          url: file.url,
-          uploaderId: user.id,
-        })),
-      })
-    })
+    // All of the files, or none: checked and written under a lock
+    const created = await db.$transaction((tx) => attachUploads(tx, ticketId, uploads, user.id))
 
     // Emit SSE event so other clients refresh the ticket
     const tabId = request.headers.get('X-Tab-Id') || undefined
