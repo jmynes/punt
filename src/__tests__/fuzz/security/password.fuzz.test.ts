@@ -7,7 +7,7 @@ import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { validatePasswordStrength } from '@/lib/password'
 import { passwordString } from '../arbitraries'
-import { FUZZ_CONFIG } from '../setup'
+import { FUZZ_CONFIG, timeLimit } from '../setup'
 
 describe('Password Validation Fuzz Tests', () => {
   describe('validatePasswordStrength', () => {
@@ -148,7 +148,7 @@ describe('Password Validation Fuzz Tests', () => {
           const result = validatePasswordStrength(password)
           expect(result).toHaveProperty('valid')
         }),
-        { ...FUZZ_CONFIG.quick, timeout: 5000 },
+        { ...FUZZ_CONFIG.quick, plugins: [timeLimit(), fc.timeout(5000)] },
       )
     })
   })
