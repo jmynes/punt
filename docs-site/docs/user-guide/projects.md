@@ -38,6 +38,11 @@ Project admins and owners can:
 - Change member roles
 - Remove members from the project
 
+You can give out only roles below your own, and change or remove only members
+below you. Owners are the exception: an owner can make another member an owner,
+and can demote or remove another owner. A project always keeps at least one
+owner, so the last owner cannot be demoted, removed or leave.
+
 To add someone, open **Project Settings > Members > Add Member** and type the
 person's username or email address. It has to match exactly: PUNT does not
 show project owners a list of all users, and does not say whether a name it

@@ -5,8 +5,12 @@
  * One rule, for adding a member (POST, by user id or by exact identifier) and
  * for changing a member's role (PATCH): a role can be assigned only by someone
  * whose own role ranks strictly above it. A system admin may assign any role.
- * Nobody can hand out their own rank or a higher one, so nobody can use
- * `members.manage` to give an account more access than they have themselves.
+ * Nobody below the top can hand out their own rank or a higher one, so nobody
+ * can use `members.manage` to give an account more access than they have
+ * themselves.
+ *
+ * The top role is the exception: an Owner may make another member an Owner,
+ * and may demote or remove another Owner. A project always keeps one Owner.
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -14,15 +18,25 @@ import { db } from '@/lib/db'
 import { PERMISSIONS } from '@/lib/permissions'
 import { ROLE_PRESETS } from '@/lib/permissions/presets'
 
-const caller = vi.hoisted(() => ({ sessionUserId: null as string | null }))
+const caller = await vi.hoisted(async () => {
+  const { AsyncLocalStorage } = await import('node:async_hooks')
+  return {
+    sessionUserId: null as string | null,
+    /** The session of one request, for requests that run at the same time */
+    scoped: new AsyncLocalStorage<string>(),
+  }
+})
 
 vi.mock('next/headers', () => ({ headers: vi.fn(async () => new Headers()) }))
 vi.mock('@/lib/auth', () => ({
-  auth: vi.fn(async () => (caller.sessionUserId ? { user: { id: caller.sessionUserId } } : null)),
+  auth: vi.fn(async () => {
+    const id = caller.scoped.getStore() ?? caller.sessionUserId
+    return id ? { user: { id } } : null
+  }),
 }))
 vi.mock('@/lib/registration', () => ({ isRegistrationOpen: vi.fn(async () => true) }))
 
-import { PATCH as patchMember } from '../[memberId]/route'
+import { PATCH as patchMember, DELETE as removeMember } from '../[memberId]/route'
 import { POST as addMember } from '../route'
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 })
@@ -68,10 +82,10 @@ const USERS = [...Object.values(ACTORS).map((actor) => actor.id), CANDIDATE, SUB
 
 /**
  * actor -> the roles that actor may assign. Everything else is refused.
- * (An Owner cannot make another Owner: only a system admin can.)
+ * (An Owner can make another Owner; no other role hands out its own rank.)
  */
 const MAY_ASSIGN: Record<ActorName, RoleName[]> = {
-  owner: ['Admin', 'Lead', 'Member'],
+  owner: ['Owner', 'Admin', 'Lead', 'Member'],
   admin: ['Lead', 'Member'],
   lead: ['Member'],
   member: [],
@@ -265,5 +279,139 @@ describe('raising your own role', () => {
       expect((await changeRole('lead', row.id, roleId(role))).status).toBe(403)
     }
     expect(await roleOf(CANDIDATE)).toBe(roleId('Member'))
+  })
+})
+
+describe('Owners and other Owners', () => {
+  const OWNER = ACTORS.owner.id
+  const SECOND_ROW = 'rank-membership-second-owner'
+
+  /** The project as these tests start: the first Owner, and the candidate as a second one. */
+  async function twoOwners() {
+    await db.projectMember.deleteMany({
+      where: { projectId: PROJECT.id, userId: { in: [OWNER, CANDIDATE] } },
+    })
+    await db.projectMember.createMany({
+      data: [
+        {
+          id: 'rank-membership-owner',
+          userId: OWNER,
+          projectId: PROJECT.id,
+          roleId: roleId('Owner'),
+        },
+        { id: SECOND_ROW, userId: CANDIDATE, projectId: PROJECT.id, roleId: roleId('Owner') },
+      ],
+    })
+  }
+
+  async function remove(actorId: string, memberId: string) {
+    return caller.scoped.run(actorId, async () => {
+      const response = await removeMember(
+        new Request(`${base}/members/${memberId}`, { method: 'DELETE' }),
+        { params: Promise.resolve({ projectId: PROJECT.key, memberId }) },
+      )
+      return response.status
+    })
+  }
+
+  async function demote(actorId: string, memberId: string) {
+    return caller.scoped.run(actorId, async () => {
+      const response = await patchMember(
+        new Request(`${base}/members/${memberId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ roleId: roleId('Admin') }),
+        }),
+        { params: Promise.resolve({ projectId: PROJECT.key, memberId }) },
+      )
+      return response.status
+    })
+  }
+
+  const owners = () =>
+    db.projectMember.count({ where: { projectId: PROJECT.id, roleId: roleId('Owner') } })
+
+  afterEach(async () => {
+    // The first Owner back in place for the tests of the other groups
+    await db.projectMember.deleteMany({ where: { projectId: PROJECT.id, userId: OWNER } })
+    await db.projectMember.create({
+      data: { userId: OWNER, projectId: PROJECT.id, roleId: roleId('Owner') },
+    })
+  })
+
+  it('an Owner can demote another Owner', async () => {
+    await twoOwners()
+
+    expect(await demote(OWNER, SECOND_ROW)).toBe(200)
+    expect(await roleOf(CANDIDATE)).toBe(roleId('Admin'))
+  })
+
+  it('an Owner can remove another Owner', async () => {
+    await twoOwners()
+
+    expect(await remove(OWNER, SECOND_ROW)).toBe(200)
+    expect(await roleOf(CANDIDATE)).toBeNull()
+  })
+
+  it.each([
+    ['admin', ACTORS.admin.id],
+    ['lead', ACTORS.lead.id],
+  ])('nobody below an Owner can demote or remove one: %s', async (_name, actorId) => {
+    await twoOwners()
+
+    expect(await demote(actorId, SECOND_ROW)).toBe(403)
+    expect(await remove(actorId, SECOND_ROW)).toBe(403)
+    expect(await roleOf(CANDIDATE)).toBe(roleId('Owner'))
+  })
+
+  it('an Admin still cannot demote or remove another Admin', async () => {
+    await add('owner', { userId: CANDIDATE, roleId: roleId('Admin') })
+    const row = await db.projectMember.findUniqueOrThrow({
+      where: { userId_projectId: { userId: CANDIDATE, projectId: PROJECT.id } },
+      select: { id: true },
+    })
+
+    expect(await remove(ACTORS.admin.id, row.id)).toBe(403)
+    expect((await changeRole('admin', row.id, roleId('Member'))).status).toBe(403)
+    expect(await roleOf(CANDIDATE)).toBe(roleId('Admin'))
+  })
+
+  it('the last Owner cannot be removed or demoted, even by a system admin', async () => {
+    const row = await db.projectMember.findUniqueOrThrow({
+      where: { userId_projectId: { userId: OWNER, projectId: PROJECT.id } },
+      select: { id: true },
+    })
+
+    expect(await remove(ACTORS.systemAdmin.id, row.id)).toBe(400)
+    expect(await demote(ACTORS.systemAdmin.id, row.id)).toBe(400)
+    expect(await owners()).toBe(1)
+  })
+
+  it('two Owners removing each other at the same moment leave one Owner', async () => {
+    for (let round = 0; round < 5; round++) {
+      await twoOwners()
+
+      const statuses = await Promise.all([
+        remove(OWNER, SECOND_ROW),
+        remove(CANDIDATE, 'rank-membership-owner'),
+      ])
+
+      expect(statuses.filter((status) => status === 200)).toHaveLength(1)
+      expect(await owners()).toBe(1)
+    }
+  })
+
+  it('two Owners demoting each other at the same moment leave one Owner', async () => {
+    for (let round = 0; round < 5; round++) {
+      await twoOwners()
+
+      const statuses = await Promise.all([
+        demote(OWNER, SECOND_ROW),
+        demote(CANDIDATE, 'rank-membership-owner'),
+      ])
+
+      expect(statuses.filter((status) => status === 200)).toHaveLength(1)
+      expect(await owners()).toBe(1)
+    }
   })
 })

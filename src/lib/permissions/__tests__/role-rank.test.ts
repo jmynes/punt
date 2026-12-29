@@ -18,8 +18,16 @@ describe('canAssignRolePosition', () => {
     expect(canAssignRolePosition(admin, 2)).toBe(true)
   })
 
-  it('does not let the top role hand out the top role', () => {
-    expect(canAssignRolePosition({ isSystemAdmin: false, rolePosition: 0 }, 0)).toBe(false)
+  it('lets the top role hand out the top role: an Owner can make an Owner', () => {
+    expect(canAssignRolePosition({ isSystemAdmin: false, rolePosition: 0 }, 0)).toBe(true)
+  })
+
+  it('lets no other role hand out its own rank', () => {
+    for (const rolePosition of [1, 2, 3]) {
+      expect(canAssignRolePosition({ isSystemAdmin: false, rolePosition }, rolePosition)).toBe(
+        false,
+      )
+    }
   })
 
   it('allows a system admin any role, member or not', () => {
@@ -34,11 +42,11 @@ describe('canAssignRolePosition', () => {
 
 describe('assignableRoles', () => {
   it.each([
-    [0, ['Admin', 'Lead', 'Member']],
+    [0, ['Owner', 'Admin', 'Lead', 'Member']],
     [1, ['Lead', 'Member']],
     [2, ['Member']],
     [3, []],
-  ])('keeps the roles below position %i, in order', (rolePosition, expected) => {
+  ])('keeps the roles position %i may assign, in order', (rolePosition, expected) => {
     expect(names(assignableRoles(ROLES, { isSystemAdmin: false, rolePosition }))).toEqual(expected)
   })
 

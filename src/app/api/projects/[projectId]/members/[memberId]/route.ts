@@ -12,6 +12,7 @@ import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { isValidPermission, PERMISSIONS, parsePermissions } from '@/lib/permissions'
 import { canAssignRole, canManageMember, isMember } from '@/lib/permissions/check'
+import { lockProject } from '@/lib/ticket-number'
 import { memberUserSelect } from '@/lib/user-directory'
 
 // Schema for updating a member
@@ -19,6 +20,35 @@ const updateMemberSchema = z.object({
   roleId: z.string().optional(),
   overrides: z.array(z.string()).nullable().optional(),
 })
+
+const LAST_OWNER = 'last-owner'
+
+/**
+ * Inside a transaction, before a member stops being an Owner (a change of
+ * role, or the end of the membership): the project must keep another Owner.
+ *
+ * Takes the project's lock first, so that two such changes run one after the
+ * other and the second sees what the first did: two Owners who demote or
+ * remove each other at the same moment cannot leave the project without one.
+ *
+ * @returns false when the member is the project's only Owner
+ */
+async function keepsAnOwner(
+  tx: Prisma.TransactionClient,
+  projectId: string,
+  memberId: string,
+): Promise<boolean> {
+  await lockProject(tx, projectId)
+  const member = await tx.projectMember.findFirst({
+    where: { id: memberId, projectId },
+    select: { role: { select: { name: true } } },
+  })
+  if (member?.role.name !== 'Owner') return true
+  const others = await tx.projectMember.count({
+    where: { projectId, role: { name: 'Owner' }, id: { not: memberId } },
+  })
+  return others > 0
+}
 
 /** True when both lists hold the same permissions, in any order. */
 function samePermissions(a: readonly string[], b: readonly string[]): boolean {
@@ -180,22 +210,6 @@ export async function PATCH(
           )
         }
       }
-
-      // Check we're not removing the last Owner
-      if (targetMember.role.name === 'Owner') {
-        const ownerCount = await db.projectMember.count({
-          where: {
-            projectId,
-            role: { name: 'Owner' },
-          },
-        })
-        if (ownerCount <= 1) {
-          return NextResponse.json(
-            { error: 'Cannot remove the last Owner. Transfer ownership first.' },
-            { status: 400 },
-          )
-        }
-      }
     }
 
     // Check permissions for override change
@@ -222,25 +236,38 @@ export async function PATCH(
       updateData.overrides = overrides === null ? Prisma.DbNull : overrides
     }
 
-    // Update the member
-    const member = await db.projectMember.update({
-      where: { id: memberId },
-      data: updateData,
-      include: {
-        user: { select: memberUserSelect(user) },
-        role: {
-          select: {
-            id: true,
-            name: true,
-            color: true,
-            description: true,
-            permissions: true,
-            position: true,
-            isDefault: true,
-          },
+    const memberInclude = {
+      user: { select: memberUserSelect(user) },
+      role: {
+        select: {
+          id: true,
+          name: true,
+          color: true,
+          description: true,
+          permissions: true,
+          position: true,
+          isDefault: true,
         },
       },
+    } satisfies Prisma.ProjectMemberInclude
+
+    // Update the member. A change of role is checked and written under the
+    // project's lock: the project keeps an Owner.
+    const changesRole = roleId !== undefined && roleId !== targetMember.roleId
+    const member = await db.$transaction(async (tx) => {
+      if (changesRole && !(await keepsAnOwner(tx, projectId, memberId))) return LAST_OWNER
+      return tx.projectMember.update({
+        where: { id: memberId },
+        data: updateData,
+        include: memberInclude,
+      })
     })
+    if (member === LAST_OWNER) {
+      return NextResponse.json(
+        { error: 'Cannot remove the last Owner. Transfer ownership first.' },
+        { status: 400 },
+      )
+    }
 
     // Parse role permissions and member overrides
     const rolePermissions = parsePermissions(member.role.permissions)
@@ -333,25 +360,8 @@ export async function DELETE(
       return notFoundError('Member')
     }
 
-    // Special case: allow users to leave the project themselves
-    if (targetMember.userId === user.id) {
-      // Check we're not the last owner
-      if (targetMember.role.name === 'Owner') {
-        const ownerCount = await db.projectMember.count({
-          where: {
-            projectId,
-            role: { name: 'Owner' },
-          },
-        })
-        if (ownerCount <= 1) {
-          return NextResponse.json(
-            { error: 'Cannot leave as the last Owner. Transfer ownership first.' },
-            { status: 400 },
-          )
-        }
-      }
-    } else {
-      // Removing someone else - need members.manage permission
+    // Leaving the project yourself needs no permission; removing someone else does
+    if (targetMember.userId !== user.id) {
       await requirePermission(user.id, projectId, PERMISSIONS.MEMBERS_MANAGE)
 
       // Check hierarchy
@@ -364,10 +374,23 @@ export async function DELETE(
       }
     }
 
-    // Remove the member
-    await db.projectMember.delete({
-      where: { id: memberId },
+    // Remove the member, under the project's lock: the project keeps an Owner
+    const removed = await db.$transaction(async (tx) => {
+      if (!(await keepsAnOwner(tx, projectId, memberId))) return LAST_OWNER
+      const { count } = await tx.projectMember.deleteMany({ where: { id: memberId, projectId } })
+      return count
     })
+    if (removed === LAST_OWNER) {
+      const error =
+        targetMember.userId === user.id
+          ? 'Cannot leave as the last Owner. Transfer ownership first.'
+          : 'Cannot remove the last Owner. Transfer ownership first.'
+      return NextResponse.json({ error }, { status: 400 })
+    }
+    // Somebody else removed the member in the meantime
+    if (removed === 0) {
+      return notFoundError('Member')
+    }
 
     // Emit SSE event for member removed
     const tabId = request.headers.get('X-Tab-Id') || undefined
