@@ -411,9 +411,9 @@ What changes:
   or backfill, and their old activity entries keep showing "System".
 - Backups made from now on contain the records. Older backups import as
   before.
-- An "Undo" of a ticket deletion that was offered before the update can no
-  longer be used after it (the message says it was made by an earlier
-  version). Deleted tickets are otherwise unaffected.
+- An "Undo" of a deleted ticket or a removed attachment that was offered
+  before the update can no longer be used after it (the message says it was
+  made by an earlier version). Nothing else about them changes.
 - API clients: a comment's `author` and `authorId` can now be `null`; see
   `deletedAuthor`, `deletedUser` and `deletedCreator` in the
   [API reference](/api-reference/admin#deleted-accounts).

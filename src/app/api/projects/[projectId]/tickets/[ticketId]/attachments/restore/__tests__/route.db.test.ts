@@ -184,7 +184,7 @@ describe('undoing the removal of an attachment puts the same attachment back', (
     expect(await rowsOf(otherTicket)).toEqual(before)
   })
 
-  it('restores without an uploader who was deleted since', async () => {
+  it('restores the attachment of an uploader who was deleted since, attributed to the deleted account', async () => {
     await seedAttachment('att-undo-a', ticket)
     const removed = await remove(ticket, 'att-undo-a')
     await db.projectMember.deleteMany({ where: { userId: alice.id } })
@@ -195,7 +195,12 @@ describe('undoing the removal of an attachment puts the same attachment back', (
 
     expect(restored.status).toBe(200)
     expect(await rowsOf(ticket)).toEqual([
-      expect.objectContaining({ id: 'att-undo-a', uploaderId: null, createdAt: UPLOADED_AT }),
+      expect.objectContaining({
+        id: 'att-undo-a',
+        uploaderId: null,
+        deletedUploaderId: alice.id,
+        createdAt: UPLOADED_AT,
+      }),
     ])
   })
 })
@@ -398,6 +403,8 @@ describe('what an attachment token carries', () => {
     // hold the same rows) and record the columns under the new version.
     const RECORDED: Record<number, string> = {
       1: 'createdAt filename id mimeType size ticketId uploaderId url',
+      // The row says which deleted account uploaded it (see @/lib/deleted-users)
+      2: 'createdAt deletedUploaderId filename id mimeType size ticketId uploaderId url',
     }
 
     expect(Object.keys(Prisma.AttachmentScalarFieldEnum).sort().join(' ')).toBe(
