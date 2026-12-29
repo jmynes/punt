@@ -3,9 +3,17 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { getTabId } from '@/hooks/use-realtime'
-import { applyServerCoupling, shownCoupling } from '@/lib/actions/server-coupling'
+import { keepActivityTokens } from '@/lib/actions/activity-tokens'
+import { rollbackEdits } from '@/lib/actions/rollback'
+import { applyServerCoupling, correctEditEntry, shownCoupling } from '@/lib/actions/server-coupling'
+import { placesForEdits } from '@/lib/actions/ticket-edits'
 import { apiFetch } from '@/lib/base-path'
-import { getDataProvider, type TicketCreateNote, type TicketRestoreNote } from '@/lib/data-provider'
+import {
+  getDataProvider,
+  type TicketCreateNote,
+  type TicketFileInput,
+  type TicketRestoreNote,
+} from '@/lib/data-provider'
 import { isDemoMode } from '@/lib/demo'
 import { HttpError } from '@/lib/http-error'
 import { areServerIds, isTempId } from '@/lib/temp-id'
@@ -13,12 +21,14 @@ import { effectiveTicketChanges } from '@/lib/ticket-coupling'
 import { toCreateTicketInput, toUpdateTicketInput } from '@/lib/ticket-mutations'
 import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
+import { type UndoEntry, useUndoStore } from '@/stores/undo-store'
 import type {
   Column,
   ColumnWithTickets,
   SprintHistoryEntry,
   TicketFormData,
   TicketWithRelations,
+  UploadedFileInfo,
 } from '@/types'
 
 export const ticketKeys = {
@@ -40,8 +50,6 @@ export const columnKeys = {
  * Fetch columns for a project (creates defaults if none exist)
  */
 export function useColumnsByProject(projectId: string, options?: { enabled?: boolean }) {
-  const { setColumns, getColumns } = useBoardStore()
-
   const query = useQuery<Column[]>({
     queryKey: columnKeys.byProject(projectId),
     queryFn: async () => {
@@ -64,26 +72,23 @@ export function useColumnsByProject(projectId: string, options?: { enabled?: boo
 
   // Sync columns to board store when data changes
   useEffect(() => {
-    if (query.data) {
-      // Get existing columns to preserve any tickets
-      const existingColumns = getColumns(projectId)
-      const existingTicketsByColumn = new Map<string, TicketWithRelations[]>()
-
-      for (const col of existingColumns) {
-        existingTicketsByColumn.set(col.id, col.tickets)
-      }
-
-      // Create new columns with API data, preserving existing tickets
-      const columnsWithTickets: ColumnWithTickets[] = query.data.map((col) => ({
-        ...col,
-        tickets: existingTicketsByColumn.get(col.id) || [],
-      }))
-
-      setColumns(projectId, columnsWithTickets)
-    }
-  }, [query.data, projectId, setColumns, getColumns])
+    if (query.data) syncColumnsToBoard(projectId, query.data)
+  }, [query.data, projectId])
 
   return query
+}
+
+/** Put fetched columns on the board, each with the tickets the board shows in it. */
+export function syncColumnsToBoard(projectId: string, columns: Column[]): void {
+  const board = useBoardStore.getState()
+  const ticketsByColumn = new Map(
+    board.getColumns(projectId).map((column) => [column.id, column.tickets]),
+  )
+  const columnsWithTickets: ColumnWithTickets[] = columns.map((column) => ({
+    ...column,
+    tickets: ticketsByColumn.get(column.id) ?? [],
+  }))
+  board.setColumns(projectId, columnsWithTickets)
 }
 
 /**
@@ -112,6 +117,20 @@ export function useTicketsByProject(projectId: string, options?: { enabled?: boo
   return query
 }
 
+/** The uploads of a ticket form as the create request names them. */
+export function filesToAttach(
+  uploads:
+    | ReadonlyArray<Pick<UploadedFileInfo, 'filename' | 'originalName' | 'url' | 'mimetype'>>
+    | undefined,
+): TicketFileInput[] {
+  return (uploads ?? []).map(({ filename, originalName, url, mimetype }) => ({
+    filename,
+    originalName,
+    url,
+    mimeType: mimetype,
+  }))
+}
+
 interface CreateTicketMutationInput {
   projectId: string
   columnId: string
@@ -130,7 +149,14 @@ export function useCreateTicket() {
     mutationFn: async ({ projectId, columnId, data }: CreateTicketMutationInput) => {
       const provider = getDataProvider(getTabId())
       const input = toCreateTicketInput(columnId, data)
-      return provider.createTicket(projectId, input)
+      // The files chosen in the dialog are uploads already: the server
+      // attaches them in the transaction that creates the ticket, so the
+      // ticket exists with its files or not at all
+      const attachments = filesToAttach(data.attachments)
+      return provider.createTicket(
+        projectId,
+        attachments.length > 0 ? { ...input, attachments } : input,
+      )
     },
     onMutate: async ({ projectId, columnId, tempTicket }) => {
       // Cancel outgoing refetches
@@ -173,6 +199,8 @@ interface UpdateTicketMutationInput {
   updates: Partial<TicketWithRelations>
   /** The ticket as this tab showed it before the edit */
   previousTicket: TicketWithRelations
+  /** The undo entry registered for the edit (`recordTicketEdit`): dropped if the edit fails */
+  undoEntry?: UndoEntry
 }
 
 /**
@@ -199,31 +227,36 @@ export function useUpdateTicket() {
       // Cancel outgoing refetches
       await queryClient.cancelQueries({ queryKey: ticketKeys.byProject(projectId) })
 
-      // Get snapshot before update
+      // What a failure takes back: this edit, and where the ticket sat if
+      // the edit moves it to another column
       const columns = useBoardStore.getState().getColumns(projectId)
-      const previousColumns = columns.map((col) => ({
-        ...col,
-        tickets: col.tickets.map((t) => ({ ...t })),
-      }))
+      const effective = effectiveTicketChanges(previousTicket, updates, columns)
+      const edit = {
+        ticketId,
+        before: { ...previousTicket },
+        after: { ...previousTicket, ...effective },
+      }
+      const placesBefore = placesForEdits([edit], columns)
 
       // Optimistic update: the change with resolution and status coupled
-      updateTicketInStore(
-        projectId,
-        ticketId,
-        effectiveTicketChanges(previousTicket, updates, columns),
-      )
+      updateTicketInStore(projectId, ticketId, effective)
 
-      return { previousColumns, shown: shownCoupling(projectId, ticketId) }
+      return { edit, placesBefore, shown: shownCoupling(projectId, ticketId) }
     },
-    onSuccess: (saved, { projectId }, context) => {
+    onSuccess: (saved, { projectId, undoEntry }, context) => {
       // What the server made of it: the status and resolution it coupled
       applyServerCoupling(projectId, saved, context?.shown ?? null)
+      // ...which the undo entry has to know too, with the token that takes
+      // the history of this edit back
+      correctEditEntry(projectId, undoEntry, saved)
+      keepActivityTokens(undoEntry, saved)
     },
-    onError: (err, { projectId }, context) => {
-      // Rollback on error
-      if (context?.previousColumns) {
-        useBoardStore.getState().setColumns(projectId, context.previousColumns)
-      }
+    onError: (err, { projectId, undoEntry }, context) => {
+      // Take this edit back, and only it: whatever else changed on the board
+      // while the request was on its way stays (rollback.ts)
+      if (context) rollbackEdits(projectId, [context.edit], context.placesBefore)
+      // It did not happen: there is nothing to undo
+      if (undoEntry) useUndoStore.getState().discardEntry(undoEntry)
       showToast.error(err.message)
     },
     onSettled: (_data, _error, { projectId }) => {
@@ -320,6 +353,11 @@ export async function updateTicketAPI(
   updates: Partial<TicketWithRelations>,
   /** Where the ticket goes: the ticket to land directly above or below */
   position: { beforeTicketId?: string; afterTicketId?: string } = {},
+  /**
+   * Undo: the activity tokens of the change this request takes back, so that
+   * its history goes with it (src/lib/actions/activity-tokens.ts)
+   */
+  activityUndoTokens?: string[],
 ): Promise<TicketWithRelations> {
   // Skip API call for temp IDs (pasted tickets not yet synced)
   if (ticketId.startsWith('ticket-')) {
@@ -329,7 +367,11 @@ export async function updateTicketAPI(
   }
 
   const provider = getDataProvider(getTabId())
-  const apiUpdates = { ...toUpdateTicketInput(updates), ...position }
+  const apiUpdates = {
+    ...toUpdateTicketInput(updates),
+    ...position,
+    ...(activityUndoTokens && activityUndoTokens.length > 0 && { activityUndoTokens }),
+  }
   return provider.updateTicket(projectId, ticketId, apiUpdates)
 }
 
@@ -416,6 +458,8 @@ export interface BatchDeleteResult {
   failed: string[]
   /** The undo token of each delete that succeeded, by ticket id (null: cannot be undone) */
   undoTokens: Map<string, string | null>
+  /** What each failed delete threw, by ticket id: its status says whether to try again */
+  errors: Map<string, unknown>
 }
 
 /**
@@ -429,6 +473,7 @@ export async function batchDeleteTicketsAPI(
   const succeeded: string[] = []
   const failed: string[] = []
   const undoTokens = new Map<string, string | null>()
+  const errors = new Map<string, unknown>()
 
   // Delete in parallel
   const settled = await Promise.allSettled(
@@ -442,11 +487,12 @@ export async function batchDeleteTicketsAPI(
       undoTokens.set(ticketIds[i], result.value)
     } else {
       failed.push(ticketIds[i])
+      errors.set(ticketIds[i], result.reason)
       console.error(`Failed to delete ticket ${ticketIds[i]}:`, result.reason)
     }
   }
 
-  return { succeeded, failed, undoTokens }
+  return { succeeded, failed, undoTokens, errors }
 }
 
 // ============================================================================

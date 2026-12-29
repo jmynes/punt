@@ -29,6 +29,19 @@ vi.mock('@/lib/auth-helpers', () => ({
 }))
 vi.mock('@/lib/base-path', () => ({ apiFetch: vi.fn() }))
 vi.mock('@/lib/demo', () => ({ isDemoMode: vi.fn(() => false) }))
+// The server fails while it changes the sprint of this ticket: in the middle
+// of the transaction, after the ranks and the tickets before it were written
+const failing = vi.hoisted(() => ({ sprintChangeOf: null as string | null }))
+vi.mock('@/lib/ticket-mutations-server', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/lib/ticket-mutations-server')>()
+  return {
+    ...original,
+    trackSprintChange: (...args: Parameters<typeof original.trackSprintChange>) => {
+      if (args[0] === failing.sprintChangeOf) throw new Error('The database went away')
+      return original.trackSprintChange(...args)
+    },
+  }
+})
 vi.mock('@/lib/toast', () => ({ showToast: { error: vi.fn(), info: vi.fn(), success: vi.fn() } }))
 vi.mock('@/lib/undo-toast', () => ({ showUndoRedoToast: vi.fn() }))
 vi.mock('@/hooks/use-realtime', () => ({ getTabId: () => 'tab-table-drop' }))
@@ -37,7 +50,7 @@ import { apiFetch } from '@/lib/base-path'
 import { dropIndexOver, sectionKey } from '@/lib/section-drop'
 import { showToast } from '@/lib/toast'
 import { type UndoEntry, useUndoStore } from '@/stores/undo-store'
-import { dropTicketsInSection } from '../section-move'
+import { dropTicketsInSection, landTicketsInSection } from '../section-move'
 import { sendTicketsToSectionEdge } from '../send-to-edge'
 import { redoMove, redoSprintMove, undoMove, undoSprintMove } from '../undo-entries'
 import { parityHarness } from './parity-harness'
@@ -112,6 +125,8 @@ const stacks = () => {
 describe('rows dragged in the sprint and backlog tables', () => {
   beforeEach(async () => {
     vi.clearAllMocks()
+    failing.sprintChangeOf = null
+    vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.mocked(apiFetch).mockImplementation((input, init) => h.callRoute(String(input), init))
     await h.setup()
     // Ranks run through the project: a..h, then x y z. The sprint holds s t u.
@@ -240,7 +255,11 @@ describe('rows dragged in the sprint and backlog tables', () => {
 
       expect(saved).toBe(true)
       expect(h.requests()).toEqual([
-        { method: 'PATCH', path: '/tickets/u', body: { sprintId: null } },
+        {
+          method: 'PATCH',
+          path: '/tickets',
+          body: { placements: [{ ticketIds: ids('u'), sprintId: null }] },
+        },
       ])
       const lists = await h.expectTableInSync()
       expect(lists.sprint1).toEqual(['s', 't'])
@@ -372,14 +391,18 @@ describe('rows dragged in the sprint and backlog tables', () => {
       const dropped = await h.expectTableInSync()
       expect(dropped.sprint1).toEqual(['s', 'd', 't', 'u'])
       expect(dropped.backlog).toEqual(['a', 'b', 'c', 'e', 'f', 'x', 'y'])
-      // The sprint and the neighbour: no position number
-      expect(h.requests()).toEqual(
-        expect.arrayContaining([
-          { method: 'PATCH', path: '/tickets/d', body: { sprintId: SPRINT_1 } },
-          { method: 'PATCH', path: '/tickets/d', body: { beforeTicketId: ticketId('t') } },
-        ]),
-      )
-      expect(h.requests()).toHaveLength(2)
+      // The sprint and the neighbour, in one request: no position number
+      expect(h.requests()).toEqual([
+        {
+          method: 'PATCH',
+          path: '/tickets',
+          body: {
+            placements: [
+              { ticketIds: ids('d'), sprintId: SPRINT_1, beforeTicketId: ticketId('t') },
+            ],
+          },
+        },
+      ])
 
       expect(await undo()).toBe(true)
       // Back between c and e, not at the top of the backlog where its rank
@@ -498,7 +521,7 @@ describe('rows dragged in the sprint and backlog tables', () => {
 
   describe('a drop the server refuses', () => {
     it('a refused sprint change: the row is shown where it is, and nothing is left to undo', async () => {
-      h.refuseRequests((request) => 'sprintId' in request.body)
+      h.refuseRequests((request) => JSON.stringify(request.body).includes('sprintId'))
 
       const { saved } = await drop(['d'], SPRINT_1, null, { sorted: true })
 
@@ -591,6 +614,144 @@ describe('rows dragged in the sprint and backlog tables', () => {
       h.refuseRequests(null)
       expect(await redo()).toBe(true)
       expect(await h.expectTableInSync()).toEqual(dropped)
+    })
+  })
+
+  describe('a row sent to another section changes sprint and rank together (PUNT-468 #4)', () => {
+    const placementRequests = () =>
+      h.requests().map((request) => `${request.method} ${request.path}`)
+
+    it('several rows from two sections are one request', async () => {
+      await drop(['a', 'u', 'x'], SPRINT_2, null)
+
+      expect(placementRequests()).toEqual(['PATCH /tickets'])
+      expect((await h.expectTableInSync()).sprint2).toEqual(['u', 'a', 'x'])
+    })
+
+    it('rows sent to a sprint without a position are one request too', async () => {
+      const joining = ['a', 'c'].map((name) => ({ ...h.storeTicket(name) }))
+
+      const saved = await landTicketsInSection({
+        projectId: PROJECT_ID,
+        joining,
+        placement: null,
+        target: { sprintId: SPRINT_1, name: 'Sprint 1', sprint: null },
+        tabId: TAB,
+      })
+
+      expect(saved).toBe(true)
+      expect(h.requests()).toEqual([
+        {
+          method: 'PATCH',
+          path: '/tickets',
+          body: { placements: [{ ticketIds: ids('a', 'c'), sprintId: SPRINT_1 }] },
+        },
+      ])
+      expect((await h.expectTableInSync()).backlog).toEqual(['b', 'd', 'e', 'f', 'x', 'y'])
+    })
+
+    it('writes the history and the sprint history a PATCH of each ticket writes', async () => {
+      // The yardstick: somebody sends e to the sprint with the ticket's own PATCH
+      await otherTab.patch('e', { sprintId: SPRINT_1 })
+      await otherTab.patch('u', { sprintId: null })
+
+      await drop(['d'], SPRINT_1, 't')
+      await drop(['t'], null, null)
+
+      expect(await h.serverActivity('d')).toEqual(await h.serverActivity('e'))
+      expect(await h.serverActivity('d')).toEqual(['sprint: null > Sprint 1'])
+      expect(await h.serverSprintHistory('d')).toEqual(await h.serverSprintHistory('e'))
+      expect(await h.serverSprintHistory('d')).toEqual(['Sprint 1 added'])
+      expect(await h.serverActivity('t')).toEqual(await h.serverActivity('u'))
+      expect(await h.serverActivity('t')).toEqual(['sprint: Sprint 1 > null'])
+    })
+
+    it('a request the server refuses leaves nothing changed', async () => {
+      h.refuseRequests(() => true)
+
+      const { saved } = await drop(['d', 'e'], SPRINT_1, 't')
+
+      expect(saved).toBe(false)
+      expect(showToast.error).toHaveBeenCalledWith('Failed to move 2 tickets', expect.anything())
+      expect(stacks()).toEqual({ undo: [], redo: [] })
+      expect(await h.expectTableInSync()).toEqual(start)
+    })
+
+    it('a failure in the middle of the transaction leaves nothing changed either', async () => {
+      // d's sprint and both ranks are written, then e's sprint change fails
+      failing.sprintChangeOf = ticketId('e')
+
+      const { saved } = await drop(['d', 'e'], SPRINT_1, 't')
+
+      expect(saved).toBe(false)
+      expect(h.requests()).toHaveLength(1)
+      expect(stacks()).toEqual({ undo: [], redo: [] })
+      // Neither moved, on the board and in the database; no rank changed
+      expect(await h.expectTableInSync()).toEqual(start)
+      for (const name of ['d', 'e']) {
+        expect(await h.serverActivity(name)).toEqual([])
+        expect(await h.serverSprintHistory(name)).toEqual([])
+      }
+    })
+
+    it('a failed move takes back only itself: what somebody else did meanwhile stays', async () => {
+      h.refuseRequests(() => true)
+      h.whileNextRequestIsInFlight(async () => {
+        await otherTab.patch('b', { sprintId: SPRINT_2 })
+      })
+
+      await drop(['d'], SPRINT_1, 't')
+
+      expect(await h.expectTableInSync()).toEqual({
+        ...start,
+        sprint2: ['b'],
+        backlog: ['a', 'c', 'd', 'e', 'f', 'x', 'y'],
+      })
+    })
+
+    it('undo is one request and takes the history of the move with it; so is redo', async () => {
+      await drop(['d', 'u'], SPRINT_2, null)
+      const dropped = await h.expectTableInSync()
+      expect(await h.serverActivity('d')).toEqual(['sprint: null > Sprint 2'])
+      expect(await h.serverActivity('u')).toEqual(['sprint: Sprint 1 > Sprint 2'])
+      h.clearRequests()
+
+      expect(await undo()).toBe(true)
+      expect(placementRequests()).toEqual(['PATCH /tickets'])
+      expect(await h.expectTableInSync()).toEqual(start)
+      expect(await h.serverActivity('d')).toEqual([])
+      expect(await h.serverActivity('u')).toEqual([])
+      h.clearRequests()
+
+      expect(await redo()).toBe(true)
+      expect(placementRequests()).toEqual(['PATCH /tickets'])
+      expect(await h.expectTableInSync()).toEqual(dropped)
+      expect(await h.serverActivity('d')).toEqual(['sprint: null > Sprint 2'])
+
+      expect(await undo()).toBe(true)
+      expect(await h.expectTableInSync()).toEqual(start)
+      expect(await h.serverActivity('d')).toEqual([])
+      expect(await h.serverActivity('u')).toEqual([])
+    })
+
+    it('an undo that fails in the middle of the transaction leaves the move in place', async () => {
+      await drop(['d', 'e'], SPRINT_1, 't')
+      const dropped = await h.expectTableInSync()
+      const history = await h.serverActivity('d')
+
+      failing.sprintChangeOf = ticketId('e')
+      expect(await undo()).toBe(false)
+
+      expect(stacks()).toEqual({ undo: ['sprintMove'], redo: [] })
+      await h.refetch()
+      expect(await h.expectTableInSync()).toEqual(dropped)
+      // The token was not spent with the failed try: the next one takes the history back
+      expect(await h.serverActivity('d')).toEqual(history)
+      failing.sprintChangeOf = null
+      expect(await undo()).toBe(true)
+      expect(await h.expectTableInSync()).toEqual(start)
+      expect(await h.serverActivity('d')).toEqual([])
+      expect(await h.serverActivity('e')).toEqual([])
     })
   })
 

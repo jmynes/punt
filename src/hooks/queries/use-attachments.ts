@@ -44,11 +44,15 @@ export function useUploadConfig() {
 
 /**
  * Fetch attachments for a ticket
+ *
+ * Demo mode has no server: a demo ticket carries its attachments itself
+ * (`ticket.attachments`), so there is nothing to fetch and no request is made.
  */
 export function useTicketAttachments(projectId: string, ticketId: string) {
   return useQuery<AttachmentInfo[]>({
     queryKey: attachmentKeys.forTicket(projectId, ticketId),
     queryFn: async () => {
+      if (isDemoMode()) return []
       const res = await apiFetch(`/api/projects/${projectId}/tickets/${ticketId}/attachments`)
       if (!res.ok) {
         const error = await res.json()

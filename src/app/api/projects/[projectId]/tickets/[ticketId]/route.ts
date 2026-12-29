@@ -1,4 +1,10 @@
 import { NextResponse } from 'next/server'
+import { z } from 'zod'
+import {
+  issueActivityUndoToken,
+  MAX_ACTIVITY_UNDO_TOKENS,
+  verifyActivityUndoTokens,
+} from '@/lib/activity-undo'
 import { badRequestError, handleApiError, notFoundError, validationError } from '@/lib/api-utils'
 import { logTicketActivity } from '@/lib/audit'
 import {
@@ -13,7 +19,17 @@ import { TICKET_SELECT_FULL, transformTicket } from '@/lib/prisma-selects'
 import { retireTicketNumber, TICKET_ALLOCATION_TRANSACTION_OPTIONS } from '@/lib/ticket-number'
 import { captureTicketSnapshot, TICKET_SNAPSHOT_VERSION } from '@/lib/ticket-snapshot'
 import { findTicketForUpdate, updateTicket, updateTicketSchema } from '@/lib/ticket-update'
-import { ACTIVITY_UNDO_VERSION, type ActivityUndoData, issueUndoToken } from '@/lib/undo-token'
+import { issueUndoToken } from '@/lib/undo-token'
+
+/**
+ * The body of the PATCH: the update, and for an undo the activity tokens of
+ * the change it reverts. That change's history entries are deleted if, and
+ * only if, the request does revert it (src/lib/activity-undo.ts). The field
+ * exists here only: the other callers of `updateTicket` take no tokens.
+ */
+const patchTicketSchema = updateTicketSchema.extend({
+  activityUndoTokens: z.array(z.string().min(1)).max(MAX_ACTIVITY_UNDO_TOKENS).optional(),
+})
 
 /**
  * GET /api/projects/[projectId]/tickets/[ticketId] - Get a single ticket
@@ -75,39 +91,49 @@ export async function PATCH(
     await requireTicketPermission(user.id, projectId, existingTicket.creatorId, 'edit')
 
     const body = await request.json()
-    const parsed = updateTicketSchema.safeParse(body)
+    const parsed = patchTicketSchema.safeParse(body)
 
     if (!parsed.success) {
       return validationError(parsed)
     }
+    const { activityUndoTokens, ...data } = parsed.data
+    // Refused here, before anything is written, when one is not this user's
+    const undoTokens = verifyActivityUndoTokens(activityUndoTokens, { projectId, userId: user.id })
 
     // Include tabId from header so the originating tab can skip the event
     const tabId = request.headers.get('X-Tab-Id') || undefined
-    const updated = await updateTicket(user, projectId, existingTicket, parsed.data, { tabId })
+    const updated = await updateTicket(user, projectId, existingTicket, data, {
+      tabId,
+      activityUndoTokens: undoTokens,
+    })
     if ('invalid' in updated) {
       return badRequestError(updated.invalid)
     }
-    const { ticket, activityIds, activityGroupId } = updated
+    const { ticket, activityIds, activityGroupId, changes } = updated
 
     return NextResponse.json({
       ...transformTicket(ticket),
       _activity: {
         activityIds,
         groupId: activityGroupId,
-        // Lets this user take these entries back when the change is undone
-        // (POST activity/batch-delete accepts nothing else)
-        undoToken:
-          activityIds.length > 0 || activityGroupId
-            ? issueUndoToken(
-                {
-                  kind: 'activity',
-                  projectId,
-                  userId: user.id,
-                  version: ACTIVITY_UNDO_VERSION,
-                },
-                { ticketId, activityIds, groupId: activityGroupId } satisfies ActivityUndoData,
-              )
-            : null,
+        // Lets this user take these entries back by reverting the change:
+        // sent as `activityUndoTokens` with the request that undoes it
+        undoToken: issueActivityUndoToken({
+          projectId,
+          userId: user.id,
+          ticketId,
+          activityIds,
+          groupId: activityGroupId,
+          changes,
+        }),
+      },
+      // Where the ticket was and how it was resolved before this request, as
+      // stored: a tab that was behind corrects its undo entry with it
+      _previous: {
+        columnId: existingTicket.columnId,
+        order: existingTicket.order,
+        resolution: existingTicket.resolution,
+        resolvedAt: existingTicket.resolvedAt,
       },
     })
   } catch (error) {

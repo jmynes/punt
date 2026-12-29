@@ -40,6 +40,7 @@ vi.mock('@/lib/auth-helpers', async (importOriginal) => {
   }
 })
 
+import { POST as CREATE_TICKET } from '../../../route'
 import { POST } from '../route'
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 })
@@ -291,5 +292,42 @@ describe('a file the caller may attach', () => {
     expect(refused.status).toBe(400)
     expect(refused.body.error).toContain('maximum attachments')
     expect(await projectOf(FILES.evesLoose)).toBeNull()
+  })
+})
+
+describe('a ticket created with files (POST tickets with `attachments`)', () => {
+  async function createWith(names: string[]) {
+    session.user = eve
+    const response = await CREATE_TICKET(
+      jsonRequest({
+        title: 'With files',
+        columnId: 'att-own-other-col',
+        attachments: names.map((filename) => ({ filename })),
+      }),
+      { params: Promise.resolve({ projectId: OTHER_KEY }) },
+    )
+    return { status: response.status, body: await response.json() }
+  }
+
+  const ticketCount = () => db.ticket.count({ where: { projectId: OTHER_PROJECT } })
+
+  it("is refused as a whole when it names another project's file", async () => {
+    const refused = await createWith([FILES.evesLoose, FILES.theirs])
+
+    expect(refused).toEqual({
+      status: 400,
+      body: { error: `${FILES.theirs} is not an uploaded file` },
+    })
+    expect(await ticketCount()).toBe(1)
+    expect(await projectOf(FILES.theirs)).toBe(PROJECT)
+    expect(await projectOf(FILES.evesLoose)).toBeNull()
+  })
+
+  it("takes the creator's own file without a project into the project", async () => {
+    const created = await createWith([FILES.evesLoose])
+
+    expect(created.status).toBe(201)
+    expect(await ticketCount()).toBe(2)
+    expect(await projectOf(FILES.evesLoose)).toBe(OTHER_PROJECT)
   })
 })

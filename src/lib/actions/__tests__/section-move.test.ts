@@ -9,11 +9,18 @@ import { createMockTicket } from '@/__tests__/utils/mocks'
 vi.mock('@/hooks/queries/use-tickets', () => ({ updateTicketAPI: vi.fn() }))
 vi.mock('@/lib/base-path', () => ({ apiFetch: vi.fn() }))
 vi.mock('@/lib/demo', () => ({ isDemoMode: vi.fn(() => false) }))
-vi.mock('@/lib/toast', () => ({ showToast: { error: vi.fn(), info: vi.fn(), success: vi.fn() } }))
+vi.mock('@/lib/toast', () => ({
+  showToast: { error: vi.fn(), info: vi.fn(), success: vi.fn() },
+  rawToast: { dismiss: vi.fn() },
+  getEffectiveDuration: (duration: number) => duration,
+}))
+vi.mock('@/lib/undo-toast', () => ({ showUndoRedoToast: vi.fn(() => 'toast-1') }))
+vi.mock('@/hooks/use-realtime', () => ({ getTabId: () => 'this-tab' }))
 
 import { updateTicketAPI } from '@/hooks/queries/use-tickets'
 import { apiFetch } from '@/lib/base-path'
-import { showToast } from '@/lib/toast'
+import { rawToast, showToast } from '@/lib/toast'
+import { showUndoRedoToast } from '@/lib/undo-toast'
 import { useBoardStore } from '@/stores/board-store'
 import { useUndoStore } from '@/stores/undo-store'
 import type { ColumnWithTickets, TicketWithRelations } from '@/types'
@@ -22,6 +29,7 @@ import {
   landTicketsInSection,
   sectionsLabel,
   sectionTargetOf,
+  sendTicketsToSection,
 } from '../section-move'
 
 const P = 'p1'
@@ -65,6 +73,14 @@ const sections = () => [
   { id: 'sprint-1', tickets: tickets().filter((t) => t.sprintId === 'sprint-1') },
   { id: 'backlog', tickets: tickets().filter((t) => t.sprintId === null) },
 ]
+/** The requests that were sent: method, path, and the body. */
+const sent = () =>
+  vi.mocked(apiFetch).mock.calls.map(([url, init]) => ({
+    request: `${init?.method} ${url}`,
+    body: JSON.parse(String(init?.body)),
+  }))
+const refuse = (status: number, error: string) =>
+  vi.mocked(apiFetch).mockResolvedValue(Response.json({ error }, { status }))
 const names = (sprintId: string | null) =>
   tickets()
     .filter((t) => t.sprintId === sprintId)
@@ -209,58 +225,111 @@ describe('dropTicketsInSection', () => {
     })
 
     expect(await drop?.saved).toBe(true)
-    // It joined, and kept its rank: no placement was sent
+    // It joined, and kept its rank: the request names the sprint and no place
     expect(find('c')).toMatchObject({ sprintId: 'sprint-1', order: 4 })
-    expect(updateTicketAPI).toHaveBeenCalledWith(P, 'c', { sprintId: 'sprint-1' })
-    expect(apiFetch).not.toHaveBeenCalled()
+    expect(sent()).toEqual([
+      {
+        request: `PATCH /api/projects/${P}/tickets`,
+        body: { placements: [{ ticketIds: ['c'], sprintId: 'sprint-1' }] },
+      },
+    ])
     const action = useUndoStore.getState().undoStack[0].action
     expect(action.type === 'sprintMove' && action.ranks).toBeUndefined()
   })
-})
 
-describe('landTicketsInSection when the server refuses a sprint change', () => {
-  const target = { sprintId: 'sprint-1', name: 'Sprint 1', sprint: sprint1 }
-
-  it('shows the refused rows where they are, and keeps the entry for the rows that moved', async () => {
-    vi.mocked(updateTicketAPI).mockImplementation(async (_project, ticketId) => {
-      if (ticketId === 'b') throw new Error('Sprint is completed')
-      return createMockTicket()
-    })
-
-    const saved = await landTicketsInSection({
+  it('sends the sprint and the rank of everything dragged as one request', async () => {
+    const drop = dropTicketsInSection({
       projectId: P,
-      joining: [find('a'), find('b')],
-      placement: null,
+      sections: sections(),
+      draggedIds: ['b', 's'],
       target,
+      insertAt: 2,
       tabId: 'tab-1',
     })
 
-    expect(saved).toBe(false)
-    expect(find('a').sprintId).toBe('sprint-1')
-    expect(find('b')).toMatchObject({ sprintId: null, sprint: null })
-    expect(showToast.error).toHaveBeenCalledWith('Failed to move ticket', {
-      description: 'Sprint is completed',
-    })
-    expect(useUndoStore.getState().undoStack).toHaveLength(1)
+    expect(await drop?.saved).toBe(true)
+    expect(names('sprint-1')).toEqual(['t', 's', 'b'])
+    expect(sent()).toEqual([
+      {
+        request: `PATCH /api/projects/${P}/tickets`,
+        body: {
+          placements: [{ ticketIds: ['s', 'b'], sprintId: 'sprint-1', afterTicketId: 't' }],
+        },
+      },
+    ])
+    // Never one request per ticket: that is what could save half a move
+    expect(updateTicketAPI).not.toHaveBeenCalled()
   })
 
-  it('leaves nothing to undo when none of them moved', async () => {
-    vi.mocked(updateTicketAPI).mockRejectedValue(new Error('offline'))
+  it('keeps the activity tokens of the answer in the undo entry', async () => {
+    vi.mocked(apiFetch).mockResolvedValue(
+      Response.json({ _activity: { undoTokens: [{ ticketId: 'b', undoToken: 'token-b' }] } }),
+    )
+
+    const drop = dropTicketsInSection({
+      projectId: P,
+      sections: sections(),
+      draggedIds: ['b'],
+      target,
+      insertAt: 1,
+      tabId: 'tab-1',
+    })
+    await drop?.saved
+
+    expect(useUndoStore.getState().undoStack[0].activityTokens).toEqual([
+      { ticketId: 'b', undoToken: 'token-b' },
+    ])
+  })
+})
+
+describe('landTicketsInSection when the server refuses', () => {
+  const target = { sprintId: 'sprint-1', name: 'Sprint 1', sprint: sprint1 }
+
+  it('nothing moved: every row is shown where it is, and nothing is left to undo', async () => {
+    refuse(400, 'Sprint is completed')
 
     const saved = await landTicketsInSection({
+      projectId: P,
+      joining: [find('a'), find('b')],
+      placement: { ticketIds: ['a', 'b'], afterTicketId: 's' },
+      target,
+      tabId: 'tab-1',
+    })
+
+    expect(saved).toBe(false)
+    expect(names('sprint-1')).toEqual(['s', 't'])
+    expect(names(null)).toEqual(['a', 'b', 'c'])
+    expect(find('b')).toMatchObject({ sprintId: null, sprint: null })
+    expect(showToast.error).toHaveBeenCalledWith('Failed to move 2 tickets', {
+      description: 'Sprint is completed',
+    })
+    expect(useUndoStore.getState().undoStack).toEqual([])
+  })
+
+  it('takes back only its own move: a row sent elsewhere meanwhile stays there', async () => {
+    let answer: (response: Response) => void = () => {}
+    vi.mocked(apiFetch).mockReturnValue(
+      new Promise<Response>((resolve) => {
+        answer = resolve
+      }),
+    )
+
+    const saved = landTicketsInSection({
       projectId: P,
       joining: [find('a'), find('b')],
       placement: null,
       target,
       tabId: 'tab-1',
     })
+    // While the request is on its way: b goes to another sprint, c is renamed
+    useBoardStore.getState().updateTicket(P, 'b', { sprintId: 'sprint-2' })
+    useBoardStore.getState().updateTicket(P, 'c', { title: 'renamed' })
+    answer(Response.json({ error: 'offline' }, { status: 500 }))
 
-    expect(saved).toBe(false)
-    expect(names(null)).toEqual(['a', 'b', 'c'])
-    expect(showToast.error).toHaveBeenCalledWith('Failed to move 2 tickets', {
-      description: 'offline',
-    })
-    expect(useUndoStore.getState().undoStack).toEqual([])
+    expect(await saved).toBe(false)
+    expect(find('a').sprintId).toBeNull()
+    expect(find('b').sprintId).toBe('sprint-2')
+    expect(find('c').title).toBe('renamed')
   })
 
   it('has nothing to do without rows to join or a place to rank at', async () => {
@@ -287,5 +356,52 @@ describe('landTicketsInSection when the server refuses a sprint change', () => {
 
     const action = useUndoStore.getState().undoStack[0].action
     expect(action.type === 'sprintMove' && action.fromSprintName).toBe('multiple locations')
+  })
+})
+
+describe('sendTicketsToSection (context menu: Add to sprint, Remove from sprint)', () => {
+  const target = { sprintId: 'sprint-1', name: 'Sprint 1', sprint: sprint1 }
+  const send = () =>
+    sendTicketsToSection({
+      projectId: P,
+      tickets: [find('a'), find('c')],
+      target,
+      fromLabel: 'Backlog',
+      toast: { title: '2 tickets added to Sprint 1', description: 'P-1, P-3' },
+      tabId: 'tab-1',
+    })
+
+  it('shows and announces the move at once, and sends one request for all the tickets', async () => {
+    const saved = send()
+
+    expect(names('sprint-1')).toEqual(['s', 't', 'a', 'c'])
+    expect(showUndoRedoToast).toHaveBeenCalledWith(
+      'success',
+      expect.objectContaining({ title: '2 tickets added to Sprint 1' }),
+    )
+    expect(await saved).toBe(true)
+    expect(sent()).toEqual([
+      {
+        request: `PATCH /api/projects/${P}/tickets`,
+        body: { placements: [{ ticketIds: ['a', 'c'], sprintId: 'sprint-1' }] },
+      },
+    ])
+    expect(rawToast.dismiss).not.toHaveBeenCalled()
+    expect(useUndoStore.getState().undoStack.map((entry) => entry.action.type)).toEqual([
+      'sprintMove',
+    ])
+  })
+
+  it('a refusal takes the announcement back with the move', async () => {
+    refuse(500, 'Server error')
+
+    expect(await send()).toBe(false)
+
+    expect(names(null)).toEqual(['a', 'b', 'c'])
+    expect(rawToast.dismiss).toHaveBeenCalledWith('toast-1')
+    expect(showToast.error).toHaveBeenCalledWith('Failed to move 2 tickets', {
+      description: 'Server error',
+    })
+    expect(useUndoStore.getState().undoStack).toEqual([])
   })
 })

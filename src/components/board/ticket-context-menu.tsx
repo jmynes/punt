@@ -48,7 +48,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { sprintKeys, useProjectSprints } from '@/hooks/queries/use-sprints'
 import { useTicketLinks } from '@/hooks/queries/use-ticket-links'
-import { ticketKeys as ticketQueryKeys, updateTicketAPI } from '@/hooks/queries/use-tickets'
+import { ticketKeys as ticketQueryKeys } from '@/hooks/queries/use-tickets'
 import { useCurrentUser, useProjectMembers } from '@/hooks/use-current-user'
 import { getTabId } from '@/hooks/use-realtime'
 import { useStoryPointScale } from '@/hooks/use-story-points'
@@ -58,6 +58,7 @@ import {
   updateTickets as updateTicketsAction,
 } from '@/lib/actions'
 import { deleteTickets } from '@/lib/actions/delete-tickets'
+import { sendTicketsToSection } from '@/lib/actions/section-move'
 import {
   columnsOfTickets,
   type EdgePosition,
@@ -131,7 +132,6 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
   const selection = useSelectionStore()
   // Use static getState() for imperative API access
   const board = useBoardStore.getState()
-  const undoStore = useUndoStore.getState()
   const uiStore = useUIStore.getState()
   const selectionApi = useSelectionStore.getState()
   const _shortcutsApi = uiStore
@@ -536,9 +536,36 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
     setSubmenu(null)
   }
 
-  const doRemoveFromSprint = () => {
-    const updateTicket = board.updateTicket || (() => {})
+  /**
+   * Send tickets to a sprint or to the backlog. One request changes all of
+   * them or none (section-move.ts); a refusal shows them where they are.
+   */
+  const sendToSection = (
+    tickets: TicketWithRelations[],
+    target: { sprintId: string | null; name: string; sprint: TicketWithRelations['sprint'] },
+    fromLabel: string,
+    toast: { title: string; description?: string },
+  ) => {
+    void sendTicketsToSection({
+      projectId,
+      tickets,
+      target,
+      fromLabel,
+      toast,
+      tabId: getTabId(),
+    }).then(() => {
+      // Saved or not: other views show what is stored
+      queryClient.invalidateQueries({ queryKey: sprintKeys.byProject(projectId) })
+      queryClient.invalidateQueries({ queryKey: ticketQueryKeys.byProject(projectId) })
+    })
 
+    // Clear selection after cross-table move (unless user prefers to keep it)
+    if (tickets.length > 1 && !useSettingsStore.getState().keepSelectionAfterAction) {
+      selection.clearSelection()
+    }
+  }
+
+  const doRemoveFromSprint = () => {
     // Get tickets that are in a sprint
     const ticketsInSprint: { ticket: TicketWithRelations; sprintName: string }[] = []
     for (const id of selectedIds) {
@@ -552,22 +579,10 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
 
     if (ticketsInSprint.length === 0) return
 
-    // Capture original sprint IDs for undo (sprintId is guaranteed non-null since we filtered above)
-    const originalSprintIds = ticketsInSprint.map(({ ticket, sprintName }) => ({
-      ticketId: ticket.id,
-      sprintId: ticket.sprintId as string,
-      sprintName,
-    }))
-
     // Get the sprint name(s) for the toast message
-    const uniqueSprintNames = [...new Set(originalSprintIds.map((t) => t.sprintName))]
+    const uniqueSprintNames = [...new Set(ticketsInSprint.map((t) => t.sprintName))]
     const fromLabel =
       uniqueSprintNames.length === 1 ? uniqueSprintNames[0] : `${uniqueSprintNames.length} sprints`
-
-    // Optimistic update - remove sprint from all selected tickets
-    for (const { ticket } of ticketsInSprint) {
-      updateTicket(projectId, ticket.id, { sprintId: null, sprint: null })
-    }
 
     const ticketKeys = formatTicketIds(
       columns,
@@ -575,81 +590,37 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
     )
     const count = ticketsInSprint.length
 
-    // Prepare sprint moves for undo store
-    const moves = originalSprintIds.map(({ ticketId, sprintId }) => ({
-      ticketId,
-      fromSprintId: sprintId,
-      toSprintId: null,
-    }))
-
-    showUndoRedoToast('success', {
-      title:
-        count === 1
-          ? `${ticketKeys[0]} removed from sprint`
-          : `${count} tickets removed from sprint`,
-      description: count === 1 ? 'Sent to Backlog' : `${ticketKeys.join(', ')} — sent to Backlog`,
-      duration: getEffectiveDuration(5000),
-    })
-
-    // Register in undo store
-    const undoState = useUndoStore.getState ? useUndoStore.getState() : undoStore
-    undoState.pushSprintMove(projectId, moves, fromLabel, 'Backlog')
-
-    // Clear selection after cross-table move (unless user prefers to keep it)
-    if (ticketsInSprint.length > 1 && !useSettingsStore.getState().keepSelectionAfterAction) {
-      selection.clearSelection()
-    }
-    // Persist to API
-    ;(async () => {
-      try {
-        for (const { ticket } of ticketsInSprint) {
-          await updateTicketAPI(projectId, ticket.id, { sprintId: null })
-        }
-        // Invalidate sprint and ticket queries so other views reflect the change
-        queryClient.invalidateQueries({ queryKey: sprintKeys.byProject(projectId) })
-        queryClient.invalidateQueries({ queryKey: ticketQueryKeys.byProject(projectId) })
-      } catch (err) {
-        console.error('Failed to persist sprint removal:', err)
-      }
-    })()
+    sendToSection(
+      ticketsInSprint.map(({ ticket }) => ticket),
+      { sprintId: null, name: 'Backlog', sprint: null },
+      fromLabel,
+      {
+        title:
+          count === 1
+            ? `${ticketKeys[0]} removed from sprint`
+            : `${count} tickets removed from sprint`,
+        description: count === 1 ? 'Sent to Backlog' : `${ticketKeys.join(', ')} — sent to Backlog`,
+      },
+    )
 
     setOpen(false)
     setSubmenu(null)
   }
 
   const doAddToSprint = (targetSprint: SprintSummary) => {
-    const updateTicket = board.updateTicket || (() => {})
-
     // Get tickets that are NOT already in the target sprint
-    const ticketsToAdd: {
-      ticket: TicketWithRelations
-      fromSprintId: string | null
-      fromSprintName: string | null
-    }[] = []
+    const ticketsToAdd: TicketWithRelations[] = []
     for (const id of selectedIds) {
       const current = columns
         .flatMap((c: ColumnWithTickets) => c.tickets)
         .find((t: TicketWithRelations) => t.id === id)
-      if (current && current.sprintId !== targetSprint.id) {
-        ticketsToAdd.push({
-          ticket: current,
-          fromSprintId: current.sprintId,
-          fromSprintName: current.sprint?.name ?? null,
-        })
-      }
+      if (current && current.sprintId !== targetSprint.id) ticketsToAdd.push(current)
     }
 
     if (ticketsToAdd.length === 0) return
 
-    // Capture original sprint IDs for undo
-    const originalSprintIds = ticketsToAdd.map(({ ticket, fromSprintId, fromSprintName }) => ({
-      ticketId: ticket.id,
-      fromSprintId,
-      fromSprintName,
-    }))
-
     // Get the from label for the toast message
-    const uniqueFromNames = [...new Set(originalSprintIds.map((t) => t.fromSprintName))]
+    const uniqueFromNames = [...new Set(ticketsToAdd.map((t) => t.sprint?.name ?? null))]
     const fromLabel =
       uniqueFromNames.length === 1
         ? (uniqueFromNames[0] ?? 'Backlog')
@@ -657,10 +628,17 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
           ? 'Backlog'
           : 'multiple locations'
 
-    // Optimistic update - add to sprint
-    for (const { ticket } of ticketsToAdd) {
-      updateTicket(projectId, ticket.id, {
+    const ticketKeys = formatTicketIds(
+      columns,
+      ticketsToAdd.map((ticket) => ticket.id),
+    )
+    const count = ticketsToAdd.length
+
+    sendToSection(
+      ticketsToAdd,
+      {
         sprintId: targetSprint.id,
+        name: targetSprint.name,
         sprint: {
           id: targetSprint.id,
           name: targetSprint.name,
@@ -668,52 +646,16 @@ export function TicketContextMenu({ ticket, children, view = 'list' }: MenuProps
           startDate: targetSprint.startDate,
           endDate: targetSprint.endDate,
         },
-      })
-    }
-
-    const ticketKeys = formatTicketIds(
-      columns,
-      ticketsToAdd.map(({ ticket }) => ticket.id),
+      },
+      fromLabel,
+      {
+        title:
+          count === 1
+            ? `${ticketKeys[0]} added to ${targetSprint.name}`
+            : `${count} tickets added to ${targetSprint.name}`,
+        description: count === 1 ? undefined : ticketKeys.join(', '),
+      },
     )
-    const count = ticketsToAdd.length
-
-    // Prepare sprint moves for undo store
-    const moves = originalSprintIds.map(({ ticketId, fromSprintId }) => ({
-      ticketId,
-      fromSprintId,
-      toSprintId: targetSprint.id,
-    }))
-
-    showUndoRedoToast('success', {
-      title:
-        count === 1
-          ? `${ticketKeys[0]} added to ${targetSprint.name}`
-          : `${count} tickets added to ${targetSprint.name}`,
-      description: count === 1 ? undefined : ticketKeys.join(', '),
-      duration: getEffectiveDuration(5000),
-    })
-
-    // Register in undo store
-    const undoState = useUndoStore.getState ? useUndoStore.getState() : undoStore
-    undoState.pushSprintMove(projectId, moves, fromLabel, targetSprint.name)
-
-    // Clear selection after cross-table move (unless user prefers to keep it)
-    if (ticketsToAdd.length > 1 && !useSettingsStore.getState().keepSelectionAfterAction) {
-      selection.clearSelection()
-    }
-    // Persist to API
-    ;(async () => {
-      try {
-        for (const { ticket } of ticketsToAdd) {
-          await updateTicketAPI(projectId, ticket.id, { sprintId: targetSprint.id })
-        }
-        // Invalidate sprint and ticket queries so other views reflect the change
-        queryClient.invalidateQueries({ queryKey: sprintKeys.byProject(projectId) })
-        queryClient.invalidateQueries({ queryKey: ticketQueryKeys.byProject(projectId) })
-      } catch (err) {
-        console.error('Failed to persist sprint addition:', err)
-      }
-    })()
 
     setOpen(false)
     setSubmenu(null)

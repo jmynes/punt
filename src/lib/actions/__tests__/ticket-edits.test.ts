@@ -243,7 +243,10 @@ describe('restoreTicketEdits', () => {
     expect(restore.placesBefore).toBeUndefined()
 
     await restore.persist()
-    expect(vi.mocked(updateTicketAPI).mock.calls).toEqual([[PROJECT_ID, 'b', { title: 'b' }, {}]])
+    // The fields, no position, and (without a token) nothing about history
+    expect(vi.mocked(updateTicketAPI).mock.calls).toEqual([
+      [PROJECT_ID, 'b', { title: 'b' }, {}, undefined],
+    ])
   })
 
   it('sends nothing for a field the server does not store', async () => {
@@ -269,8 +272,32 @@ describe('restoreTicketEdits', () => {
     expect(layout()).toEqual({ todo: ['a', 'b', 'c'], doing: ['x'], done: [] })
     await restore.persist()
     expect(vi.mocked(updateTicketAPI).mock.calls).toEqual([
-      [PROJECT_ID, 'a', { columnId: 'todo' }, { beforeTicketId: 'b' }],
+      [PROJECT_ID, 'a', { columnId: 'todo' }, { beforeTicketId: 'b' }, undefined],
     ])
+  })
+
+  it('persist sends the tokens it is given for a ticket, and hands every answer on', async () => {
+    const before = find('b')
+    const edits = [{ ticketId: 'b', before, after: { ...before, title: 'renamed' } }]
+    useBoardStore.getState().updateTicket(PROJECT_ID, 'b', { title: 'renamed' })
+    const answer = { ...before, _activity: { undoToken: 'next' } }
+    vi.mocked(updateTicketAPI).mockResolvedValue(answer as never)
+    const answers: unknown[] = []
+
+    // Undo: tokens out, nobody listening for answers. The request is sent all the same.
+    await restoreTicketEdits(PROJECT_ID, edits, 'undo').persist({
+      tokensFor: (ticketId) => [`token-of-${ticketId}`],
+    })
+    // Redo: no tokens, the answer is kept
+    await restoreTicketEdits(PROJECT_ID, edits, 'redo').persist({
+      onAnswer: (received) => answers.push(received),
+    })
+
+    expect(vi.mocked(updateTicketAPI).mock.calls.map((call) => call[4])).toEqual([
+      ['token-of-b'],
+      undefined,
+    ])
+    expect(answers).toEqual([answer])
   })
 
   it('redo of a status change is a status change again, and remembers where the ticket was', () => {
@@ -343,7 +370,9 @@ describe('recordTicketEdit', () => {
  * the units tested above (and in undo-parity.db.test.ts).
  */
 describe('wiring', () => {
-  const shortcuts = readFileSync('src/components/keyboard-shortcuts.tsx', 'utf8')
+  // Ctrl+Z / Ctrl+Y: the key handler hands over to the dispatcher
+  const shortcuts = readFileSync('src/lib/actions/undo-dispatch.ts', 'utf8')
+  const keys = readFileSync('src/components/keyboard-shortcuts.tsx', 'utf8')
   const drawer = readFileSync('src/components/tickets/ticket-detail-drawer.tsx', 'utf8')
 
   const undoEntries = readFileSync('src/lib/actions/undo-entries.ts', 'utf8')
@@ -378,18 +407,31 @@ describe('wiring', () => {
     expect(shortcuts).toContain('redoSprintMove(entry)')
   })
 
-  it('a failed undo or redo of these refetches the tickets', () => {
-    expect(shortcuts.match(/\.then\(refetchIfNotSaved\(entry\.projectId\)\)/g)?.length).toBe(6)
+  it('a failed undo or redo of these shows what is stored', () => {
+    expect(
+      shortcuts.match(/return announced\((undo|redo)(Edit|Move|SprintMove)\(entry\)/g)?.length,
+    ).toBe(6)
+    // Fetched and put on the board (show-stored.test.tsx): invalidating the
+    // query alone leaves the failed step on the screen
+    expect(shortcuts).toContain('await showStoredBoard(queryClient, entry.projectId)')
+  })
+
+  it('the key handler does nothing but hand over: no undo logic is left in the component', () => {
+    expect(keys).toContain('void runUndo(queryClient)')
+    expect(keys).toContain('void runRedo(queryClient)')
+    expect(keys).not.toMatch(/popUndo|popRedo|pushRedo|setProcessing/)
   })
 
   it('the drawer registers its edits through recordTicketEdit, with coupled changes', () => {
-    expect(drawer).toContain('recordTicketEdit(projectId, oldTicket, changes)')
+    expect(drawer).toContain('const undoEntry = recordTicketEdit(projectId, oldTicket, changes)')
     expect(drawer).toContain('effectiveTicketChanges(')
     expect(drawer).not.toContain('pushUpdate(')
   })
 
   it('the drawer sends what the user changed, not the coupled change', () => {
-    expect(drawer).toMatch(/ticketId: oldTicket\.id,\s*updates,\s*previousTicket: oldTicket,/)
+    expect(drawer).toMatch(
+      /ticketId: oldTicket\.id,\s*updates,\s*previousTicket: oldTicket,\s*undoEntry,/,
+    )
     expect(drawer).not.toMatch(/updates: changes/)
     // The date a ticket was resolved on is the server's to set
     expect(drawer).not.toMatch(/updates\.resolvedAt\s*=/)

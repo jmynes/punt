@@ -213,8 +213,9 @@ export class DemoDataProvider implements DataProvider {
       ? allUsers.find((u) => u.id === data.reporterId) || DEMO_USER_SUMMARY
       : DEMO_USER_SUMMARY
 
-    // Watchers arrive as ids
-    const { watcherIds, ...ticketData } = data
+    // Watchers arrive as ids. Files are not kept: demo mode has no server to
+    // store them on (an attachment added to a demo ticket is not kept either).
+    const { watcherIds, attachments: _files, ...ticketData } = data
     const watchers = watcherIds ? allUsers.filter((u) => watcherIds.includes(u.id)) : undefined
 
     return demoStorage.createTicket(projectId, data.columnId, {
@@ -384,8 +385,9 @@ export class DemoDataProvider implements DataProvider {
     )
     if (placements.length > 0) {
       const was = new Map(tickets.map((t) => [t.id, t.order]))
-      for (const { id, order } of applyPlacements(tickets, placements)) {
-        if (was.get(id) !== order) demoStorage.updateTicket(projectId, id, { order })
+      for (const { id, columnId, order } of applyPlacements(tickets, placements)) {
+        // A place, not an edit: a ticket the restored one moved past keeps its `updatedAt`
+        if (was.get(id) !== order) demoStorage.setTicketPlace(projectId, id, { columnId, order })
       }
       const placed = new Map(demoStorage.getTickets(projectId).map((t) => [t.id, t]))
       restored.tickets = restored.tickets.map((t) => placed.get(t.id) ?? t)

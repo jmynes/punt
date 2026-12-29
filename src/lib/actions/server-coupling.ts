@@ -5,7 +5,11 @@
  * (`useUpdateTicket`), the two ways a field edit is saved.
  */
 
+import { boardPlaces } from '@/lib/actions/board-places'
+import type { BoardPlaces } from '@/lib/actions/types'
+import { compareTicketRank } from '@/lib/ticket-order'
 import { useBoardStore } from '@/stores/board-store'
+import type { UndoEntry } from '@/stores/undo-store'
 import type { TicketWithRelations } from '@/types'
 
 /** Equal resolutions, or equal moments (a date may arrive as a JSON string). */
@@ -92,5 +96,113 @@ export function applyServerCoupling(
   }
   if (Object.keys(updates).length > 0) {
     useBoardStore.getState().updateTicket(projectId, saved.id, updates)
+  }
+}
+
+/** Where the ticket was and how it was resolved before the request, as the server had it. */
+interface PreviousCoupling {
+  columnId: string
+  /** Its rank among the project's tickets then */
+  order: number
+  resolution: TicketWithRelations['resolution']
+  resolvedAt: string | Date | null
+}
+
+/** The server's answer to an edit, with the ticket's state before it (`_previous`). */
+type SavedEdit = SavedTicket & { _previous?: Partial<PreviousCoupling> | null }
+
+function previousCoupling(saved: SavedEdit): PreviousCoupling | null {
+  const previous = saved._previous
+  if (!previous || typeof previous.columnId !== 'string' || typeof previous.order !== 'number') {
+    return null
+  }
+  return {
+    columnId: previous.columnId,
+    order: previous.order,
+    resolution: previous.resolution ?? null,
+    resolvedAt: previous.resolvedAt ?? null,
+  }
+}
+
+const asDate = (value: string | Date | null | undefined): Date | null =>
+  value == null ? null : new Date(value)
+
+/**
+ * `places` with one ticket where the server had it: in `was.columnId`, at
+ * rank `was.order` among the others (ranks count the project's tickets from
+ * 0), with the resolution it had.
+ */
+function withTicketAt(places: BoardPlaces, ticketId: string, was: PreviousCoupling): BoardPlaces {
+  const copy = boardPlaces(places)
+  let ticket: BoardPlaces[number]['tickets'][number] | undefined
+  for (const column of copy) {
+    const index = column.tickets.findIndex((t) => t.id === ticketId)
+    if (index >= 0) [ticket] = column.tickets.splice(index, 1)
+  }
+  const column = copy.find((c) => c.id === was.columnId)
+  if (!ticket || !column) return places
+
+  // A rank between the tickets that are at its place and just above it
+  const others = copy
+    .flatMap((c) => c.tickets.map((t) => ({ ...t, columnId: c.id })))
+    .sort(compareTicketRank)
+  const index = Math.min(Math.max(Math.trunc(was.order), 0), others.length)
+  const order = index === 0 ? (others[0]?.order ?? 0) - 0.5 : others[index - 1].order + 0.5
+  column.tickets.push({
+    ...ticket,
+    order,
+    resolution: was.resolution,
+    resolvedAt: asDate(was.resolvedAt),
+  })
+  return copy
+}
+
+/**
+ * Make the undo entry of an edit say what the edit did on the server.
+ *
+ * The entry was written from what this tab showed. When the tab was behind
+ * (somebody had moved or resolved the ticket and the tab had not seen it),
+ * the entry's "before" holds a column or a resolution the ticket did not have
+ * when it was edited, and undo would put that back: a ticket resolved from In
+ * Progress would "return" to To Do. The server answers an edit with the
+ * ticket's status and resolution as they were just before (`_previous`): the
+ * entry's "before" and "after" take those and the saved ones, and the places
+ * it remembers get the ticket where it really was.
+ *
+ * Only status and resolution are corrected: they are what the server couples,
+ * and what `applyServerCoupling` corrects on the board.
+ */
+export function correctEditEntry(
+  projectId: string,
+  entry: UndoEntry | undefined,
+  saved: SavedEdit | null,
+): void {
+  if (entry?.action.type !== 'update' || typeof saved?.id !== 'string') return
+  const was = previousCoupling(saved)
+  const edited = entry.action.tickets.find((ticket) => ticket.ticketId === saved.id)
+  if (!was || !edited || typeof saved.columnId !== 'string' || saved.resolution === undefined) {
+    return
+  }
+
+  const tabWasBehind = edited.before.columnId !== was.columnId
+  edited.before = {
+    ...edited.before,
+    columnId: was.columnId,
+    resolution: was.resolution,
+    resolvedAt: asDate(was.resolvedAt),
+  }
+  edited.after = {
+    ...edited.after,
+    columnId: saved.columnId,
+    resolution: saved.resolution,
+    resolvedAt: asDate(saved.resolvedAt),
+  }
+
+  if (was.columnId === saved.columnId) return
+  // The edit moved the ticket: undo returns it to where the server had it
+  if (tabWasBehind || !entry.action.placesBefore) {
+    const places =
+      entry.action.placesBefore ?? boardPlaces(useBoardStore.getState().getColumns(projectId))
+    entry.action.placesBefore = withTicketAt(places, saved.id, was)
   }
 }

@@ -37,6 +37,7 @@ function serverDeletes({ except = [] as string[] } = {}) {
     undoTokens: new Map(
       ids.filter((id) => !except.includes(id)).map((id) => [id, `token-for-${id}`]),
     ),
+    errors: new Map(),
   }))
 }
 
@@ -172,7 +173,12 @@ describe('deleteTickets', () => {
       (_projectId, ids) =>
         new Promise((resolve) => {
           finish = () =>
-            resolve({ succeeded: ids, failed: [], undoTokens: new Map([[ids[0], 'token']]) })
+            resolve({
+              succeeded: ids,
+              failed: [],
+              undoTokens: new Map([[ids[0], 'token']]),
+              errors: new Map(),
+            })
         }),
     )
 

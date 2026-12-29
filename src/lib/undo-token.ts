@@ -45,17 +45,40 @@ const MAX_PAYLOAD_BYTES = 64 * 1024 * 1024
 
 export type UndoTokenKind = 'ticket' | 'activity' | 'attachment'
 
-/** What an `activity` token carries: audit entries one request of the user created. */
+/** One field a change set: its name on the ticket, and its value before and after. */
+export interface ActivityUndoChange {
+  /** The ticket's field (`columnId`, `priority`, ...); `labels` for the label list */
+  field: string
+  from: unknown
+  to: unknown
+}
+
+/**
+ * What an `activity` token carries: the audit entries one request of the user
+ * created, and the change they record. Sent back with the request that
+ * reverts that change, it lets the server delete the entries (`@/lib/activity-undo`).
+ */
 export interface ActivityUndoData {
   ticketId: string
   /** The entries, when the request wrote one (its id is known) */
   activityIds: string[]
   /** The group the entries were written under, when the request wrote several */
   groupId: string | null
+  /**
+   * What the request changed. The entries are deleted only by a request that
+   * puts every one of these fields back from `to` to `from`.
+   */
+  changes: ActivityUndoChange[]
 }
 
-/** Version of `ActivityUndoData`. Raise it when the shape changes. */
-export const ACTIVITY_UNDO_VERSION = 1
+/**
+ * Version of `ActivityUndoData`. Raise it when the shape changes (a test
+ * compares the shape with a recorded one).
+ *
+ * 2: `changes` added. A version 1 token named entries only, and was accepted
+ * by an endpoint that deleted them without reverting anything.
+ */
+export const ACTIVITY_UNDO_VERSION = 2
 
 /** What an `attachment` token carries: the attachment row a delete removed. */
 export interface AttachmentUndoData {

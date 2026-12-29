@@ -24,11 +24,13 @@
 
 import { z } from 'zod'
 import type { Prisma } from '@/generated/prisma/client'
+import { takeBackActivity } from '@/lib/activity-undo'
 import { isApiError } from '@/lib/api-errors'
 import {
   type AgentContext,
   computeTicketChanges,
   createActivityGroupId,
+  type FieldChange,
   logBatchChanges,
   logTicketActivity,
 } from '@/lib/audit'
@@ -50,6 +52,7 @@ import {
 import { lockProject, TICKET_ALLOCATION_TRANSACTION_OPTIONS } from '@/lib/ticket-number'
 import type { TicketPlacement } from '@/lib/ticket-order'
 import { placeTickets } from '@/lib/ticket-positions'
+import type { ActivityUndoData, VerifiedUndoToken } from '@/lib/undo-token'
 import { claimEmbeddedUploads } from '@/lib/upload-access'
 import { type IssueType, type Priority, RESOLUTIONS } from '@/types'
 
@@ -177,6 +180,11 @@ export type UpdateTicketOutcome =
       activityGroupId: string | null
       /** The event the project's open boards were sent */
       eventType: ReturnType<typeof getTicketUpdateEventType>
+      /**
+       * The changes the activity entries record, for the activity undo token
+       * the ticket route answers with (src/lib/activity-undo.ts)
+       */
+      changes: FieldChange[]
     }
   | { invalid: string }
 
@@ -212,13 +220,20 @@ export type UpdateTicketOutcome =
  * @param options.tabId the browser tab that made the request (`X-Tab-Id`); it
  *   already shows the change and skips the event. Leave it out when no tab
  *   changed the ticket itself.
+ * @param options.activityUndoTokens undo: the verified activity tokens of the
+ *   change this request takes back (`verifyActivityUndoTokens`). In the
+ *   transaction they are claimed and, if the request really reverts that
+ *   change, its activity entries are deleted and none are written for the
+ *   reversal (`takeBackActivity`). Only the ticket route passes them: they
+ *   are the signed-in user's own, checked against that user. No other caller
+ *   may (the chat tool, the git hook and the webhook have no undo).
  */
 export async function updateTicket(
   user: TicketEditor | null,
   projectId: string,
   existingTicket: TicketBeforeUpdate,
   data: UpdateTicketData,
-  options: { tabId?: string } = {},
+  options: { tabId?: string; activityUndoTokens?: VerifiedUndoToken<ActivityUndoData>[] } = {},
 ): Promise<UpdateTicketOutcome> {
   const ticketId = existingTicket.id
   // Who the activity entries and the event name; nobody for a webhook
@@ -431,11 +446,23 @@ export async function updateTicket(
   // Everything the request writes, in one transaction: a request that fails
   // part-way leaves nothing behind. Nothing is written before this point.
   const ticketPlacement = placement
+  // The fields whose change this request takes back (undo): no history is
+  // written for those
+  let takenBack = new Set<string>()
   const ticket = await db
     .$transaction(async (tx) => {
       // The project's lock first, as every writer of its tickets takes it
       // (placeTickets), so that two requests cannot wait for each other
       await lockProject(tx, projectId)
+
+      const undone = await takeBackActivity(
+        tx,
+        options.activityUndoTokens ?? [],
+        new Map([
+          [ticketId, { ...dbUpdateData, ...(labelIds !== undefined && { labels: labelIds }) }],
+        ]),
+      )
+      takenBack = undone.get(ticketId) ?? takenBack
 
       if (ticketPlacement) {
         await placeTickets(tx, projectId, [ticketPlacement])
@@ -511,7 +538,9 @@ export async function updateTicket(
     oldSnapshot.labels = oldLabelIds
   }
 
-  const changes = computeTicketChanges(oldSnapshot, auditUpdateData)
+  const changes = computeTicketChanges(oldSnapshot, auditUpdateData).filter(
+    (change) => !takenBack.has(change.field),
+  )
   // Pre-generate groupId for activity tracking (used by undo system)
   const activityGroupId = changes.length > 1 ? createActivityGroupId() : null
   let activityIds: string[] = []
@@ -678,7 +707,7 @@ export async function updateTicket(
     timestamp: Date.now(),
   })
 
-  return { ticket, activityIds, activityGroupId, eventType }
+  return { ticket, activityIds, activityGroupId, eventType, changes }
 }
 
 /**

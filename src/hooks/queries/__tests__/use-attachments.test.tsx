@@ -70,6 +70,16 @@ describe('useTicketAttachments', () => {
     const { result: idle } = renderHook(() => useTicketAttachments(P, ''), { wrapper })
     expect(idle.current.fetchStatus).toBe('idle')
   })
+
+  it('makes no request in demo mode: there is no server to ask', async () => {
+    mockIsDemoMode.mockReturnValue(true)
+
+    const { result } = renderHook(() => useTicketAttachments(P, T), { wrapper })
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(result.current.data).toEqual([])
+    expect(mockApiFetch).not.toHaveBeenCalled()
+  })
 })
 
 describe('useAddAttachments', () => {

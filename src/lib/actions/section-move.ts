@@ -11,17 +11,25 @@
  *     store;
  *   - one undo entry takes it all back: the sprint AND the rank, each row next
  *     to the row it sat by (undo-entries.ts);
- *   - the server gets the sprint of each joining row and one placement that
- *     names the neighbouring row. No position number is sent, and the browser
- *     keeps no order of its own.
+ *   - the server gets one request: the sprint of the joining rows and a
+ *     placement that names the neighbouring row, applied in one transaction.
+ *     No position number is sent, and the browser keeps no order of its own.
  */
 
 import { updateTicketAPI } from '@/hooks/queries/use-tickets'
+import { keepActivityTokens } from '@/lib/actions/activity-tokens'
 import { boardPlaces } from '@/lib/actions/board-places'
+import { changedPositions, copyColumns } from '@/lib/actions/column-restore'
+import { sendPlacements } from '@/lib/actions/placement-request'
+import { rollbackPlaces } from '@/lib/actions/rollback'
 import { rankTicketGroups } from '@/lib/actions/ticket-actions'
+import { lastRegistered } from '@/lib/actions/undo-failure'
+import { isDemoMode } from '@/lib/demo'
+import { demoStorage } from '@/lib/demo/demo-storage'
 import { planSectionDrop, sectionKey } from '@/lib/section-drop'
 import type { TicketPlacement } from '@/lib/ticket-order'
-import { showToast } from '@/lib/toast'
+import { getEffectiveDuration, rawToast, showToast } from '@/lib/toast'
+import { showUndoRedoToast } from '@/lib/undo-toast'
 import { useBoardStore } from '@/stores/board-store'
 import { useUndoStore } from '@/stores/undo-store'
 import type { TicketWithRelations } from '@/types'
@@ -95,8 +103,13 @@ function defaultFromLabel(joining: TicketWithRelations[]): string {
  * updated before this function first waits, so a caller that does not await
  * it sees the move at once.
  *
- * @returns false when the server refused part of it: the ranks were rolled
- *   back, or the tickets it refused are back in their section (a toast says so)
+ * The server gets ONE request (placement-request.ts): the sprint of the
+ * joining rows and the rank of all moved rows change together, with the
+ * sprint history and the activity entries, or nothing changes. When it
+ * refuses, the move is taken back on the board, and only the move (what
+ * arrived meanwhile stays, rollback.ts), and nothing is left to undo.
+ *
+ * @returns false when the server refused: nothing moved (a toast says so)
  */
 export async function landTicketsInSection({
   projectId,
@@ -108,32 +121,34 @@ export async function landTicketsInSection({
 }: LandInSectionParams): Promise<boolean> {
   if (joining.length === 0 && !placement) return true
 
-  const board = useBoardStore.getState()
-  const placesBefore = boardPlaces(board.getColumns(projectId))
-
-  if (joining.length > 0) {
-    board.updateTickets(
-      projectId,
-      joining.map((ticket) => ({
-        ticketId: ticket.id,
-        updates: { sprintId: target.sprintId, sprint: target.sprint ?? null },
-      })),
-    )
+  // A reorder within the section: its own undo entry, a move like the board's
+  if (joining.length === 0) {
+    return placement
+      ? rankTicketGroups({
+          projectId,
+          placements: [placement],
+          tabId,
+          options: { undo: true, rankOnly: true },
+        })
+      : true
   }
 
-  // Optimistic now (rankTicketGroups places the tickets before it first
-  // waits); the request goes out with the sprint changes. A reorder within
-  // the section is its own undo entry, a move like the board's.
-  const ranked = placement
-    ? rankTicketGroups({
-        projectId,
-        placements: [placement],
-        tabId,
-        options: { undo: joining.length === 0, rankOnly: true },
-      })
-    : Promise.resolve(true)
+  const board = useBoardStore.getState()
+  const columnsBefore = copyColumns(board.getColumns(projectId))
+  const placesBefore = boardPlaces(columnsBefore)
 
-  if (joining.length === 0) return ranked
+  // Optimistic: the sprint, then the rank by the shared position rule
+  // (src/lib/ticket-order.ts), so the table shows what the server will store
+  board.updateTickets(
+    projectId,
+    joining.map((ticket) => ({
+      ticketId: ticket.id,
+      updates: { sprintId: target.sprintId, sprint: target.sprint ?? null },
+    })),
+  )
+  if (placement) board.placeTickets(projectId, [placement])
+  const columnsAfter = useBoardStore.getState().getColumns(projectId)
+  const placesAfter = boardPlaces(columnsAfter)
 
   // One entry for the sprint and the rank: undo restores both
   useUndoStore.getState().pushSprintMove(
@@ -146,47 +161,116 @@ export async function landTicketsInSection({
     fromLabel ?? defaultFromLabel(joining),
     target.name,
     false,
-    placement
-      ? {
-          placesBefore,
-          placesAfter: boardPlaces(useBoardStore.getState().getColumns(projectId)),
-          rankedIds: placement.ticketIds,
-        }
-      : undefined,
+    placement ? { placesBefore, placesAfter, rankedIds: placement.ticketIds } : undefined,
   )
-  const entry = useUndoStore.getState().undoStack.at(-1)
+  const entry = lastRegistered()
 
-  const refused: TicketWithRelations[] = []
-  let reason = 'Failed to move tickets'
-  await Promise.all(
-    joining.map(async (ticket) => {
-      try {
-        await updateTicketAPI(projectId, ticket.id, { sprintId: target.sprintId })
-      } catch (error) {
-        refused.push(ticket)
-        if (error instanceof Error && error.message) reason = error.message
-      }
-    }),
-  )
-
-  if (refused.length > 0) {
-    // They did not move: show them where they are
-    useBoardStore.getState().updateTickets(
-      projectId,
-      refused.map((ticket) => ({
-        ticketId: ticket.id,
-        updates: { sprintId: ticket.sprintId, sprint: ticket.sprint },
-      })),
-    )
-    // Nothing moved: there is nothing to undo
-    if (refused.length === joining.length && entry) useUndoStore.getState().discardEntry(entry)
-    showToast.error(
-      refused.length === 1 ? 'Failed to move ticket' : `Failed to move ${refused.length} tickets`,
-      { description: reason },
-    )
+  if (isDemoMode()) {
+    // No server: the demo data takes the sprints and the ranks
+    for (const ticket of joining) {
+      await updateTicketAPI(projectId, ticket.id, { sprintId: target.sprintId })
+    }
+    for (const { ticketId, columnId, order } of changedPositions(columnsBefore, columnsAfter)) {
+      demoStorage.setTicketPlace(projectId, ticketId, { columnId, order })
+    }
+    return true
   }
 
-  return (await ranked) && refused.length === 0
+  // The rows that join without being ranked change sprint only; the ranked
+  // rows all land in the target section (the ones that were in it already
+  // keep their sprint)
+  const ranked = new Set(placement?.ticketIds ?? [])
+  const sprintOnly = joining.filter((ticket) => !ranked.has(ticket.id)).map((ticket) => ticket.id)
+  try {
+    const answer = await sendPlacements(
+      projectId,
+      [
+        ...(sprintOnly.length > 0 ? [{ ticketIds: sprintOnly, sprintId: target.sprintId }] : []),
+        ...(placement ? [{ ...placement, sprintId: target.sprintId }] : []),
+      ],
+      { failure: 'Failed to move tickets', tabId },
+    )
+    // Undo takes the history of the move with it
+    keepActivityTokens(entry, answer)
+    return true
+  } catch (error) {
+    // Nothing moved on the server: take the move back, and only the move
+    const shown = new Map(
+      useBoardStore
+        .getState()
+        .getColumns(projectId)
+        .flatMap((column) => column.tickets.map((ticket) => [ticket.id, ticket] as const)),
+    )
+    useBoardStore.getState().updateTickets(
+      projectId,
+      joining
+        // A row somebody (or the next action) sent elsewhere since is left there
+        .filter((ticket) => (shown.get(ticket.id)?.sprintId ?? null) === target.sprintId)
+        .map((ticket) => ({
+          ticketId: ticket.id,
+          updates: { sprintId: ticket.sprintId, sprint: ticket.sprint },
+        })),
+    )
+    if (placement) {
+      rollbackPlaces(projectId, placesBefore, placesAfter, placement.ticketIds, { rankOnly: true })
+    }
+    // There is nothing to undo
+    if (entry) useUndoStore.getState().discardEntry(entry)
+    showToast.error(
+      joining.length === 1 ? 'Failed to move ticket' : `Failed to move ${joining.length} tickets`,
+      { description: error instanceof Error && error.message ? error.message : undefined },
+    )
+    return false
+  }
+}
+
+export interface SendToSectionParams {
+  projectId: string
+  /** The tickets that change section, as they are before the move */
+  tickets: TicketWithRelations[]
+  target: SectionTarget
+  fromLabel?: string
+  /** What to tell the user at once; taken back when the server refuses */
+  toast: { title: string; description?: string }
+  tabId: string
+}
+
+/**
+ * Tickets sent to a sprint or to the backlog without a position (context
+ * menu: Add to sprint, Remove from sprint). They keep their ranks.
+ *
+ * The board and the undo stack are updated and the move is announced before
+ * this returns. One request changes every ticket or none: when the server
+ * refuses, the tickets are shown where they are, the announcement is taken
+ * back and nothing is left to undo.
+ *
+ * @returns a promise of whether the server saved the move
+ */
+export function sendTicketsToSection({
+  projectId,
+  tickets,
+  target,
+  fromLabel,
+  toast,
+  tabId,
+}: SendToSectionParams): Promise<boolean> {
+  const saved = landTicketsInSection({
+    projectId,
+    joining: tickets,
+    placement: null,
+    target,
+    fromLabel,
+    tabId,
+  })
+  const toastId = showUndoRedoToast('success', {
+    title: toast.title,
+    description: toast.description,
+    duration: getEffectiveDuration(5000),
+  })
+  return saved.then((ok) => {
+    if (!ok) rawToast.dismiss(toastId)
+    return ok
+  })
 }
 
 export interface DropInSectionParams {
