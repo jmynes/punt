@@ -10,6 +10,8 @@ The MCP server enables AI assistants like Claude to manage tickets, projects, sp
 - **Per-user authentication**: Each user generates their own API key
 - **Consistent permissions**: MCP requests use the same authorization as the web UI
 
+Every tool goes through the API: the server has no database client and needs no `DATABASE_URL`, so it works against a PUNT on another machine with nothing but the URL and a key.
+
 ## Quick Start
 
 ```bash
@@ -63,6 +65,8 @@ The member tools call the API with the configured key, so the server decides wha
 - `list_members` shows name, username and role. The email column appears only with a system admin's key.
 - `add_member` takes the person's **exact username or exact email address**. A name that cannot be added gets one fixed answer whether or not such an account exists, and wrong guesses are rate limited (10 per 15 minutes per user). With a system admin's key a display name also works, because that key can read the list of all users.
 - `remove_member` and `change_member_role` look the person up among the project's members (name or username).
+- `create_ticket` and `update_ticket` look an assignee or reporter up among the project's members (name or username), so they work with any member's key. Only a member of the project can be named.
+- `whoami` lists the projects the key's user is a member of, with the role in each.
 - `list_users` needs a system admin's key. `get_user` looks up anyone with a system admin's key, and only the key's own user (by username) otherwise.
 
 ### Attachments and uploaded files

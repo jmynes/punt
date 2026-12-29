@@ -56,6 +56,12 @@ async function storedFile(): Promise<string> {
   const filename = `evidence-170000000000${fileCount++}-abc123.png`
   const storage = getFileStorage()
   await storage.writeFile(storage.join(process.cwd(), 'public', 'uploads', filename), CONTENT)
+  // As POST /api/upload leaves it: recorded for the project
+  await db.upload.upsert({
+    where: { path: filename },
+    create: { path: filename, projectId: fixture.projectId },
+    update: { projectId: fixture.projectId },
+  })
   return filename
 }
 
@@ -126,6 +132,7 @@ afterEach(() => {
 })
 
 afterAll(async () => {
+  await db.upload.deleteMany({ where: { path: { startsWith: 'evidence-170000000000' } } })
   await fixture.cleanup()
 })
 

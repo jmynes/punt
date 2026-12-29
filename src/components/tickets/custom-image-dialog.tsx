@@ -21,6 +21,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { apiFetch } from '@/lib/base-path'
+import { displayImageUrl, parseImageUrl } from '@/lib/image-url'
 import { cn } from '@/lib/utils'
 
 /**
@@ -119,13 +120,15 @@ export function CustomImageDialog() {
   )
 
   const handleSubmit = useCallback(() => {
-    if (!src.trim()) {
-      setUploadError('Please provide an image URL or upload a file')
+    // An http(s) address, or the relative URL of a file uploaded here
+    const parsed = parseImageUrl(src)
+    if (!parsed.ok) {
+      setUploadError(parsed.error)
       return
     }
 
     const imageParams = {
-      src: src.trim(),
+      src: parsed.src,
       altText: alt.trim() || undefined,
       title: title.trim() || undefined,
     }
@@ -234,11 +237,19 @@ export function CustomImageDialog() {
               </Label>
               <div className="relative">
                 <Link2 className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
+                {/* Not type="url": the browser would refuse the relative URL
+                    of a file uploaded above. parseImageUrl decides. */}
                 <Input
                   id="image-url"
-                  type="url"
+                  type="text"
+                  inputMode="url"
+                  autoComplete="off"
+                  spellCheck={false}
                   value={src}
-                  onChange={(e) => setSrc(e.target.value)}
+                  onChange={(e) => {
+                    setSrc(e.target.value)
+                    setUploadError(null)
+                  }}
                   placeholder="https://example.com/image.jpg"
                   className="pl-9 bg-zinc-800 border-zinc-700 text-zinc-100 focus:border-amber-500"
                 />
@@ -288,7 +299,7 @@ export function CustomImageDialog() {
                 <Label className="text-zinc-300">Preview</Label>
                 <div className="rounded-lg border border-zinc-700 bg-zinc-800 p-4 flex items-center justify-center">
                   <img
-                    src={src}
+                    src={displayImageUrl(src.trim())}
                     alt={alt || 'Preview'}
                     className="max-h-48 max-w-full rounded object-contain"
                     onError={() => setUploadError('Invalid image URL')}

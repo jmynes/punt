@@ -26,6 +26,9 @@ vi.mock('@/lib/toast', () => ({
   showToast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
 }))
 vi.mock('@/hooks/use-realtime', () => ({ getTabId: () => 'tab-1' }))
+vi.mock('@/hooks/use-current-user', () => ({
+  useCurrentUser: () => ({ id: 'viewer', username: 'viewer', name: 'Viewer' }),
+}))
 
 // The user picker (cmdk) measures and scrolls its list; jsdom does neither
 vi.stubGlobal(
@@ -82,6 +85,10 @@ beforeEach(() => {
     if (init?.method === 'POST') return addAnswer()
     if (url.includes('/available-users')) return json(available)
     if (url.endsWith('/roles')) return json(roles)
+    // The person adding members is the project's Owner
+    if (url.endsWith('/my-permissions')) {
+      return json({ permissions: [], role: roles[0], overrides: [], isSystemAdmin: false })
+    }
     return json({})
   })
 })

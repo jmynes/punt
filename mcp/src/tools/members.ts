@@ -57,6 +57,24 @@ export function findMember(
   return { error: `No member of the project matches "${identifier}"` }
 }
 
+/**
+ * The user id of the project member a ticket's assignee or reporter is named
+ * by. A ticket can only be given to a member of its project, and every member
+ * may read the member list, so this works for any key (the list of every
+ * account is for system admins).
+ */
+export async function resolveMemberUserId(
+  projectKey: string,
+  identifier: string,
+): Promise<{ userId: string; error?: never } | { userId?: never; error: string }> {
+  const members = await listMembers(projectKey.toUpperCase())
+  if (members.error) return { error: members.error }
+
+  const found = findMember(members.data ?? [], identifier)
+  if (found.error !== undefined) return { error: found.error }
+  return { userId: found.member.userId }
+}
+
 function findRole(roles: RoleData[], name: string): RoleData | undefined {
   return roles.find((r) => r.name.toLowerCase() === name.toLowerCase())
 }

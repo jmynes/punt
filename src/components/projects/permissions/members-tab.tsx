@@ -44,10 +44,16 @@ import { useProjectRoles } from '@/hooks/queries/use-roles'
 import { useAdminUndo, useAdminUndoShortcuts } from '@/hooks/use-admin-undo'
 import { useCurrentUser } from '@/hooks/use-current-user'
 import { useMemberRoleChange } from '@/hooks/use-member-role-change'
-import { useHasPermission, useIsSystemAdmin, useMyRealPermissions } from '@/hooks/use-permissions'
+import {
+  useHasPermission,
+  useIsSystemAdmin,
+  useMyRealPermissions,
+  useRoleAssigner,
+} from '@/hooks/use-permissions'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { PERMISSIONS } from '@/lib/permissions'
+import { assignableRoles, canAssignRolePosition } from '@/lib/permissions/role-rank'
 import { showToast } from '@/lib/toast'
 import { cn, getAvatarColor } from '@/lib/utils'
 import {
@@ -79,6 +85,19 @@ export function MembersTab({ projectId, projectKey }: MembersTabProps) {
   const { pushMemberRemove, pushBulkMemberRoleChange } = useAdminUndoStore()
 
   const canManageMembers = useHasPermission(projectId, PERMISSIONS.MEMBERS_MANAGE)
+
+  // Rank: a member can be managed, and a role handed out, only by someone
+  // whose own role ranks above it (the server enforces the same rule)
+  const assigner = useRoleAssigner(projectId)
+  const offeredRoles = useMemo(
+    () => (assigner ? assignableRoles(roles ?? [], assigner) : []),
+    [roles, assigner],
+  )
+  const outranks = useCallback(
+    (member: ProjectMemberWithRole) =>
+      assigner !== undefined && canAssignRolePosition(assigner, member.role.position),
+    [assigner],
+  )
 
   // Role simulation
   const { startMemberSimulation } = useRoleSimulationStore()
@@ -145,16 +164,19 @@ export function MembersTab({ projectId, projectKey }: MembersTabProps) {
   const currentMember = filteredMembers.find((m) => m.userId === currentUser?.id)
   const otherMembers = filteredMembers.filter((m) => m.userId !== currentUser?.id)
 
+  // Only members this user outranks can be selected for a bulk change
+  const selectableMembers = otherMembers.filter(outranks)
+
   // Selection helpers
   const allOthersSelected =
-    otherMembers.length > 0 && otherMembers.every((m) => selectedIds.has(m.id))
+    selectableMembers.length > 0 && selectableMembers.every((m) => selectedIds.has(m.id))
   const someSelected = selectedIds.size > 0
 
   const handleSelect = useCallback(
     (memberId: string, shiftKey: boolean) => {
       // Shift-click range selection
-      if (shiftKey && lastSelectedId && otherMembers.length > 0) {
-        const memberIds = otherMembers.map((m) => m.id)
+      if (shiftKey && lastSelectedId && selectableMembers.length > 0) {
+        const memberIds = selectableMembers.map((m) => m.id)
         const lastIndex = memberIds.indexOf(lastSelectedId)
         const currentIndex = memberIds.indexOf(memberId)
 
@@ -191,11 +213,11 @@ export function MembersTab({ projectId, projectKey }: MembersTabProps) {
       })
       setLastSelectedId(memberId)
     },
-    [lastSelectedId, otherMembers],
+    [lastSelectedId, selectableMembers],
   )
 
   const selectAll = () => {
-    setSelectedIds(new Set(otherMembers.map((m) => m.id)))
+    setSelectedIds(new Set(selectableMembers.map((m) => m.id)))
   }
 
   const selectNone = () => {
@@ -414,7 +436,7 @@ export function MembersTab({ projectId, projectKey }: MembersTabProps) {
       )}
 
       {/* Select All Row */}
-      {canManageMembers && otherMembers.length > 0 && (
+      {canManageMembers && selectableMembers.length > 0 && (
         <div className="flex items-center gap-3 px-1">
           <button
             type="button"
@@ -449,7 +471,15 @@ export function MembersTab({ projectId, projectKey }: MembersTabProps) {
           <>
             <MemberCard
               member={currentMember}
-              roles={roles || []}
+              // Your own role can only be lowered: the current one, and those below
+              roles={[
+                ...(roles ?? []).filter(
+                  (role) =>
+                    role.id === currentMember.roleId &&
+                    !offeredRoles.some((offered) => offered.id === role.id),
+                ),
+                ...offeredRoles,
+              ]}
               isCurrentUser={true}
               isSelected={selectedIds.has(currentMember.id)}
               canSelect={canManageMembers === true}
@@ -488,11 +518,11 @@ export function MembersTab({ projectId, projectKey }: MembersTabProps) {
           <MemberCard
             key={member.id}
             member={member}
-            roles={roles || []}
+            roles={offeredRoles}
             isCurrentUser={false}
             isSelected={selectedIds.has(member.id)}
-            canSelect={canManageMembers === true}
-            canChangeRole={canManageMembers === true}
+            canSelect={canManageMembers === true && outranks(member)}
+            canChangeRole={canManageMembers === true && outranks(member)}
             onSelect={(shiftKey) => handleSelect(member.id, shiftKey)}
             onRoleChange={(roleId) => handleRoleChange(member.id, roleId)}
             onRemove={() => setRemovingMember(member)}
@@ -535,7 +565,7 @@ export function MembersTab({ projectId, projectKey }: MembersTabProps) {
                   <SelectValue placeholder={isChangingRole ? 'Updating...' : 'Select...'} />
                 </SelectTrigger>
                 <SelectContent>
-                  {roles?.map((role) => (
+                  {offeredRoles.map((role) => (
                     <SelectItem key={role.id} value={role.id}>
                       <div className="flex items-center gap-2">
                         <div

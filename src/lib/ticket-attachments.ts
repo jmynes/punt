@@ -30,6 +30,7 @@ import {
   storedUploadUrl,
 } from '@/lib/stored-uploads'
 import { getSystemSettings } from '@/lib/system-settings'
+import { claimUploadsToAttach } from '@/lib/upload-access'
 
 /**
  * A file to attach: the name POST /api/upload stored it under. Clients send
@@ -117,8 +118,10 @@ export async function resolveUploads(
  * Attach resolved files to a ticket, inside the caller's transaction: all of
  * them, or (by throwing) none, and nothing else of that transaction either.
  *
- * @throws ApiError (400) when a file is already an attachment, of this or
- *         another ticket, or the ticket would hold more than it may
+ * @throws ApiError (400) when a file is not one the uploader may attach to a
+ *         ticket of this project (`claimUploadsToAttach`), is already an
+ *         attachment, of this or another ticket, or the ticket would hold
+ *         more than it may
  */
 export async function attachUploads(
   tx: Prisma.TransactionClient,
@@ -132,6 +135,20 @@ export async function attachUploads(
     tx,
     ticketId,
     files.map((file) => file.filename),
+  )
+
+  // Only files of the ticket's project, or the uploader's own without a
+  // project (which become that project's). First, so that nothing below
+  // answers for a file the caller cannot see.
+  const { projectId } = await tx.ticket.findUniqueOrThrow({
+    where: { id: ticketId },
+    select: { projectId: true },
+  })
+  await claimUploadsToAttach(
+    tx,
+    files.map((file) => file.filename),
+    uploaderId,
+    projectId,
   )
 
   const attached =

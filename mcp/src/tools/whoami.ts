@@ -1,8 +1,51 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { getMe, unwrapData } from '../api-client.js'
+import {
+  getMe,
+  getUserProfile,
+  listProjects,
+  listUsers,
+  type MeData,
+  unwrapData,
+} from '../api-client.js'
 import { resolveApiUrl } from '../credentials.js'
-import { db } from '../db.js'
 import { errorResponse, escapeMarkdown, safeTableCell, textResponse } from '../utils.js'
+
+interface Membership {
+  project: { key: string; name: string }
+  role: { name: string }
+}
+
+/**
+ * The projects the key's user is a member of, with their role in each, as the
+ * API reports them.
+ *
+ * For most keys that is the project list. A system admin's project list is
+ * every project (with the role "admin" for all of them), so theirs comes from
+ * their own profile, found through the account list only they can read.
+ */
+async function listMemberships(
+  me: MeData,
+): Promise<{ memberships: Membership[] } | { error: string }> {
+  if (!me.isSystemAdmin) {
+    const projects = await listProjects()
+    if (projects.error) return { error: projects.error }
+    return {
+      memberships: (projects.data ?? []).map((project) => ({
+        project: { key: project.key, name: project.name },
+        role: { name: project.role ?? '-' },
+      })),
+    }
+  }
+
+  const users = await listUsers()
+  if (users.error) return { error: users.error }
+  const username = users.data?.find((user) => user.id === me.id)?.username
+  if (!username) return { error: 'Could not find the account this API key belongs to' }
+
+  const profile = await getUserProfile(username)
+  if (profile.error) return { error: profile.error }
+  return { memberships: profile.data?.projects ?? [] }
+}
 
 export function registerWhoamiTools(server: McpServer) {
   server.tool(
@@ -18,15 +61,11 @@ export function registerWhoamiTools(server: McpServer) {
 
       const me = unwrapData(meResult)
 
-      // Fetch project memberships with roles from the database
-      const memberships = await db.projectMember.findMany({
-        where: { userId: me.id },
-        select: {
-          project: { select: { key: true, name: true } },
-          role: { select: { name: true } },
-        },
-        orderBy: { project: { name: 'asc' } },
-      })
+      const membershipsResult = await listMemberships(me)
+      if ('error' in membershipsResult) {
+        return errorResponse(membershipsResult.error)
+      }
+      const memberships = membershipsResult.memberships
 
       const lines: string[] = []
       lines.push(`# ${escapeMarkdown(me.name)}`)

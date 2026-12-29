@@ -323,7 +323,7 @@ export function DatabaseSettings() {
                     {
                       id: 'attachments',
                       icon: Paperclip,
-                      label: 'Ticket attachments',
+                      label: 'Attachments and embedded images',
                       checked: includeAttachments,
                       onChange: setIncludeAttachments,
                     },

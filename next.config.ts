@@ -66,6 +66,10 @@ const nextConfig: NextConfig = {
     }
   },
   async headers() {
+    // Uploaded files may be framed by the app itself: the attachment preview
+    // shows a PDF in an <object>, which a browser treats like a frame, so
+    // DENY would leave it blank. Still never by another site.
+    const framedByTheAppOnly = [{ key: 'X-Frame-Options', value: 'SAMEORIGIN' }]
     return [
       {
         source: '/(.*)',
@@ -75,6 +79,11 @@ const nextConfig: NextConfig = {
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
         ],
       },
+      // After the rule for every path: for the same header the last match
+      // wins. Both the public address of a file and the route it is rewritten
+      // to (see rewrites above).
+      { source: '/uploads/:path*', headers: framedByTheAppOnly },
+      { source: '/api/uploads/:path*', headers: framedByTheAppOnly },
     ]
   },
 }

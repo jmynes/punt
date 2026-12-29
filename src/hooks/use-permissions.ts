@@ -6,6 +6,7 @@ import { apiFetch } from '@/lib/base-path'
 import { DEMO_ROLE, isDemoMode } from '@/lib/demo'
 import { HttpError } from '@/lib/http-error'
 import { ALL_PERMISSIONS } from '@/lib/permissions/constants'
+import type { RoleAssigner } from '@/lib/permissions/role-rank'
 import { areServerIds } from '@/lib/temp-id'
 import { useRoleSimulationStore } from '@/stores/role-simulation-store'
 import type { Permission, RoleSummary } from '@/types'
@@ -113,6 +114,26 @@ export function useMyRealPermissions(projectId: string) {
     enabled: areServerIds(projectId) && !!user,
     staleTime: 1000 * 60,
   })
+}
+
+/**
+ * The current user as far as role rank is concerned: what the role pickers
+ * need to offer only the roles this user may assign (`assignableRoles` in
+ * `@/lib/permissions/role-rank`, the rule the server enforces).
+ * Undefined while loading. Respects role simulation when active.
+ */
+export function useRoleAssigner(projectId: string): RoleAssigner | undefined {
+  const { data } = useMyPermissions(projectId)
+  const isSystemAdmin = data?.isSystemAdmin
+  const rolePosition = data?.role?.position
+
+  return useMemo(
+    () =>
+      isSystemAdmin === undefined
+        ? undefined
+        : { isSystemAdmin, rolePosition: rolePosition ?? null },
+    [isSystemAdmin, rolePosition],
+  )
 }
 
 /**

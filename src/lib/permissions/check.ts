@@ -7,6 +7,7 @@
 
 import { db } from '@/lib/db'
 import { ALL_PERMISSIONS, type Permission, parsePermissions } from './constants'
+import { canAssignRolePosition } from './role-rank'
 
 // Type for membership with role data
 export interface MembershipWithRole {
@@ -217,8 +218,10 @@ export async function canManageMember(
 }
 
 /**
- * Check if a user can assign a specific role to members.
- * Users can only assign roles of lower rank than their own.
+ * Check if a user can assign a specific role to members: when adding a member
+ * and when changing a member's role. Needs `members.manage`, and the role must
+ * rank strictly below the user's own (see `role-rank.ts`); a system admin can
+ * assign any role.
  */
 export async function canAssignRole(
   actorUserId: string,
@@ -254,5 +257,8 @@ export async function canAssignRole(
   }
 
   // Can only assign roles of lower rank (higher position number)
-  return actorMembership.role.position < targetRole.position
+  return canAssignRolePosition(
+    { isSystemAdmin: false, rolePosition: actorMembership.role.position },
+    targetRole.position,
+  )
 }

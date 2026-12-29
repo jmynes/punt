@@ -53,6 +53,7 @@ import { lockProject, TICKET_ALLOCATION_TRANSACTION_OPTIONS } from '@/lib/ticket
 import type { TicketPlacement } from '@/lib/ticket-order'
 import { placeTickets } from '@/lib/ticket-positions'
 import type { ActivityUndoData, VerifiedUndoToken } from '@/lib/undo-token'
+import { claimEmbeddedUploads } from '@/lib/upload-access'
 import { type IssueType, type Priority, RESOLUTIONS } from '@/types'
 
 export const updateTicketSchema = z.object({
@@ -482,6 +483,9 @@ export async function updateTicket(
 
       // Track sprint history when sprintId changes
       await trackSprintChange(ticketId, existingTicket.sprintId, newSprintId, tx)
+
+      // A file the editor uploaded without a project and embeds in the description becomes this project's
+      if (user) await claimEmbeddedUploads(tx, data.description, user.id, projectId)
 
       return tx.ticket.update({
         where: { id: ticketId },

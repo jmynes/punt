@@ -75,7 +75,7 @@ In most cases, `.env` is all you need.
 
 ### Prisma 7 notes
 
-- **Driver adapter.** Prisma 7 has no built-in database driver. `createPrismaClient()` in `src/lib/prisma-client.ts` builds the client with the node-postgres adapter (`@prisma/adapter-pg`); the app, the MCP server and all scripts use it. Do not call `new PrismaClient()` directly.
+- **Driver adapter.** Prisma 7 has no built-in database driver. `createPrismaClient()` in `src/lib/prisma-client.ts` builds the client with the node-postgres adapter (`@prisma/adapter-pg`); the app and all scripts use it (the MCP server has no database client: it calls the API). Do not call `new PrismaClient()` directly.
 - **Imports.** Import from `@/generated/prisma/client`. There is no index file.
 - **`.env` is not loaded by Prisma.** Next.js and Vitest load it for the app and tests, and `prisma.config.ts` loads it for the CLI. A standalone script must start with `import 'dotenv/config'`.
 - **Bare `prisma db push` does not regenerate the client.** `pnpm db:push` and `pnpm db:migrate` run `prisma generate` for you; if you call the Prisma CLI directly, run `pnpm db:generate` afterwards.

@@ -8,13 +8,17 @@ vi.mock('@/lib/auth-helpers', () => ({
   requireProjectByKey: vi.fn(async (k: string) => k),
   requireMembership: vi.fn().mockResolvedValue(undefined),
 }))
-vi.mock('@/lib/db', () => ({
-  db: {
+vi.mock('@/lib/db', () => {
+  const db = {
     ticket: { findFirst: vi.fn() },
     comment: { create: vi.fn(), findMany: vi.fn() },
     agent: { findMany: vi.fn() },
-  },
-}))
+    // The comment is saved in a transaction, with the files it embeds
+    upload: { updateMany: vi.fn(async () => ({ count: 0 })) },
+    $transaction: vi.fn(async (run: (tx: unknown) => unknown) => run(db)),
+  }
+  return { db }
+})
 vi.mock('@/lib/events', () => ({ projectEvents: { emitTicketEvent: vi.fn() } }))
 vi.mock('@/lib/prisma-selects', () => ({ USER_SELECT_SUMMARY: {} }))
 

@@ -40,6 +40,8 @@ vi.mock('@/hooks/use-permissions', async (importOriginal) => ({
   useIsSystemAdmin: () => true,
   useMyRealPermissions: () => ({ data: undefined }),
   useMyPermissions: () => ({ permissions: [], isLoading: false }),
+  // The viewer is a system admin: every role can be assigned
+  useRoleAssigner: () => ({ isSystemAdmin: true, rolePosition: null }),
 }))
 vi.mock('next/navigation', () => ({
   useParams: () => ({ username: 'bob' }),
