@@ -43,8 +43,9 @@ updates:
           - "patch"
     ignore:
       # lexical must match the version @mdxeditor/editor depends on (^0.48.0 for
-      # mdxeditor 4.6.x) — a second copy causes dual-version type conflicts. Bump
-      # lexical together with mdxeditor, never on its own.
+      # mdxeditor 4.6.x, ^0.54.0 for 5.x) — a second copy causes dual-version
+      # type conflicts. Bump lexical together with mdxeditor, never on its own:
+      # Dependabot's pull request for @mdxeditor/editor is the signal to do so.
       - dependency-name: "lexical"
       - dependency-name: "@lexical/*"
       # Prisma 8 is a rewrite with a different query API, not a routine bump
