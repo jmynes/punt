@@ -23,6 +23,7 @@ import {
 } from 'lucide-react'
 import type * as React from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { DeletedUserAvatar, DeletedUserName } from '@/components/common/deleted-user'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -1370,6 +1371,19 @@ export function TicketDetailDrawer({ ticket, projectKey, onClose }: TicketDetail
                     showAssignToMe={false}
                     allowUnassigned={false}
                   />
+                  {/* Who reported it, when that account was deleted and nobody took over */}
+                  {!ticket.creator && !tempCreatorId && ticket.deletedCreator && (
+                    <div
+                      className="flex items-center gap-2 mt-1 h-8 px-2 rounded-md bg-zinc-800/50 border border-zinc-700/50"
+                      data-testid="deleted-reporter"
+                    >
+                      <DeletedUserAvatar
+                        user={ticket.deletedCreator}
+                        className="h-[18px] w-[18px]"
+                      />
+                      <DeletedUserName user={ticket.deletedCreator} className="truncate text-xs" />
+                    </div>
+                  )}
                   {/* Show agent attribution - prefer live agent data, fall back to snapshot */}
                   {(ticket.createdByAgent || ticket.createdByAgentName) && (
                     <div className="flex items-center gap-2 mt-1 h-8 px-2 rounded-md bg-zinc-800/50 border border-zinc-700/50">

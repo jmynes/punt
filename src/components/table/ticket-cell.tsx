@@ -4,6 +4,7 @@ import { format, isBefore, isToday } from 'date-fns'
 import { Ban, CircleCheck, Eye, User } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { AgentIdenticon } from '@/components/common'
+import { DeletedUserAvatar, DeletedUserName } from '@/components/common/deleted-user'
 import { InlineCodeText } from '@/components/common/inline-code'
 import { PriorityBadge } from '@/components/common/priority-badge'
 import { ResolutionBadge } from '@/components/common/resolution-badge'
@@ -107,6 +108,11 @@ export function TicketCell({ column, ticket, projectKey, getStatusName }: Ticket
                 </AvatarFallback>
               </Avatar>
               <span className="truncate text-sm">{ticket.creator.name}</span>
+            </>
+          ) : ticket.deletedCreator ? (
+            <>
+              <DeletedUserAvatar user={ticket.deletedCreator} className="h-5 w-5" />
+              <DeletedUserName user={ticket.deletedCreator} className="truncate text-sm" />
             </>
           ) : (
             <span className="truncate text-sm text-zinc-500">Unknown</span>
