@@ -4,6 +4,7 @@ import { formatDistanceToNow } from 'date-fns'
 import { Bot, Check, Pencil, Trash2, X } from 'lucide-react'
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { AgentVia } from '@/components/common/agent-via'
+import { DeletedUserAvatar, DeletedUserName } from '@/components/common/deleted-user'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -194,23 +195,39 @@ export const CommentsSection = forwardRef<CommentsSectionRef, CommentsSectionPro
           <div className="space-y-4">
             {comments.map((comment) => (
               <div key={comment.id} className="flex gap-3">
-                <Avatar className="h-8 w-8 shrink-0">
-                  {comment.author.avatar ? (
-                    <AvatarImage src={comment.author.avatar} alt={comment.author.name} />
-                  ) : null}
-                  <AvatarFallback
-                    className={cn(
-                      'text-xs font-medium text-white',
-                      getAvatarColor(comment.author.username),
-                    )}
-                  >
-                    {getInitials(comment.author.name)}
-                  </AvatarFallback>
-                </Avatar>
+                {comment.author ? (
+                  <Avatar className="h-8 w-8 shrink-0">
+                    {comment.author.avatar ? (
+                      <AvatarImage src={comment.author.avatar} alt={comment.author.name} />
+                    ) : null}
+                    <AvatarFallback
+                      className={cn(
+                        'text-xs font-medium text-white',
+                        getAvatarColor(comment.author.username),
+                      )}
+                    >
+                      {getInitials(comment.author.name)}
+                    </AvatarFallback>
+                  </Avatar>
+                ) : (
+                  <DeletedUserAvatar
+                    user={comment.deletedAuthor ?? { name: null }}
+                    className="h-8 w-8 shrink-0"
+                  />
+                )}
 
                 <div className="group relative flex-1 min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="text-sm font-medium text-zinc-200">{comment.author.name}</span>
+                    {comment.author ? (
+                      <span className="text-sm font-medium text-zinc-200">
+                        {comment.author.name}
+                      </span>
+                    ) : (
+                      <DeletedUserName
+                        user={comment.deletedAuthor ?? { name: null }}
+                        className="text-sm font-medium"
+                      />
+                    )}
                     <AgentVia agent={comment.agent} className="text-xs" />
                     <span className="text-xs text-zinc-500">
                       {formatDistanceToNow(new Date(comment.createdAt), { addSuffix: true })}

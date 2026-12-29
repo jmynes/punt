@@ -37,6 +37,8 @@ async function deleteUser(query = '', username = TARGET_USERNAME) {
 
 async function cleanup() {
   await db.user.deleteMany({ where: { id: { in: [ACTOR_ID, TARGET_ID] } } })
+  // And the records of the accounts a test deleted: the ids are used again
+  await db.deletedUser.deleteMany({ where: { id: { in: [ACTOR_ID, TARGET_ID] } } })
 }
 
 // The shared test database can be slow when other suites run next to this one

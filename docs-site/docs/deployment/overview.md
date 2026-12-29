@@ -389,6 +389,35 @@ tar -czhf uploads-backup.tar.gz /path/to/punt/public/uploads/
 Things an existing installation has to do, or will notice, after updating.
 Run `pnpm db:push` after every update; it only adds what is missing.
 
+### Deleted users keep their name on what they wrote
+
+**Run `pnpm db:push`.** It adds one table (`DeletedUser`) and five nullable
+columns, and lets a comment exist without an author. Nothing is changed or
+removed and it does not ask for confirmation.
+
+What changes:
+
+- **Deleting an account no longer deletes that user's comments.** Comments,
+  reported tickets and activity entries stay and show the name the user had,
+  marked as a deleted user, to everybody who can see the content.
+- **A record of each deleted account is kept**: name, username, email address,
+  the dates the account was created and deleted, and who deleted it. Only
+  system administrators can see it (Admin > Users > Deleted accounts). An
+  administrator can erase a record, after which the content names nobody. See
+  [Deleted Accounts](/user-guide/admin#deleted-accounts). If your privacy
+  policy promises that deleting an account removes all personal data, update
+  it or erase the records.
+- Accounts deleted before this update are gone: there is nothing to restore
+  or backfill, and their old activity entries keep showing "System".
+- Backups made from now on contain the records. Older backups import as
+  before.
+- An "Undo" of a deleted ticket or a removed attachment that was offered
+  before the update can no longer be used after it (the message says it was
+  made by an earlier version). Nothing else about them changes.
+- API clients: a comment's `author` and `authorId` can now be `null`; see
+  `deletedAuthor`, `deletedUser` and `deletedCreator` in the
+  [API reference](/api-reference/admin#deleted-accounts).
+
 ### Private uploads, signed webhooks, no user directory for project owners
 
 **Run `pnpm db:push`.** It adds a table and two columns (nothing is changed or

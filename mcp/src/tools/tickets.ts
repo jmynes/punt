@@ -1112,7 +1112,7 @@ export function registerTicketTools(server: McpServer) {
 
       const comment = unwrapData(result)
       return textResponse(
-        `Added comment to **${key}** by ${escapeMarkdown(comment.author.name)}:\n\n${escapeMarkdown(truncate(content, 200))}`,
+        `Added comment to **${key}** by ${escapeMarkdown(comment.author?.name ?? 'Unknown')}:\n\n${escapeMarkdown(truncate(content, 200))}`,
       )
     },
   )

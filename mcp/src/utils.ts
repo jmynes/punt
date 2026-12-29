@@ -37,18 +37,32 @@ export function escapeMarkdown(text: string): string {
 }
 
 /**
+ * A deleted user in plain text: the name they had with "(deleted user)", or
+ * "Deleted user" once an administrator erased the record of the account.
+ */
+export function formatDeletedUser(user: { name: string | null }): string {
+  return user.name ? `${escapeMarkdown(user.name)} (deleted user)` : 'Deleted user'
+}
+
+/**
  * Format who wrote a comment for display in a heading.
  * A comment written through an agent's API key names the agent as well as the
  * accountable user. System comments recorded before agent attribution existed
  * fall back to their source tag (e.g. "mcp").
  */
 export function formatCommentAuthor(comment: {
-  author: { name: string }
+  author: { name: string } | null
+  /** The author by name, when their account was deleted since. */
+  deletedAuthor?: { name: string | null } | null
   isSystemGenerated: boolean
   source: string | null
   agent?: { id: string | null; name: string } | null
 }): string {
-  const author = escapeMarkdown(comment.author.name)
+  const author = comment.author
+    ? escapeMarkdown(comment.author.name)
+    : comment.deletedAuthor
+      ? formatDeletedUser(comment.deletedAuthor)
+      : 'System'
   if (comment.agent) {
     return `${author} via agent ${escapeMarkdown(comment.agent.name)}`
   }
@@ -125,6 +139,8 @@ export function formatTicket(ticket: {
   sprint?: { name: string; status: string } | null
   assignee?: { name: string; email?: string | null } | null
   creator?: { name: string } | null
+  /** The reporter by name, when their account was deleted since. */
+  deletedCreator?: { name: string | null } | null
   parent?: { number: number; title: string; type: string } | null
   labels?: { name: string; color: string }[]
   createdAt?: Date | string
@@ -152,10 +168,13 @@ export function formatTicket(ticket: {
   }
 
   // People (names are user-controlled)
-  if (ticket.assignee || ticket.creator) {
+  if (ticket.assignee || ticket.creator || ticket.deletedCreator) {
     lines.push('')
     if (ticket.assignee) lines.push(`**Assignee:** ${escapeMarkdown(ticket.assignee.name)}  `)
     if (ticket.creator) lines.push(`**Reporter:** ${escapeMarkdown(ticket.creator.name)}  `)
+    else if (ticket.deletedCreator) {
+      lines.push(`**Reporter:** ${formatDeletedUser(ticket.deletedCreator)}  `)
+    }
   }
 
   // Planning (sprint name and estimate are user-controlled)
@@ -435,7 +454,10 @@ function describeActivityValue(value: unknown): string {
   }
   if (typeof value === 'object') {
     const meta = value as Record<string, unknown>
-    if (typeof meta.name === 'string') return meta.name
+    if (typeof meta.name === 'string') {
+      // An assignee whose account was deleted since is still named
+      return meta.deleted === true ? `${meta.name} (deleted user)` : meta.name
+    }
     if (typeof meta.ticketKey === 'string') {
       const link = typeof meta.linkType === 'string' ? `${meta.linkType} ` : ''
       const resolution = typeof meta.resolution === 'string' ? ` (${meta.resolution})` : ''
@@ -515,7 +537,8 @@ export function formatTicketActivity(
 
     for (const entry of [...activity.entries].reverse()) {
       const actor = formatCommentAuthor({
-        author: entry.user ?? { name: 'System' },
+        author: entry.user,
+        deletedAuthor: entry.deletedUser,
         isSystemGenerated: entry.type === 'comment' && entry.isSystemGenerated,
         source: entry.type === 'comment' ? entry.source : null,
         agent: entry.agent,

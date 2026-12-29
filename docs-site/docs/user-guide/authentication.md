@@ -69,10 +69,14 @@ You can permanently delete your account from the profile page:
 5. Confirm deletion
 
 :::warning
-Account deletion is permanent and cannot be undone. All your data will be removed.
+Account deletion is permanent and cannot be undone. Your account and everything private to it are removed. What you wrote in projects stays, under your name.
 :::
 
-What is removed with the account: your project memberships, comments, watch entries, chat history and MCP API key. Content that belongs to a project stays there without your name: tickets you reported or were assigned to, their activity history and files you attached.
+What is removed with the account: your password and two-factor settings, sessions, project memberships, watch entries, chat history, avatar and MCP API key. You can no longer sign in, and your username and email address can be registered again by somebody else.
+
+What stays, **with your name on it**: the comments you wrote, the tickets you reported, the changes you made to tickets (their activity history) and the files you attached. Everybody who can see that content still sees the name you had, marked as a deleted user. They do not see your username or email address.
+
+PUNT also keeps a record of the deleted account: your name, username, email address, and the dates the account was created and deleted. Only system administrators can see it. An administrator can erase that record on request (Admin > Users > Deleted accounts); your comments and history then stay without any name, labelled "Deleted user". If you want that, ask an administrator before or after you delete your account.
 
 The only active system administrator cannot delete their account; make another user an administrator first.
 

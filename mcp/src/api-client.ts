@@ -114,6 +114,8 @@ export interface TicketData {
   sprint: { id: string; name: string; status: string } | null
   assignee: { id: string; name: string; email: string | null } | null
   creator: { id: string; name: string } | null
+  /** The reporter by name, when their account was deleted since. */
+  deletedCreator?: { id: string; name: string | null } | null
   parent: { id: string; number: number; title: string; type: string } | null
   labels: Array<{ id: string; name: string; color: string }>
   project?: { id: string; key: string; name: string }
@@ -580,7 +582,8 @@ export interface ActivityUserData {
 }
 
 /** A change value: a plain or JSON-encoded string, a resolved user (assignee), or null. */
-export type ActivityValueData = string | ActivityUserData | null
+export type ActivityValueData =
+  string | ActivityUserData | { id: string; name: string; deleted: true } | null
 
 export interface ActivityChangeData {
   action: string
@@ -592,6 +595,8 @@ export interface ActivityChangeData {
 interface ActivityEntryBase {
   id: string
   user: ActivityUserData | null
+  /** Who did this, by name, when their account was deleted since. */
+  deletedUser?: { id: string; name: string | null } | null
   /** Set when the entry was made through an agent's API key. */
   agent?: { id: string | null; name: string } | null
   createdAt: string
@@ -653,12 +658,15 @@ export interface CommentData {
   source: string | null
   /** Set when the comment was written through an agent's API key. */
   agent?: { id: string | null; name: string } | null
+  /** Null once the author's account was deleted: see `deletedAuthor`. */
   author: {
     id: string
     name: string
     email: string | null
     avatar: string | null
-  }
+  } | null
+  /** The author by name, when their account was deleted since. */
+  deletedAuthor?: { id: string; name: string | null } | null
 }
 
 export interface CreateCommentInput {

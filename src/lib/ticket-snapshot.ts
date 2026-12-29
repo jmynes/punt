@@ -47,7 +47,7 @@ type Tx = Prisma.TransactionClient
  * one recorded for this version (restore/__tests__/route.db.test.ts) and fails
  * until both are updated.
  */
-export const TICKET_SNAPSHOT_VERSION = 1
+export const TICKET_SNAPSHOT_VERSION = 2
 
 /**
  * What a snapshot holds for each model that refers to a ticket, by model name.
@@ -395,8 +395,10 @@ export async function restoreTicketSnapshots(
       notes.push(`without its assignee${names.assignee ? ` ${names.assignee}` : ''} (deleted)`)
     }
     if (row.creatorId && !existingUsers.has(row.creatorId)) {
+      // Deleted since: the ticket still says who reported it, as it would if it
+      // had been there when the account was deleted (see @/lib/deleted-users)
+      row.deletedCreatorId = row.creatorId
       row.creatorId = null
-      notes.push('without its reporter (deleted)')
     }
 
     if (row.sprintId) {
@@ -449,7 +451,7 @@ export async function restoreTicketSnapshots(
       select: { id: true },
     })
 
-    // Rows that belong to users who were deleted since went with them
+    // Watcher entries of users who were deleted since went with them
     const watchers = snapshot.watchers.filter((w) => existingUsers.has(w.userId))
     if (watchers.length > 0) await tx.ticketWatcher.createMany({ data: watchers })
     if (watchers.length < snapshot.watchers.length) {
@@ -458,20 +460,27 @@ export async function restoreTicketSnapshots(
       )
     }
 
-    const comments = snapshot.comments.filter((c) => existingUsers.has(c.authorId))
-    if (comments.length > 0) await tx.comment.createMany({ data: comments })
-    if (comments.length < snapshot.comments.length) {
-      notes.push(
-        `without ${count(snapshot.comments.length - comments.length, 'comment')} by deleted users`,
-      )
+    // What a user wrote stays when their account is deleted, attributed to the
+    // record of the deleted account. The same goes for a ticket that was in a
+    // snapshot at that moment: its comments, attachments and activity entries
+    // come back pointing at the record instead of the user.
+    if (snapshot.comments.length > 0) {
+      await tx.comment.createMany({
+        data: snapshot.comments.map((c) =>
+          c.authorId && !existingUsers.has(c.authorId)
+            ? { ...c, authorId: null, deletedAuthorId: c.authorId }
+            : c,
+        ),
+      })
     }
 
     if (snapshot.attachments.length > 0) {
       await tx.attachment.createMany({
-        data: snapshot.attachments.map((a) => ({
-          ...a,
-          uploaderId: a.uploaderId && existingUsers.has(a.uploaderId) ? a.uploaderId : null,
-        })),
+        data: snapshot.attachments.map((a) =>
+          a.uploaderId && !existingUsers.has(a.uploaderId)
+            ? { ...a, uploaderId: null, deletedUploaderId: a.uploaderId }
+            : a,
+        ),
       })
     }
 
@@ -480,10 +489,11 @@ export async function restoreTicketSnapshots(
 
     if (snapshot.activities.length > 0) {
       await tx.ticketActivity.createMany({
-        data: snapshot.activities.map((a) => ({
-          ...a,
-          userId: a.userId && existingUsers.has(a.userId) ? a.userId : null,
-        })),
+        data: snapshot.activities.map((a) =>
+          a.userId && !existingUsers.has(a.userId)
+            ? { ...a, userId: null, deletedUserId: a.userId }
+            : a,
+        ),
       })
     }
 

@@ -444,6 +444,22 @@ chmod 600 /opt/punt/.env
 chown punt:punt /opt/punt/.env
 ```
 
+### Personal Data of Deleted Accounts
+
+Deleting an account removes the password, two-factor settings, sessions, API
+keys and avatar. Two things are kept on purpose:
+
+- The **name** the user had stays on their comments, reported tickets and
+  activity entries, visible to everybody who can see that content.
+- A **record of the account** (name, username, email address, creation and
+  deletion dates, who deleted it) is kept in the `DeletedUser` table, visible
+  to system administrators only, and included in database backups.
+
+To remove a person completely, an administrator erases the record under
+Admin > Users > Deleted accounts > **Erase record** (password required). The
+content then reads "Deleted user". Backups made before that still contain the
+record, as they contain everything else.
+
 ## Updates
 
 Read the [Upgrade Notes](/deployment/overview#upgrade-notes) before updating: they list what each change needs from an existing installation.

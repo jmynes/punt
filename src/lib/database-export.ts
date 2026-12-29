@@ -92,6 +92,7 @@ export async function exportDatabase(options: ExportOptions = {}): Promise<Expor
     ticketSprintHistory,
     invitations,
     agents,
+    deletedUsers,
     uploads,
   ] = await Promise.all([
     db.systemSettings.findUnique({ where: { id: 'system-settings' } }),
@@ -161,6 +162,10 @@ export async function exportDatabase(options: ExportOptions = {}): Promise<Expor
     }),
     db.agent.findMany({
       orderBy: { createdAt: 'asc' },
+    }),
+    // The records of deleted accounts: what comments and history are attributed to
+    db.deletedUser.findMany({
+      orderBy: { deletedAt: 'asc' },
     }),
     // The files of the exported projects, and the ones that belong to no
     // project (only their uploader reads those)
@@ -297,6 +302,11 @@ export async function exportDatabase(options: ExportOptions = {}): Promise<Expor
       ...a,
       createdAt: a.createdAt.toISOString(),
       lastActiveAt: a.lastActiveAt?.toISOString() ?? null,
+    })),
+    deletedUsers: deletedUsers.map((d) => ({
+      ...d,
+      joinedAt: d.joinedAt.toISOString(),
+      deletedAt: d.deletedAt.toISOString(),
     })),
     uploads: uploads.map((u) => ({
       ...u,

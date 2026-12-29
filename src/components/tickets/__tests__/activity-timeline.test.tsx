@@ -24,6 +24,8 @@ vi.mock('@/hooks/queries/use-activity', () => ({
     isLoading: false,
   }),
 }))
+// Nobody here is an administrator: no record of a deleted account is known
+vi.mock('@/hooks/queries/use-deleted-users', () => ({ useDeletedUserRecord: () => undefined }))
 vi.mock('@/components/tickets/markdown-viewer', () => ({
   MarkdownViewer: ({ markdown }: { markdown: string }) => <div>{markdown}</div>,
 }))
@@ -252,5 +254,114 @@ describe('ActivityTimeline: action descriptions', () => {
     unmount()
     renderTimeline([])
     expect(screen.getByText('No activity recorded yet.')).toBeInTheDocument()
+  })
+})
+
+describe('ActivityTimeline: deleted users', () => {
+  const jane = { id: 'u9', name: 'Jane Doe' }
+
+  it('names who made a change after their account was deleted, marked as deleted, not "System"', () => {
+    renderTimeline([
+      {
+        type: 'activity',
+        id: '1',
+        user: null,
+        deletedUser: jane,
+        action: 'updated',
+        field: 'description',
+        oldValue: 'a',
+        newValue: 'b',
+        createdAt: '2026-12-27T05:44:00.000Z',
+      },
+    ])
+
+    const name = screen.getByRole('button', { name: 'Jane Doe, deleted user' })
+    expect(name).toHaveClass('italic', 'decoration-dotted')
+    expect(screen.queryByText('System')).toBeNull()
+    expect(document.querySelector('svg.lucide-user-x')).not.toBeNull()
+  })
+
+  it('does the same for a comment and a grouped change', () => {
+    renderTimeline([
+      {
+        type: 'comment',
+        id: 'c1',
+        user: null,
+        deletedUser: jane,
+        content: 'What Jane wrote',
+        isSystemGenerated: false,
+        source: null,
+        isEdited: false,
+        createdAt: '2026-12-27T05:45:00.000Z',
+      },
+      {
+        type: 'activity_group',
+        id: 'g1',
+        user: null,
+        deletedUser: jane,
+        changes: [
+          { action: 'updated', field: 'title', oldValue: 'a', newValue: 'b' },
+          { action: 'updated', field: 'environment', oldValue: 'c', newValue: 'd' },
+        ],
+        createdAt: '2026-12-27T05:44:00.000Z',
+      },
+    ])
+
+    expect(screen.getAllByRole('button', { name: 'Jane Doe, deleted user' })).toHaveLength(2)
+    expect(screen.queryByText('Unknown')).toBeNull()
+    expect(screen.getByText('What Jane wrote')).toBeInTheDocument()
+  })
+
+  it('says "Deleted user" once the record of the account was erased', () => {
+    renderTimeline([
+      {
+        type: 'activity',
+        id: '1',
+        user: null,
+        deletedUser: { id: 'u9', name: null },
+        action: 'updated',
+        field: 'description',
+        oldValue: 'a',
+        newValue: 'b',
+        createdAt: '2026-12-27T05:44:00.000Z',
+      },
+    ])
+
+    expect(screen.getByRole('button', { name: 'Deleted user' })).toHaveTextContent('Deleted user')
+  })
+
+  it('keeps "System" for an entry nobody made', () => {
+    renderTimeline([
+      {
+        type: 'activity',
+        id: '1',
+        user: null,
+        deletedUser: null,
+        action: 'updated',
+        field: 'description',
+        oldValue: 'a',
+        newValue: 'b',
+        createdAt: '2026-12-27T05:44:00.000Z',
+      },
+    ])
+
+    expect(screen.getByText('System')).toBeInTheDocument()
+  })
+
+  it('names an assignee whose account was deleted since', () => {
+    renderTimeline([
+      {
+        type: 'activity',
+        id: '1',
+        user,
+        action: 'assigned',
+        field: 'assignee',
+        oldValue: null,
+        newValue: { id: 'u9', name: 'Jane Doe', deleted: true },
+        createdAt: '2026-12-27T05:44:00.000Z',
+      },
+    ])
+
+    expect(screen.getByRole('button', { name: 'Jane Doe, deleted user' })).toBeInTheDocument()
   })
 })

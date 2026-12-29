@@ -4,6 +4,7 @@ import { loadLiveAgentNames, withAgentSummary } from '@/lib/agent-attribution'
 import { badRequestError, handleApiError, notFoundError, validationError } from '@/lib/api-utils'
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import { loadDeletedUserNames, withDeletedAuthor } from '@/lib/deleted-users'
 import { projectEvents } from '@/lib/events'
 import { hasPermission } from '@/lib/permissions/check'
 import { USER_SELECT_SUMMARY } from '@/lib/prisma-selects'
@@ -43,7 +44,12 @@ export async function GET(
       return notFoundError('Comment')
     }
 
-    return NextResponse.json(withAgentSummary(comment, await loadLiveAgentNames([comment])))
+    return NextResponse.json(
+      withDeletedAuthor(
+        withAgentSummary(comment, await loadLiveAgentNames([comment])),
+        await loadDeletedUserNames([comment.deletedAuthorId]),
+      ),
+    )
   } catch (error) {
     return handleApiError(error, 'fetch comment')
   }
@@ -116,7 +122,12 @@ export async function PATCH(
       timestamp: Date.now(),
     })
 
-    return NextResponse.json(withAgentSummary(comment, await loadLiveAgentNames([comment])))
+    return NextResponse.json(
+      withDeletedAuthor(
+        withAgentSummary(comment, await loadLiveAgentNames([comment])),
+        await loadDeletedUserNames([comment.deletedAuthorId]),
+      ),
+    )
   } catch (error) {
     return handleApiError(error, 'update comment')
   }

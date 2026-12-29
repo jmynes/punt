@@ -95,6 +95,8 @@ export async function POST(request: Request) {
         await tx.session.deleteMany()
         await tx.account.deleteMany()
         await tx.user.deleteMany()
+        // The records of deleted accounts go with everything else
+        await tx.deletedUser.deleteMany()
         // Reset system settings to defaults
         await tx.systemSettings.deleteMany()
 

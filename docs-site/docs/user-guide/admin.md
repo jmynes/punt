@@ -105,8 +105,22 @@ To delete several users at once, select them and choose **Delete** in the bulk a
 A user cannot be deleted while they are the last active system administrator, or the only owner of a project (the message names the projects: give the project another owner, or delete it, first).
 
 :::danger
-User deletion is permanent. All user data is removed. Consider disabling instead for audit trail preservation.
+User deletion is permanent: the account cannot be restored. Consider disabling instead if the user may come back.
 :::
+
+#### What a Deleted User Leaves Behind
+
+Deleting a user (or a user deleting their own account) removes the account and everything private to it. What the user wrote stays: their comments, the tickets they reported, their changes in the activity history and the files they attached. Wherever that content names them, everybody sees the name they had, in muted italics with a dotted underline and a crossed-out person as avatar; hovering it says "Deleted user". A comment by a deleted user can no longer be edited by its author; members with permission to manage any comment can still edit or delete it.
+
+The username and email address of a deleted account are free again: a new account that takes them is a different user and owns none of the old content.
+
+#### Deleted Accounts
+
+**Admin > Users > Deleted accounts** lists the accounts that were deleted: name, username, email address, when the account was created, when it was deleted and by whom (an administrator's name, or the user). Only system administrators can open this list, and only they see the username and email address in the tooltip of a deleted user's name. There is no restore.
+
+**Erase record** removes the record of one deleted account, for example for a privacy request. It asks for your password (and two-factor code). Afterwards nothing names that person any more: their comments and history stay, labelled "Deleted user". This cannot be undone.
+
+Accounts deleted before this version left no record: their activity entries show "System" and their comments were removed, as before.
 
 ## System Settings
 

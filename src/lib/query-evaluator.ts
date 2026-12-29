@@ -79,7 +79,7 @@ function getFieldValue(
     case 'assignee':
       return ticket.assignee?.name ?? null
     case 'reporter':
-      return ticket.creator?.name ?? null
+      return ticket.creator?.name ?? ticket.deletedCreator?.name ?? null
     case 'sprint':
       return ticket.sprint?.name ?? null
     case 'labels':

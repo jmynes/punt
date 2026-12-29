@@ -14,6 +14,7 @@ import {
   requireTicketPermission,
 } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import { withDeletedCreators } from '@/lib/deleted-users'
 import { projectEvents } from '@/lib/events'
 import { TICKET_SELECT_FULL, transformTicket } from '@/lib/prisma-selects'
 import { retireTicketNumber, TICKET_ALLOCATION_TRANSACTION_OPTIONS } from '@/lib/ticket-number'
@@ -56,7 +57,8 @@ export async function GET(
       return notFoundError('Ticket')
     }
 
-    return NextResponse.json(transformTicket(ticket))
+    const [withReporter] = await withDeletedCreators([transformTicket(ticket)])
+    return NextResponse.json(withReporter)
   } catch (error) {
     return handleApiError(error, 'fetch ticket')
   }

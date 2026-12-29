@@ -224,7 +224,7 @@ names the projects:
 ```
 
 :::danger
-User deletion is permanent and removes all user data.
+User deletion is permanent. The account and everything private to it are removed; the user's comments, reported tickets and activity stay, attributed to a record of the deleted account (see [Deleted Accounts](#deleted-accounts)).
 :::
 
 ### Delete Several Users
@@ -269,6 +269,58 @@ deleted do not hold back the others:
 ```
 
 If your own account is among them it is taken last.
+
+
+### Deleted Accounts
+
+When an account is deleted, a record of it is kept so that the user's comments and ticket history still say who wrote them. Project endpoints return a deleted user by name only, to every reader:
+
+| Endpoint | Field | Value |
+|---|---|---|
+| Comments | `author` is `null`, `deletedAuthor` | `{ "id": "...", "name": "Jane Doe" }` |
+| Activity | `user` is `null`, `deletedUser` | same |
+| Tickets (get, list, search) | `creator` is `null`, `deletedCreator` | same |
+
+`name` is `null` once the record was erased. The fields are `null` for users who still have an account. The username, email address and dates are returned by the endpoints below only.
+
+#### List Deleted Accounts
+
+```http
+GET /api/admin/deleted-users
+```
+
+Requires a system administrator. Newest deletion first.
+
+```json
+[
+  {
+    "id": "clx...",
+    "name": "Jane Doe",
+    "username": "jane",
+    "email": "jane@example.com",
+    "avatarColor": "#3b82f6",
+    "joinedAt": "2025-03-04T05:06:07.000Z",
+    "deletedAt": "2026-06-01T12:00:00.000Z",
+    "deletedByName": null
+  }
+]
+```
+
+`deletedByName` is the name of the administrator who deleted the account, or `null` when the user deleted it.
+
+#### Erase a Record
+
+```http
+DELETE /api/admin/deleted-users/[id]
+```
+
+Requires a system administrator and their password in the request (a 2FA code too, if the account has 2FA):
+
+```json
+{ "confirmPassword": "...", "totpCode": "123456" }
+```
+
+Removes the record. The user's comments and history stay and name nobody (`name: null`, shown as "Deleted user"). `404` when there is no such record. This cannot be undone.
 
 ### Reset a User's Rate Limits
 
