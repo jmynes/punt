@@ -8,6 +8,7 @@ import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
 import { projectEvents } from '@/lib/events'
 import { consumeRateLimit } from '@/lib/rate-limit'
+import { requireReauth } from '@/lib/reauth'
 import { updateUserAndEndOtherSessions } from '@/lib/session-renewal'
 import {
   decryptTotpSecret,
@@ -22,12 +23,19 @@ const verifySchema = z.object({
     .min(6, 'Code must be 6 digits')
     .max(6, 'Code must be 6 digits')
     .regex(/^\d{6}$/, 'Code must be 6 digits'),
+  /** The current password. Not needed with a `2fa-setup` grant (see below). */
+  password: z.string().optional(),
 })
 
 /**
  * POST /api/me/2fa/verify - Verify TOTP code and enable 2FA
  * Called after /api/me/2fa/setup to confirm the user has set up their authenticator app.
  * Returns recovery codes on success.
+ *
+ * Needs the current password, like the setup request before it: `password`
+ * in the body, or the `2fa-setup` grant from POST /api/me/reauth that the
+ * setup request was made with. Without it, a session alone could confirm a
+ * secret (and since enabling signs out the other sessions, lock the owner out).
  *
  * Enabling signs out every other session of the user; the one making this
  * request stays signed in (see session-renewal.ts).
@@ -65,7 +73,10 @@ export async function POST(request: Request) {
       return validationError(parsed)
     }
 
-    const { code } = parsed.data
+    const { code, password } = parsed.data
+
+    const denied = await requireReauth(request, currentUser, { password }, { grant: '2fa-setup' })
+    if (denied) return denied
 
     // Get the stored (but not yet enabled) TOTP secret
     const user = await db.user.findUnique({

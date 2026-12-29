@@ -9,8 +9,33 @@
  */
 
 import { apiFetch } from '@/lib/base-path'
-import { isReauthRequired } from '@/lib/reauth-client'
+import { isReauthRequired, type ReauthConfirmation } from '@/lib/reauth-client'
 import type { AdminMembershipChanges } from '@/stores/admin-undo-store'
+
+/** Changes to users that this tab has sent and the server has not answered yet. */
+let changesInFlight = 0
+
+/**
+ * Whether a change to a user is on its way. Its undo entry is only recorded
+ * when the answer arrives, so until then "undo" would undo the entry before
+ * it: the Users page ignores Ctrl+Z / Ctrl+Y meanwhile (`useAdminUserUndo`).
+ */
+export function isAdminUserChangeInFlight(): boolean {
+  return changesInFlight > 0
+}
+
+/**
+ * Run a request that changes a user, counted as on its way until it settles
+ * (whether it succeeds, is refused or fails).
+ */
+export async function trackAdminUserChange<T>(send: () => Promise<T>): Promise<T> {
+  changesInFlight++
+  try {
+    return await send()
+  } finally {
+    changesInFlight--
+  }
+}
 
 export type AdminUserPatchResult<U> =
   | { user: U; ok: true; membershipChanges?: AdminMembershipChanges }
@@ -31,28 +56,30 @@ export async function patchAdminUser<U extends { username: string }>(
   body: Record<string, unknown>,
   tabId: string,
 ): Promise<AdminUserPatchResult<U>> {
-  let response: Response
-  try {
-    response = await apiFetch(`/api/admin/users/${user.username}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
-      body: JSON.stringify(body),
-    })
-  } catch {
-    return { user, ok: false, error: 'could not reach the server', reauthRequired: false }
-  }
-
-  const data = await response.json().catch(() => null)
-  if (!response.ok) {
-    const error = typeof data?.error === 'string' ? data.error : null
-    return {
-      user,
-      ok: false,
-      error: error ?? `request failed (${response.status})`,
-      reauthRequired: isReauthRequired(data),
+  return trackAdminUserChange(async () => {
+    let response: Response
+    try {
+      response = await apiFetch(`/api/admin/users/${user.username}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
+        body: JSON.stringify(body),
+      })
+    } catch {
+      return { user, ok: false, error: 'could not reach the server', reauthRequired: false }
     }
-  }
-  return { user, ok: true, membershipChanges: data?.membershipChanges }
+
+    const data = await response.json().catch(() => null)
+    if (!response.ok) {
+      const error = typeof data?.error === 'string' ? data.error : null
+      return {
+        user,
+        ok: false,
+        error: error ?? `request failed (${response.status})`,
+        reauthRequired: isReauthRequired(data),
+      }
+    }
+    return { user, ok: true, membershipChanges: data?.membershipChanges }
+  })
 }
 
 /**
@@ -73,4 +100,45 @@ export async function patchAdminUsers<U extends { username: string }>(
     reauthRequired:
       results.length > 0 && results.every((result) => !result.ok && result.reauthRequired),
   }
+}
+
+/** What became of one user of a bulk permanent delete. */
+export type AdminUserDeleteResult =
+  | { username: string; deleted: true; id: string }
+  | { username: string; deleted: false; error: string }
+
+/**
+ * Permanently delete several users with ONE request, confirmed once with the
+ * admin's password and, for an admin with two-factor authentication, one code.
+ *
+ * A code confirms a single request, so a request per user (as the single
+ * delete sends) could never delete a second user with it. No grant stands in
+ * for the credentials here: they travel in this request and are checked for it.
+ *
+ * @returns each user's outcome, in the order given: the server deletes the
+ *   ones it can and says why it refused the others (the last system admin, the
+ *   only owner of a project)
+ * @throws with the server's message when the request as a whole was refused
+ *   (wrong password, wrong or missing code, too many attempts)
+ */
+export async function deleteAdminUsers(
+  usernames: string[],
+  confirmation: ReauthConfirmation,
+  tabId: string,
+): Promise<AdminUserDeleteResult[]> {
+  const response = await apiFetch('/api/admin/users', {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
+    body: JSON.stringify({
+      usernames,
+      confirmPassword: confirmation.password,
+      totpCode: confirmation.totpCode,
+      isRecoveryCode: confirmation.isRecoveryCode,
+    }),
+  })
+  const data = await response.json().catch(() => null)
+  if (!response.ok) {
+    throw new Error(typeof data?.error === 'string' ? data.error : 'Failed to delete users')
+  }
+  return Array.isArray(data?.results) ? data.results : []
 }

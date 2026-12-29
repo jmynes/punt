@@ -18,7 +18,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { getTabId } from '@/hooks/use-realtime'
+import { useReauthGate } from '@/hooks/use-reauth-gate'
 import { apiFetch } from '@/lib/base-path'
+import { isReauthRequired } from '@/lib/reauth-client'
 import { showToast } from '@/lib/toast'
 
 type SetupStep = 'idle' | 'qr' | 'verify' | 'codes' | 'complete'
@@ -68,15 +70,22 @@ export function TwoFactorSection({ isDemo }: TwoFactorSectionProps) {
     fetchStatus()
   })
 
-  // Start 2FA setup
-  const handleStartSetup = async () => {
+  // Switching two-factor authentication on needs the password. The server
+  // asks for it (`reauthRequired`); one confirmation covers both steps below,
+  // and is asked for again only if it ran out before the code was entered.
+  const setupReauth = useReauthGate('2fa-setup')
+  const runWithSetupReauth = setupReauth.run
+
+  /** Ask for a secret. Resolves to true when the password has to be confirmed first. */
+  const requestSetup = useCallback(async (): Promise<boolean> => {
     setSetupLoading(true)
     try {
       const res = await apiFetch('/api/me/2fa/setup', { method: 'POST' })
-      const data = await res.json()
+      const data = await res.json().catch(() => null)
 
       if (!res.ok) {
-        throw new Error(data.error ?? 'Failed to start 2FA setup')
+        if (isReauthRequired(data)) return true
+        throw new Error(data?.error ?? 'Failed to start 2FA setup')
       }
 
       setQrCodeUrl(data.qrCodeUrl)
@@ -87,39 +96,65 @@ export function TwoFactorSection({ isDemo }: TwoFactorSectionProps) {
     } finally {
       setSetupLoading(false)
     }
-  }
+    return false
+  }, [])
+
+  // Start 2FA setup
+  const handleStartSetup = () =>
+    runWithSetupReauth(requestSetup, {
+      title: 'Confirm Your Password',
+      description: 'Enter your password to set up two-factor authentication.',
+      actionLabel: 'Continue',
+    })
+
+  /** Confirm the secret with a code. Resolves to true when the password has to be confirmed again. */
+  const requestVerify = useCallback(
+    async (code: string): Promise<boolean> => {
+      setSetupLoading(true)
+      try {
+        // Enabling signs out the user's other sessions and tells their tabs to
+        // check; the tab id marks the notice as this tab's own
+        const res = await apiFetch('/api/me/2fa/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-tab-id': getTabId() },
+          body: JSON.stringify({ code }),
+        })
+
+        const data = await res.json().catch(() => null)
+
+        if (!res.ok) {
+          if (isReauthRequired(data)) return true
+          throw new Error(data?.error ?? 'Verification failed')
+        }
+
+        setRecoveryCodes(data.recoveryCodes)
+        setSetupStep('codes')
+        setEnabled(true)
+        if (!isDemo) {
+          showToast.success(
+            'Two-factor authentication enabled. Your other sessions were signed out.',
+          )
+        }
+      } catch (error) {
+        showToast.error(error instanceof Error ? error.message : 'Verification failed')
+      } finally {
+        setSetupLoading(false)
+      }
+      return false
+    },
+    [isDemo],
+  )
 
   // Verify TOTP code and enable 2FA
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault()
-    setSetupLoading(true)
-
-    try {
-      // Enabling signs out the user's other sessions and tells their tabs to
-      // check; the tab id marks the notice as this tab's own
-      const res = await apiFetch('/api/me/2fa/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-tab-id': getTabId() },
-        body: JSON.stringify({ code: verifyCode }),
-      })
-
-      const data = await res.json()
-
-      if (!res.ok) {
-        throw new Error(data.error ?? 'Verification failed')
-      }
-
-      setRecoveryCodes(data.recoveryCodes)
-      setSetupStep('codes')
-      setEnabled(true)
-      if (!isDemo) {
-        showToast.success('Two-factor authentication enabled. Your other sessions were signed out.')
-      }
-    } catch (error) {
-      showToast.error(error instanceof Error ? error.message : 'Verification failed')
-    } finally {
-      setSetupLoading(false)
-    }
+    const code = verifyCode
+    await runWithSetupReauth(() => requestVerify(code), {
+      title: 'Confirm Your Password',
+      description:
+        'Your confirmation has expired. Enter your password again to enable two-factor authentication.',
+      actionLabel: 'Enable 2FA',
+    })
   }
 
   // Copy recovery codes to clipboard
@@ -167,11 +202,11 @@ ${codes.join('\n')}
   }
 
   // Disable 2FA
-  const handleDisable = async (password: string, totpCode?: string, _isRecoveryCode?: boolean) => {
+  const handleDisable = async (password: string, totpCode?: string, isRecoveryCode?: boolean) => {
     const res = await apiFetch('/api/me/2fa/disable', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-tab-id': getTabId() },
-      body: JSON.stringify({ password, totpCode: totpCode || '' }),
+      body: JSON.stringify({ password, totpCode, isRecoveryCode }),
     })
 
     const data = await res.json()
@@ -193,12 +228,12 @@ ${codes.join('\n')}
   const handleRegenerate = async (
     password: string,
     totpCode?: string,
-    _isRecoveryCode?: boolean,
+    isRecoveryCode?: boolean,
   ) => {
     const res = await apiFetch('/api/me/2fa/recovery-codes/regenerate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password, totpCode: totpCode || '' }),
+      body: JSON.stringify({ password, totpCode, isRecoveryCode }),
     })
 
     const data = await res.json()
@@ -214,6 +249,20 @@ ${codes.join('\n')}
     showToast.success('Recovery codes regenerated successfully')
   }
 
+  // Asks for the password when the server wants it confirmed (see setupReauth)
+  const setupReauthDialog = (
+    <ReauthDialog
+      open={setupReauth.open}
+      onOpenChange={(open) => {
+        if (!open) setupReauth.cancel()
+      }}
+      title={setupReauth.prompt?.title ?? ''}
+      description={setupReauth.prompt?.description ?? ''}
+      actionLabel={setupReauth.prompt?.actionLabel ?? 'Confirm'}
+      onConfirm={setupReauth.confirm}
+    />
+  )
+
   if (statusLoading) {
     return (
       <Card className="border-zinc-800 bg-zinc-900/50">
@@ -227,94 +276,97 @@ ${codes.join('\n')}
   // Setup flow - QR code display
   if (setupStep === 'qr') {
     return (
-      <Card className="border-zinc-800 bg-zinc-900/50">
-        <CardHeader className="pb-4">
-          <div className="flex items-center gap-2">
-            <Shield className="h-5 w-5 text-amber-500" />
-            <CardTitle className="text-zinc-100">Set Up Two-Factor Authentication</CardTitle>
-          </div>
-          <CardDescription className="text-zinc-500">
-            Scan the QR code with your authenticator app (Google Authenticator, Authy, etc.)
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-6">
-          {/* QR Code */}
-          <div className="flex justify-center">
-            <div className="bg-white p-4 rounded-lg">
-              <img src={qrCodeUrl} alt="2FA QR Code" width={256} height={256} />
-            </div>
-          </div>
-
-          {/* Manual entry key */}
-          <div className="space-y-2">
-            <Label className="text-zinc-300 text-sm">Or enter this key manually:</Label>
+      <>
+        <Card className="border-zinc-800 bg-zinc-900/50">
+          <CardHeader className="pb-4">
             <div className="flex items-center gap-2">
-              <code className="flex-1 px-3 py-2 bg-zinc-800 rounded border border-zinc-700 text-zinc-100 font-mono text-sm tracking-wider select-all">
-                {manualEntryKey}
-              </code>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                className="shrink-0 border-zinc-700 hover:bg-zinc-800"
-                onClick={() => {
-                  navigator.clipboard.writeText(manualEntryKey.replace(/\s/g, ''))
-                  showToast.success('Key copied to clipboard')
-                }}
-              >
-                <Copy className="h-4 w-4" />
-              </Button>
+              <Shield className="h-5 w-5 text-amber-500" />
+              <CardTitle className="text-zinc-100">Set Up Two-Factor Authentication</CardTitle>
             </div>
-          </div>
+            <CardDescription className="text-zinc-500">
+              Scan the QR code with your authenticator app (Google Authenticator, Authy, etc.)
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-6">
+            {/* QR Code */}
+            <div className="flex justify-center">
+              <div className="bg-white p-4 rounded-lg">
+                <img src={qrCodeUrl} alt="2FA QR Code" width={256} height={256} />
+              </div>
+            </div>
 
-          {/* Verify step */}
-          <form onSubmit={handleVerify} className="space-y-4">
+            {/* Manual entry key */}
             <div className="space-y-2">
-              <Label htmlFor="verifyCode" className="text-zinc-300">
-                Enter the 6-digit code from your app to verify
-              </Label>
-              <Input
-                id="verifyCode"
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                placeholder="000000"
-                value={verifyCode}
-                onChange={(e) => setVerifyCode(e.target.value.replace(/\D/g, ''))}
-                autoFocus
-                className="bg-zinc-900 border-zinc-700 focus:border-amber-500 font-mono text-center text-lg tracking-widest max-w-xs mx-auto"
-              />
+              <Label className="text-zinc-300 text-sm">Or enter this key manually:</Label>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 px-3 py-2 bg-zinc-800 rounded border border-zinc-700 text-zinc-100 font-mono text-sm tracking-wider select-all">
+                  {manualEntryKey}
+                </code>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="shrink-0 border-zinc-700 hover:bg-zinc-800"
+                  onClick={() => {
+                    navigator.clipboard.writeText(manualEntryKey.replace(/\s/g, ''))
+                    showToast.success('Key copied to clipboard')
+                  }}
+                >
+                  <Copy className="h-4 w-4" />
+                </Button>
+              </div>
             </div>
-            <div className="flex gap-3 justify-end">
-              <Button
-                type="button"
-                variant="outline"
-                className="border-zinc-700 hover:bg-zinc-800"
-                onClick={() => {
-                  setSetupStep('idle')
-                  setVerifyCode('')
-                }}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                disabled={setupLoading || verifyCode.length !== 6}
-              >
-                {setupLoading ? (
-                  <>
-                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Verifying...
-                  </>
-                ) : (
-                  'Verify & Enable'
-                )}
-              </Button>
-            </div>
-          </form>
-        </CardContent>
-      </Card>
+
+            {/* Verify step */}
+            <form onSubmit={handleVerify} className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="verifyCode" className="text-zinc-300">
+                  Enter the 6-digit code from your app to verify
+                </Label>
+                <Input
+                  id="verifyCode"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="000000"
+                  value={verifyCode}
+                  onChange={(e) => setVerifyCode(e.target.value.replace(/\D/g, ''))}
+                  autoFocus
+                  className="bg-zinc-900 border-zinc-700 focus:border-amber-500 font-mono text-center text-lg tracking-widest max-w-xs mx-auto"
+                />
+              </div>
+              <div className="flex gap-3 justify-end">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="border-zinc-700 hover:bg-zinc-800"
+                  onClick={() => {
+                    setSetupStep('idle')
+                    setVerifyCode('')
+                  }}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  disabled={setupLoading || verifyCode.length !== 6}
+                >
+                  {setupLoading ? (
+                    <>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Verifying...
+                    </>
+                  ) : (
+                    'Verify & Enable'
+                  )}
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+        {setupReauthDialog}
+      </>
     )
   }
 
@@ -520,6 +572,7 @@ ${codes.join('\n')}
         actionLabel="Regenerate"
         onConfirm={handleRegenerate}
       />
+      {setupReauthDialog}
     </>
   )
 }

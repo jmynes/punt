@@ -300,8 +300,25 @@ export async function updateProject(projectKey: string, data: UpdateProjectInput
   return apiRequest<ProjectData>('PATCH', `/api/projects/${projectKey}`, data)
 }
 
-export async function deleteProject(projectKey: string) {
-  return apiRequest<void>('DELETE', `/api/projects/${projectKey}`)
+/**
+ * What the server needs to confirm a sensitive action: the password of the
+ * user the API key belongs to and, if that account has two-factor
+ * authentication, a current code. An API key cannot stand in for either.
+ */
+export interface ConfirmationInput {
+  confirmPassword?: string
+  totpCode?: string
+  isRecoveryCode?: boolean
+}
+
+export async function deleteProject(projectKey: string, confirmation: ConfirmationInput = {}) {
+  // Always a body, also when nothing was given: the server then answers with
+  // what is missing instead of failing to parse the request
+  return apiRequest<void>('DELETE', `/api/projects/${projectKey}`, {
+    confirmPassword: confirmation.confirmPassword,
+    totpCode: confirmation.totpCode,
+    isRecoveryCode: confirmation.isRecoveryCode,
+  })
 }
 
 // ============================================================================

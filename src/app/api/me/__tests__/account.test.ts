@@ -5,6 +5,9 @@ vi.mock('@/lib/db', () => {
   // transaction client is the mock database itself
   const db: Record<string, unknown> = {
     user: { findUnique: vi.fn(), delete: vi.fn() },
+    // The projects the user owns: none, unless a test says otherwise
+    projectMember: { findMany: vi.fn(async () => []) },
+    project: { findMany: vi.fn(async () => []) },
     rateLimit: { deleteMany: vi.fn() },
     $queryRaw: vi.fn(),
   }
@@ -12,12 +15,9 @@ vi.mock('@/lib/db', () => {
   return { db }
 })
 vi.mock('@/lib/auth-helpers', () => ({ requireAuth: vi.fn() }))
-vi.mock('@/lib/rate-limit', () => ({
-  consumeRateLimit: vi
-    .fn()
-    .mockResolvedValue({ allowed: true, remaining: 10, resetAt: new Date() }),
-  getClientIp: vi.fn().mockReturnValue('127.0.0.1'),
-}))
+vi.mock('@/lib/rate-limit', async () =>
+  (await import('@/__tests__/utils/rate-limit-mock')).mockRateLimitModule(),
+)
 vi.mock('@/lib/password', () => ({ verifyPassword: vi.fn() }))
 vi.mock('@/lib/demo/demo-config', () => ({ isDemoMode: vi.fn(() => false) }))
 
@@ -56,6 +56,8 @@ describe('DELETE /api/me/account', () => {
       isSystemAdmin: false,
     })
     mockDb.user.delete.mockResolvedValue({ id: USER_ID })
+    mockDb.projectMember.findMany.mockResolvedValue([])
+    mockDb.project.findMany.mockResolvedValue([])
     mockDb.rateLimit.deleteMany.mockResolvedValue({ count: 0 })
     received = []
   })
@@ -114,6 +116,24 @@ describe('DELETE /api/me/account', () => {
     expect(response.status).toBe(400)
     expect(await response.json()).toEqual({
       error: 'Cannot delete the only system administrator account',
+    })
+    expect(mockDb.user.delete).not.toHaveBeenCalled()
+    expect(received).toEqual([])
+  })
+
+  it('names the projects, and sends no notice, when their only owner tries to leave', async () => {
+    mockDb.projectMember.findMany.mockResolvedValue([{ projectId: 'p1' }, { projectId: 'p2' }])
+    mockDb.project.findMany.mockResolvedValue([{ key: 'ALPHA' }, { key: 'BETA' }])
+    const unsubscribe = projectEvents.subscribeToUsers((event) => received.push(event))
+
+    const response = await DELETE(deleteRequest(validBody))
+    unsubscribe()
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      error:
+        'You are the only owner of projects ALPHA, BETA. Make another member an owner or delete the projects first, then delete your account.',
+      projectKeys: ['ALPHA', 'BETA'],
     })
     expect(mockDb.user.delete).not.toHaveBeenCalled()
     expect(received).toEqual([])

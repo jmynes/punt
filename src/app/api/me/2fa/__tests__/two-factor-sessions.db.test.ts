@@ -187,7 +187,7 @@ describe('POST /api/me/2fa/verify (enable)', () => {
     expect(await isAccepted(other)).toBe(true)
 
     actingAs(acting)
-    const result = await ENABLE_2FA(post({ code: code() }))
+    const result = await ENABLE_2FA(post({ code: code(), password: PASSWORD }))
 
     expect(result.status).toBe(200)
     expect((await result.json()).recoveryCodes).toHaveLength(8)
@@ -213,7 +213,7 @@ describe('POST /api/me/2fa/verify (enable)', () => {
   it('tells the user’s tabs to check their session, naming the tab that asked', async () => {
     actingAs(await signIn())
 
-    await ENABLE_2FA(post({ code: code() }))
+    await ENABLE_2FA(post({ code: code(), password: PASSWORD }))
 
     expect(received).toEqual([
       expect.objectContaining({
@@ -231,7 +231,7 @@ describe('POST /api/me/2fa/verify (enable)', () => {
     const unregister = projectEvents.registerStream({ userId: USER_ID, close: closeStream })
     actingAs(await signIn())
 
-    const result = await ENABLE_2FA(post({ code: code() }))
+    const result = await ENABLE_2FA(post({ code: code(), password: PASSWORD }))
 
     // The response exists; nothing has been announced and no stream was closed
     expect(result.status).toBe(200)
@@ -253,7 +253,7 @@ describe('POST /api/me/2fa/verify (enable)', () => {
     const other = await signIn()
     actingAs(acting)
 
-    const result = await ENABLE_2FA(post({ code: '000000' }))
+    const result = await ENABLE_2FA(post({ code: '000000', password: PASSWORD }))
 
     expect(result.status).toBe(400)
     const user = await db.user.findUniqueOrThrow({ where: { id: USER_ID } })
@@ -269,7 +269,7 @@ describe('POST /api/me/2fa/verify (enable)', () => {
     const other = await signIn()
     actingAs(null)
 
-    const result = await ENABLE_2FA(post({ code: code() }))
+    const result = await ENABLE_2FA(post({ code: code(), password: PASSWORD }))
 
     expect(result.status).toBe(200)
     expect((await result.json()).recoveryCodes).toHaveLength(8)
@@ -282,7 +282,7 @@ describe('POST /api/me/2fa/verify (enable)', () => {
     const acting = await signIn()
     const other = await signIn()
     actingAs(acting)
-    await ENABLE_2FA(post({ code: code() }))
+    await ENABLE_2FA(post({ code: code(), password: PASSWORD }))
     const renewed = authJs.requestCookie as Token
 
     const attempt = await jwtCallback({
@@ -390,7 +390,7 @@ describe('POST /api/me/2fa/disable', () => {
     const other = await signIn()
     actingAs(await signIn())
 
-    expect((await ENABLE_2FA(post({ code: code() }))).status).toBe(200)
+    expect((await ENABLE_2FA(post({ code: code(), password: PASSWORD }))).status).toBe(200)
     const between = await signIn()
     const disabled = await DISABLE_2FA(post({ password: PASSWORD, totpCode: code() }))
 
@@ -431,6 +431,111 @@ describe('DELETE /api/admin/users/[username]/2fa (admin reset)', () => {
         changes: { totpEnabled: false, sessionInvalidated: true },
       }),
     ])
+  })
+})
+
+describe('DELETE /api/admin/users/[username]/2fa by administrators for themselves', () => {
+  function resetOwn(body: Record<string, unknown>) {
+    return ADMIN_RESET_2FA(
+      new Request(`http://localhost/api/admin/users/${ADMIN_ID}/2fa`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json', 'X-Tab-Id': TAB_ID },
+        body: JSON.stringify(body),
+      }),
+      { params: Promise.resolve({ username: ADMIN_ID }) },
+    )
+  }
+
+  beforeEach(async () => {
+    await db.user.update({
+      where: { id: ADMIN_ID },
+      data: { totpEnabled: true, totpSecret: encryptTotpSecret(totpSecret) },
+    })
+  })
+
+  it('keeps the session that asked and signs out the administrator’s other sessions', async () => {
+    const acting = await signIn(ADMIN_ID)
+    const other = await signIn(ADMIN_ID)
+    actingAs(acting, ADMIN_ID)
+
+    const result = await resetOwn({ password: PASSWORD, totpCode: code() })
+
+    expect(result.status).toBe(200)
+    const admin = await db.user.findUniqueOrThrow({ where: { id: ADMIN_ID } })
+    expect(admin).toMatchObject({ totpEnabled: false, totpSecret: null, totpLastUsedAt: null })
+    expect(admin.passwordChangedAt).not.toBeNull()
+
+    // Whoever else was signed in as this administrator is out
+    expect(await isAccepted(other)).toBe(false)
+    // The browser that asked got a new cookie in the response, and it is accepted
+    expect(authJs.requestCookie).not.toBe(acting)
+    expect(await isAccepted(authJs.requestCookie)).toBe(true)
+    expect(authJs.requestCookie).toMatchObject({
+      id: ADMIN_ID,
+      passwordChangedAt: admin.passwordChangedAt?.getTime(),
+    })
+    // The cookie it had before is as dead as the other session's
+    expect(await isAccepted(acting)).toBe(false)
+    expect(received).toEqual([
+      expect.objectContaining({
+        userId: ADMIN_ID,
+        tabId: TAB_ID,
+        changes: { totpEnabled: false, sessionInvalidated: true },
+      }),
+    ])
+  })
+
+  it('tells the administrator’s tabs only after the response, which carries the new cookie', async () => {
+    response.hold = true
+    actingAs(await signIn(ADMIN_ID), ADMIN_ID)
+
+    const result = await resetOwn({ password: PASSWORD, totpCode: code() })
+
+    expect(result.status).toBe(200)
+    expect(await isAccepted(authJs.requestCookie)).toBe(true)
+    expect(received).toEqual([])
+    expect(response.afterTasks).toHaveLength(1)
+    for (const task of response.afterTasks) task()
+    expect(received).toHaveLength(1)
+  })
+
+  it('changes nothing and keeps every session when the code is wrong', async () => {
+    const acting = await signIn(ADMIN_ID)
+    const other = await signIn(ADMIN_ID)
+    actingAs(acting, ADMIN_ID)
+
+    const result = await resetOwn({ password: PASSWORD, totpCode: '000000' })
+
+    expect(result.status).toBe(401)
+    expect((await db.user.findUniqueOrThrow({ where: { id: ADMIN_ID } })).totpEnabled).toBe(true)
+    expect(authJs.requestCookie).toBe(acting)
+    expect(await isAccepted(acting)).toBe(true)
+    expect(await isAccepted(other)).toBe(true)
+  })
+
+  it('still signs out another user everywhere, without waiting for the response', async () => {
+    // Resetting somebody else's is unchanged: none of their sessions is kept
+    await setTwoFactor(true)
+    response.hold = true
+    const theirs = await signIn()
+    const admin = await signIn(ADMIN_ID)
+    actingAs(admin, ADMIN_ID)
+
+    const result = await ADMIN_RESET_2FA(
+      new Request(`http://localhost/api/admin/users/${USERNAME}/2fa`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json', 'X-Tab-Id': TAB_ID },
+        body: JSON.stringify({ password: PASSWORD, totpCode: code() }),
+      }),
+      { params: Promise.resolve({ username: USERNAME }) },
+    )
+
+    expect(result.status).toBe(200)
+    expect(await isAccepted(theirs)).toBe(false)
+    expect(authJs.requestCookie).toBe(admin)
+    expect(await isAccepted(admin)).toBe(true)
+    expect(response.afterTasks).toEqual([])
+    expect(received).toHaveLength(1)
   })
 })
 

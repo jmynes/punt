@@ -22,10 +22,9 @@ vi.mock('@/lib/auth', () => ({
 vi.mock('next/headers', () => ({
   headers: vi.fn(async () => new Headers()),
 }))
-vi.mock('@/lib/rate-limit', () => ({
-  consumeRateLimit: vi.fn(async () => ({ allowed: true, remaining: 99, resetAt: new Date() })),
-  getClientIp: vi.fn(() => '127.0.0.1'),
-}))
+vi.mock('@/lib/rate-limit', async () =>
+  (await import('@/__tests__/utils/rate-limit-mock')).mockRateLimitModule(),
+)
 
 import { GET as SPRINT_SETTINGS } from '../[projectId]/sprints/settings/route'
 import { POST as PROJECT_CREATE } from '../route'

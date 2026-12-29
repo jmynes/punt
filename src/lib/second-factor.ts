@@ -218,3 +218,13 @@ function reauthSecondFactorMessage({ reason, method }: SecondFactorFailure): str
   }
   return method === 'recovery' ? 'Invalid recovery code' : 'Invalid 2FA code'
 }
+
+/**
+ * For requests that carry a code without saying which kind it is: whether it
+ * has the shape of a recovery code (`XXXXX-XXXXX`, in any case, with or
+ * without the dash). Anything else is treated as an authenticator code, so a
+ * mistyped one is answered as such.
+ */
+export function looksLikeRecoveryCode(code: string | undefined): boolean {
+  return typeof code === 'string' && /^[0-9a-z]{5}-?[0-9a-z]{5}$/i.test(code.trim())
+}

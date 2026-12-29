@@ -40,14 +40,9 @@ vi.mock('@/lib/auth-helpers', async (importOriginal) => {
 })
 
 // The password confirmation counts wrong guesses in the database (see reauth.ts)
-vi.mock('@/lib/rate-limit', () => ({
-  consumeRateLimit: vi.fn(async () => ({
-    allowed: true,
-    remaining: 4,
-    resetAt: new Date(),
-    refund: async () => {},
-  })),
-}))
+vi.mock('@/lib/rate-limit', async () =>
+  (await import('@/__tests__/utils/rate-limit-mock')).mockRateLimitModule(),
+)
 vi.mock('@/lib/password', () => ({
   verifyPassword: vi.fn(),
 }))

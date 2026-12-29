@@ -37,8 +37,12 @@ import { reauthSecondFactorError, verifyAndConsumeSecondFactor } from '@/lib/sec
  *
  * - `admin-users`: enabling/disabling users and making/removing system admins
  *   (PATCH /api/admin/users/[username] with `isActive` or `isSystemAdmin`).
+ * - `2fa-setup`: switching two-factor authentication on, which takes two
+ *   requests (POST /api/me/2fa/setup issues the secret, POST /api/me/2fa/verify
+ *   confirms it with a code from the authenticator). One confirmation covers
+ *   both. Switching it on moves passwordChangedAt, which ends the grant.
  */
-export const REAUTH_PURPOSES = ['admin-users'] as const
+export const REAUTH_PURPOSES = ['admin-users', '2fa-setup'] as const
 export type ReauthPurpose = (typeof REAUTH_PURPOSES)[number]
 
 const DEFAULT_GRANT_TTL_SECONDS = 5 * 60

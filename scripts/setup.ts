@@ -1177,7 +1177,7 @@ async function createAdminUser(prompt: ReturnType<typeof createPrompter>) {
     try {
       // Check if username already exists
       const existingUser = await prisma.user.findFirst({
-        where: { username: { equals: username, mode: 'insensitive' } },
+        where: { username: equalsIgnoreCase(username) },
       })
 
       if (existingUser) {

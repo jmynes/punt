@@ -88,7 +88,7 @@ the next change asks again; an undo you confirm late is not lost.
 
 The confirmation belongs to your browser session: it ends when you sign out or
 change your password, and it is not shared with other browsers or devices.
-Creating or deleting a user and resetting a password or 2FA always ask.
+Creating or deleting a user (one or several at once) and resetting a password or 2FA always ask.
 
 After 5 wrong passwords, confirmations are refused for up to 15 minutes.
 
@@ -97,8 +97,12 @@ After 5 wrong passwords, confirmations are refused for up to 15 minutes.
 Users can be permanently deleted:
 
 1. Click the delete button for the user
-2. Enter your password to confirm
+2. Enter your password (and a two-factor code, if your account has 2FA enabled) to confirm
 3. Click **Delete User**
+
+To delete several users at once, select them and choose **Delete** in the bulk actions: you confirm once, in the same way, for the whole selection. Users that cannot be deleted are left alone and listed with the reason; the others are deleted.
+
+A user cannot be deleted while they are the last active system administrator, or the only owner of a project (the message names the projects: give the project another owner, or delete it, first).
 
 :::danger
 User deletion is permanent. All user data is removed. Consider disabling instead for audit trail preservation.
@@ -223,6 +227,8 @@ Admin actions are logged, including:
 ### Rate Limiting
 
 Admin operations have additional rate limits to prevent abuse. They are counted per admin account, not per browser or network address.
+
+**Reset rate limits** in a user's menu clears everything counted against that user: failed sign-ins and two-factor attempts (counted by username) and failed password confirmations, password and email changes and the other per-account limits (counted by account).
 
 ### Session Security
 
