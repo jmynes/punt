@@ -35,16 +35,9 @@ vi.mock('@/lib/auth', () => ({
 vi.mock('next/headers', () => ({
   headers: vi.fn(async () => new Headers()),
 }))
-vi.mock('@/lib/rate-limit', () => ({
-  consumeRateLimit: vi.fn(async () => ({
-    allowed: true,
-    remaining: 99,
-    resetAt: new Date(),
-    // The password confirmation gives its slot back when the password is right
-    refund: async () => {},
-  })),
-  getClientIp: vi.fn(() => '127.0.0.1'),
-}))
+vi.mock('@/lib/rate-limit', async () =>
+  (await import('@/__tests__/utils/rate-limit-mock')).mockRateLimitModule(),
+)
 vi.mock('@/lib/email', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/email')>()),
   isEmailFeatureEnabled: vi.fn(async () => true),

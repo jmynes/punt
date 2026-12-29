@@ -38,6 +38,15 @@ Users can log in at `/login` using either:
 - Changing your password invalidates all existing sessions
 - Enabling or disabling two-factor authentication signs out your other sessions; the one you are using stays signed in
 
+### Two-Factor Authentication
+
+Set up two-factor authentication (2FA) under **Profile > Security**. Every change to it asks for your password, so that somebody who gets hold of a signed-in browser cannot bind your account to their own authenticator:
+
+- **Enabling** asks for your password before the QR code is shown. One confirmation covers the setup (showing the code and entering the first code from your authenticator app) for 5 minutes; if you take longer, you are asked again.
+- **Disabling** and **regenerating recovery codes** ask for your password and a current code (or a recovery code).
+
+After 5 wrong passwords, confirmations are refused for up to 15 minutes.
+
 ## Account Settings
 
 ### Profile Management
@@ -66,6 +75,8 @@ Account deletion is permanent and cannot be undone. All your data will be remove
 What is removed with the account: your project memberships, comments, watch entries, chat history and MCP API key. Content that belongs to a project stays there without your name: tickets you reported or were assigned to, their activity history and files you attached.
 
 The only active system administrator cannot delete their account; make another user an administrator first.
+
+You also cannot delete your account while you are the only owner of a project, whether or not it has other members: the project would be left with nobody who can manage it. The message names the projects. Make another member an owner, or delete the project, then delete your account.
 
 ## Admin Features
 

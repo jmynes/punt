@@ -491,16 +491,41 @@ describe('every other limited route', () => {
     expect(result).toEqual(trippedAfter('me/email', 401))
   })
 
-  it('account deletion: 3 per hour', async () => {
+  it('account deletion: 3 per hour per user, whatever the client', async () => {
     signInAs(USER_ID)
 
-    const result = await statuses(5, () =>
+    const result = await statuses(5, (i) =>
       DELETE_ACCOUNT(
-        request('DELETE', { password: WRONG_PASSWORD, confirmation: 'DELETE MY ACCOUNT' }),
+        request(
+          'DELETE',
+          { password: WRONG_PASSWORD, confirmation: 'DELETE MY ACCOUNT' },
+          `client-${i}`,
+        ),
       ),
     )
 
     expect(result).toEqual(trippedAfter('me/account/delete', 401))
+    expect(await db.user.count({ where: { id: USER_ID } })).toBe(1)
+    expect(await counters('me/account/delete')).toEqual([{ identifier: USER_ID, count: 3 }])
+  })
+
+  it('account deletion: the refusal carries the rate limit headers', async () => {
+    signInAs(USER_ID)
+    await db.rateLimit.create({
+      data: { identifier: USER_ID, endpoint: 'me/account/delete', count: 3 },
+    })
+
+    const response = await DELETE_ACCOUNT(
+      request('DELETE', { password: PASSWORD, confirmation: 'DELETE MY ACCOUNT' }),
+    )
+
+    expect(response.status).toBe(429)
+    expect(response.headers.get('Retry-After')).toMatch(/^\d+$/)
+    expect(response.headers.get('X-RateLimit-Remaining')).toBe('0')
+    expect(await response.json()).toMatchObject({
+      error: expect.stringMatching(/^Too many requests\. Please try again in /),
+      retryAfter: expect.any(String),
+    })
     expect(await db.user.count({ where: { id: USER_ID } })).toBe(1)
   })
 
@@ -568,12 +593,15 @@ describe('every other limited route', () => {
     expect(result).toEqual(trippedAfter('admin/email-test', 400))
   })
 
-  it('project creation: 10 per hour per user and client', async () => {
+  it('project creation: 10 per hour per user, whatever the client', async () => {
     signInAs(USER_ID)
 
-    const result = await statuses(12, () => CREATE_PROJECT(request('POST', { name: '' })))
+    const result = await statuses(12, (i) =>
+      CREATE_PROJECT(request('POST', { name: '' }, `client-${i}`)),
+    )
 
     expect(result).toEqual(trippedAfter('projects/create', 400))
+    expect(await counters('projects/create')).toEqual([{ identifier: USER_ID, count: 10 }])
   })
 })
 
@@ -652,9 +680,8 @@ describe('a request under the limit still does its job, and is counted once', ()
 
     expect(response.status).toBe(200)
     expect(await db.user.count({ where: { id: 'rl-routes-doomed' } })).toBe(0)
-    expect(await counters('me/account/delete')).toEqual([
-      { identifier: expect.stringMatching(/^fingerprint:/), count: 1 },
-    ])
+    // The counter was kept under the user's id and went with the account
+    expect(await counters('me/account/delete')).toEqual([])
   })
 
   it('two-factor setup, recovery code regeneration and disabling all work in turn', async () => {
@@ -666,7 +693,8 @@ describe('a request under the limit still does its job, and is counted once', ()
     vi.useFakeTimers({ toFake: ['Date'] })
     const waitForNextCode = () => vi.setSystemTime(Date.now() + 30_000)
 
-    const enabled = await ME_2FA_VERIFY(request('POST', { code: code() }))
+    // Switching it on needs the password as well as the first code (PUNT-465)
+    const enabled = await ME_2FA_VERIFY(request('POST', { code: code(), password: PASSWORD }))
     const regenerated = await ME_2FA_REGENERATE(
       request('POST', { password: PASSWORD, totpCode: code() }),
     )
@@ -729,9 +757,7 @@ describe('a request under the limit still does its job, and is counted once', ()
     })
     expect(project?.columns).toHaveLength(4)
     expect(project?.members.map((member) => member.userId)).toContain(USER_ID)
-    expect(await counters('projects/create')).toEqual([
-      { identifier: expect.stringMatching(new RegExp(`^fingerprint:.*:${USER_ID}$`)), count: 1 },
-    ])
+    expect(await counters('projects/create')).toEqual([{ identifier: USER_ID, count: 1 }])
   })
 })
 

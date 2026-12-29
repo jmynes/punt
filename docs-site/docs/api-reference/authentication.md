@@ -273,6 +273,36 @@ DELETE /api/me/account
 }
 ```
 
+Send `totpCode` (and `isRecoveryCode: true` for a recovery code) as well if the
+account has two-factor authentication.
+
+| Status | Meaning |
+|--------|---------|
+| `400` | The only active system administrator, or the only owner of a project (the response then carries `projectKeys`; hand the projects over or delete them first) |
+| `401` | Wrong password, or a missing or wrong two-factor code |
+| `429` | Too many attempts (3 per hour per user; refused attempts that never reach the deletion are counted, a refusal for the reasons under `400` is not) |
+
 :::danger
 Account deletion is permanent and cannot be undone.
 :::
+
+## Two-Factor Authentication
+
+Every change to two-factor authentication needs the account's password.
+
+| Endpoint | Body | Confirmation |
+|----------|------|--------------|
+| `POST /api/me/2fa/setup` | `{ "password" }` | Password in the request, **or** a confirmation made with `POST /api/me/reauth` (`{ "purpose": "2fa-setup", "password" }`) |
+| `POST /api/me/2fa/verify` | `{ "code", "password" }` | The same as setup: one `2fa-setup` confirmation covers both steps for 5 minutes |
+| `POST /api/me/2fa/disable` | `{ "password", "totpCode", "isRecoveryCode"? }` | Password and a current code (or a recovery code) in the request |
+| `POST /api/me/2fa/recovery-codes/regenerate` | `{ "password", "totpCode", "isRecoveryCode"? }` | Password and a current code (or a recovery code) in the request |
+
+A request without the password it needs is answered with `400` and
+`"reauthRequired": true`; a wrong password or code with `401`. Wrong passwords
+and codes count toward the limit all password confirmations share (5 failed
+attempts per 15 minutes per user).
+
+The `2fa-setup` confirmation is an HTTP-only cookie that belongs to the browser
+session that made it; it ends when two-factor authentication is switched on,
+when you sign out and when the password changes. A request authenticated with
+an API key sends `password` with each step instead.

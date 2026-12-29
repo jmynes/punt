@@ -16,13 +16,12 @@ vi.mock('@/lib/auth-helpers', () => ({
   requireAuth: vi.fn(),
 }))
 
-vi.mock('@/lib/rate-limit', () => ({
-  consumeRateLimit: vi.fn(),
-  getClientIp: vi.fn().mockReturnValue('127.0.0.1'),
-}))
+vi.mock('@/lib/rate-limit', async () =>
+  (await import('@/__tests__/utils/rate-limit-mock')).mockRateLimitModule(),
+)
 
 /** An allowed request. `refund` is what the password confirmation calls when the password is right. */
-const ALLOWED = { allowed: true, remaining: 10, resetAt: new Date(), refund: async () => {} }
+const ALLOWED = allowedRateLimit(10)
 
 vi.mock('@/lib/password', () => ({
   hashPassword: vi.fn().mockResolvedValue('new_hashed_password'),
@@ -47,6 +46,7 @@ vi.mock('@/lib/events', () => ({
   },
 }))
 
+import { allowedRateLimit } from '@/__tests__/utils/rate-limit-mock'
 import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'

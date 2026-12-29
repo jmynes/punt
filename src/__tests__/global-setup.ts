@@ -2,7 +2,8 @@
  * Global test setup - runs once before all tests
  *
  * This ensures tests use an isolated test database, not the production database.
- * The schema is synced to the test database before tests run (never destructively).
+ * The schema is synced to the test database before tests run (never destructively),
+ * and the accounts, projects and rate limit counters of an earlier run are removed.
  */
 
 import { execSync } from 'node:child_process'
@@ -38,6 +39,12 @@ export async function setup() {
     // rely on it fail.
     execSync('pnpm exec tsx prisma/create-indexes.ts', {
       stdio: ['ignore', 'pipe', 'inherit'],
+      env: { ...process.env },
+    })
+    // What a run that was killed in the middle of a file left behind (its
+    // users, system administrators included) must not be there for this one
+    execSync('pnpm exec tsx src/__tests__/clean-test-database.ts', {
+      stdio: ['ignore', 'inherit', 'inherit'],
       env: { ...process.env },
     })
   } catch (error) {

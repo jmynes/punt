@@ -1,12 +1,21 @@
 import { NextResponse } from 'next/server'
 import { handleApiError } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
+import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
 
 /**
  * DELETE /api/admin/users/[username]/rate-limits - Clear rate limits for a user
- * Removes rate limit entries associated with this username (username-based limits only).
+ *
+ * Removes every counter kept for this user, under either key a counter can
+ * have: the username (sign-in: `auth/login`, `auth/2fa`) or the user's id
+ * (everything a signed-in user does: password confirmations `auth/reauth`,
+ * `me/password`, `me/email`, `me/2fa`, ...).
+ *
+ * Counters kept per client (sign-in attempts for a username that does not
+ * exist, registration, password reset requests) belong to no user and are not
+ * touched.
  */
 export async function DELETE(
   _request: Request,
@@ -20,23 +29,18 @@ export async function DELETE(
       return NextResponse.json({ success: true, deleted: 0 })
     }
 
-    // Find the user to verify they exist
     const user = await db.user.findFirst({
-      where: { username: { equals: username, mode: 'insensitive' } },
-      select: { username: true },
+      where: { username: equalsIgnoreCase(username) },
+      select: { id: true, username: true },
     })
 
     if (!user) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 })
     }
 
-    // Delete rate limit entries where identifier matches the username (case-insensitive)
-    // Note: This only clears username-based limits. IP/fingerprint-based limits
-    // (like auth/login) must be cleared via the global "Clear all auth rate limits" option.
+    // Exact matches: counters are written under the stored username and the id
     const result = await db.rateLimit.deleteMany({
-      where: {
-        identifier: { equals: user.username, mode: 'insensitive' },
-      },
+      where: { identifier: { in: [user.id, user.username] } },
     })
 
     return NextResponse.json({ success: true, deleted: result.count })

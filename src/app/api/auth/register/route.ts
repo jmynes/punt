@@ -57,7 +57,7 @@ export async function POST(request: Request) {
 
     // Check if username already exists (case-insensitive)
     const existingUsername = await db.user.findFirst({
-      where: { username: { equals: username, mode: 'insensitive' } },
+      where: { username: equalsIgnoreCase(username) },
     })
 
     if (existingUsername) {

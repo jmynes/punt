@@ -1,9 +1,23 @@
+import type { NextFetchEvent, NextRequest } from 'next/server'
 import NextAuth from 'next-auth'
 import { authConfig } from '@/lib/auth.config'
+import { withoutIssuedSessionCookie } from '@/lib/proxy-session-cookie'
 
-const { auth: proxy } = NextAuth(authConfig)
+const { auth } = NextAuth(authConfig)
 
-export { proxy }
+type AuthProxy = (request: NextRequest, event: NextFetchEvent) => Promise<Response>
+
+/**
+ * Route protection (see the `authorized` callback in auth.config.ts).
+ *
+ * Auth.js would also set the session cookie again on every response. The proxy
+ * cannot tell whether the server still accepts that session, so it does not
+ * issue it: see proxy-session-cookie.ts.
+ */
+export async function proxy(request: NextRequest, event: NextFetchEvent): Promise<Response> {
+  const response = await (auth as unknown as AuthProxy)(request, event)
+  return withoutIssuedSessionCookie(response)
+}
 
 export const config = {
   // Match all routes except static files, _next, and uploads.

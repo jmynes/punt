@@ -76,7 +76,7 @@ import { useCurrentUser } from '@/hooks/use-current-user'
 import { useDeleteUser } from '@/hooks/use-delete-user'
 import { getTabId } from '@/hooks/use-realtime'
 import { type GatedAction, useReauthGate } from '@/hooks/use-reauth-gate'
-import { patchAdminUsers } from '@/lib/admin-user-requests'
+import { deleteAdminUsers, patchAdminUsers, trackAdminUserChange } from '@/lib/admin-user-requests'
 import { apiFetch, withBasePath } from '@/lib/base-path'
 import { demoStorage, isDemoMode } from '@/lib/demo'
 import { HttpError } from '@/lib/http-error'
@@ -157,11 +157,9 @@ export function UserList() {
   const [lastSelectedId, setLastSelectedId] = useState<string | null>(null)
   const [bulkAction, setBulkAction] = useState<BulkAction>(null)
 
-  // Bulk delete confirmation state (requires credentials)
+  // Bulk delete: a confirmation naming the users, then the password dialog
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false)
-  const [deletePassword, setDeletePassword] = useState('')
-  const [showDeletePassword, setShowDeletePassword] = useState(false)
-  const [deleteError, setDeleteError] = useState('')
+  const [showBulkDeleteReauth, setShowBulkDeleteReauth] = useState(false)
 
   // Reset 2FA confirmation state
   const [reset2faUsername, setReset2faUsername] = useState<string | null>(null)
@@ -279,19 +277,23 @@ export function UserList() {
         showToast.info('User management is read-only in demo mode')
         return { user: { username, ...updates }, updates, previousUser }
       }
-      const res = await apiFetch(`/api/admin/users/${username}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
-        body: JSON.stringify(updates),
+      // Marked as on its way: until it is answered it has no undo entry, and
+      // Ctrl+Z must not undo the entry before it instead
+      return trackAdminUserChange(async () => {
+        const res = await apiFetch(`/api/admin/users/${username}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
+          body: JSON.stringify(updates),
+        })
+        if (!res.ok) {
+          const error = await res.json()
+          // Nothing changed: the password has to be confirmed first
+          if (isReauthRequired(error)) return REAUTH_REQUIRED
+          throw new Error(error.error || 'Failed to update user')
+        }
+        const updatedUser = await res.json()
+        return { user: updatedUser, updates, previousUser }
       })
-      if (!res.ok) {
-        const error = await res.json()
-        // Nothing changed: the password has to be confirmed first
-        if (isReauthRequired(error)) return REAUTH_REQUIRED
-        throw new Error(error.error || 'Failed to update user')
-      }
-      const updatedUser = await res.json()
-      return { user: updatedUser, updates, previousUser }
     },
     onSuccess: (result) => {
       if ('reauthRequired' in result || isDemoMode()) return
@@ -577,66 +579,62 @@ export function UserList() {
     },
   })
 
-  // Bulk permanent delete - requires credential verification
+  // Bulk permanent delete: one request, confirmed with the password and, for
+  // an admin with two-factor authentication, a code (the same dialog as a
+  // single delete). No earlier confirmation stands in for it.
   const bulkPermanentDeleteUsers = useMutation({
-    mutationFn: async ({ usernames, password }: { usernames: string[]; password: string }) => {
-      // First verify credentials
-      const verifyRes = await apiFetch('/api/auth/verify-credentials', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
-        body: JSON.stringify({ password }),
-      })
+    mutationFn: ({
+      usernames,
+      password,
+      totpCode,
+      isRecoveryCode,
+    }: {
+      usernames: string[]
+      password: string
+      totpCode?: string
+      isRecoveryCode?: boolean
+    }) => deleteAdminUsers(usernames, { password, totpCode, isRecoveryCode }, tabId),
+    onSuccess: (results) => {
+      const deleted = results.filter((result) => result.deleted)
+      const refused = results.filter((result) => !result.deleted)
 
-      if (!verifyRes.ok) {
-        const error = await verifyRes.json()
-        throw new Error(error.error || 'Invalid credentials')
+      // Their undo entries could only fail from now on
+      for (const result of deleted) {
+        if (result.deleted) useAdminUndoStore.getState().removeUserActions(result.id)
+      }
+      // An admin who deleted their own account with the others is signed out
+      if (deleted.some((result) => result.username === currentUser?.username)) {
+        signOut({ redirect: false }).then(() => {
+          window.location.href = withBasePath('/login')
+        })
+        return
       }
 
-      // Now delete users permanently. One at a time: every request has its
-      // password checked, and the server limits how many checks of one user's
-      // password may be in flight at once.
-      let succeeded = 0
-      let failed = 0
-      for (const uname of usernames) {
-        try {
-          const res = await apiFetch(`/api/admin/users/${uname}?permanent=true`, {
-            method: 'DELETE',
-            headers: { 'Content-Type': 'application/json', 'X-Tab-Id': tabId },
-            body: JSON.stringify({ confirmPassword: password }),
-          })
-          if (res.ok) succeeded++
-          else failed++
-        } catch {
-          failed++
-        }
-      }
-      return { succeeded, failed }
-    },
-    onSuccess: ({ succeeded, failed }) => {
       queryClient.invalidateQueries({ queryKey: ['admin', 'users'] })
-
-      if (failed === 0) {
-        showToast.success(`Permanently deleted ${succeeded} user${succeeded !== 1 ? 's' : ''}`)
+      const count = (n: number) => `${n} user${n !== 1 ? 's' : ''}`
+      if (refused.length === 0) {
+        showToast.success(`Permanently deleted ${count(deleted.length)}`)
       } else {
-        showToast.warning(`Deleted ${succeeded}, failed ${failed}`)
+        // Say why: the reason is something the admin can put right
+        const reasons = refused
+          .map((result) => `${result.username}: ${result.deleted ? '' : result.error}`)
+          .join(' ')
+        showToast.warning(
+          `Deleted ${count(deleted.length)}, could not delete ${count(refused.length)}`,
+          { description: reasons, duration: 10000 },
+        )
       }
       setSelectedIds(new Set())
       closeBulkDeleteDialog()
-    },
-    onError: (error) => {
-      setDeleteError(error.message)
     },
   })
 
   const closeBulkDeleteDialog = () => {
     setBulkDeleteOpen(false)
-    setDeletePassword('')
-    setShowDeletePassword(false)
-    setDeleteError('')
+    setShowBulkDeleteReauth(false)
   }
 
   const openBulkDeleteDialog = () => {
-    setDeleteError('')
     setBulkDeleteOpen(true)
   }
 
@@ -1182,17 +1180,6 @@ export function UserList() {
     // password prompt
     setBulkAction(null)
     runWithReauth(() => needsReauth(send()), prompt)
-  }
-
-  const handleBulkDelete = () => {
-    if (!deletePassword) {
-      setDeleteError('Please enter your password')
-      return
-    }
-    bulkPermanentDeleteUsers.mutate({
-      usernames: selectedUsers.map((u) => u.username),
-      password: deletePassword,
-    })
   }
 
   const getBulkActionDescription = () => {
@@ -1765,76 +1752,46 @@ export function UserList() {
               </div>
             )}
 
-            <form
-              className="space-y-4 py-2"
-              onSubmit={(e) => {
-                e.preventDefault()
-                if (!bulkPermanentDeleteUsers.isPending && deletePassword) handleBulkDelete()
-              }}
-            >
-              <p className="text-sm text-zinc-400">Enter your password to confirm deletion.</p>
-
-              <div className="space-y-2">
-                <Label htmlFor="delete-password" className="text-zinc-300">
-                  Your Password
-                </Label>
-                <div className="relative">
-                  <Input
-                    id="delete-password"
-                    type={showDeletePassword ? 'text' : 'password'}
-                    value={deletePassword}
-                    onChange={(e) => {
-                      setDeletePassword(e.target.value)
-                      setDeleteError('')
-                    }}
-                    placeholder="Enter your password"
-                    className="border-zinc-700 bg-zinc-800 text-zinc-100 pr-10"
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="absolute right-0 top-0 h-full px-3 text-zinc-500 hover:text-zinc-300"
-                    onClick={() => setShowDeletePassword(!showDeletePassword)}
-                  >
-                    {showDeletePassword ? (
-                      <EyeOff className="h-4 w-4" />
-                    ) : (
-                      <Eye className="h-4 w-4" />
-                    )}
-                  </Button>
-                </div>
-              </div>
-
-              {deleteError && (
-                <p className="text-sm text-red-400 flex items-center gap-2">
-                  <AlertTriangle className="h-4 w-4" />
-                  {deleteError}
-                </p>
-              )}
-
-              <DialogFooter>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={closeBulkDeleteDialog}
-                  className="text-zinc-300 hover:bg-zinc-800"
-                >
-                  Cancel
-                </Button>
-                <LoadingButton
-                  type="submit"
-                  loading={bulkPermanentDeleteUsers.isPending}
-                  loadingText="Deleting..."
-                  disabled={!deletePassword}
-                  className="bg-red-600 hover:bg-red-700 text-white"
-                >
-                  Delete Permanently
-                </LoadingButton>
-              </DialogFooter>
-            </form>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={closeBulkDeleteDialog}
+                className="text-zinc-300 hover:bg-zinc-800"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                onClick={() => {
+                  setBulkDeleteOpen(false)
+                  setShowBulkDeleteReauth(true)
+                }}
+                className="bg-red-600 hover:bg-red-700 text-white"
+              >
+                Delete Permanently
+              </Button>
+            </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        {/* The password and, with two-factor authentication, a code: as for a single delete */}
+        <ReauthDialog
+          open={showBulkDeleteReauth}
+          onOpenChange={setShowBulkDeleteReauth}
+          title="Confirm User Deletion"
+          description={`Enter your password to permanently delete ${selectedIds.size} user${selectedIds.size !== 1 ? 's' : ''}.`}
+          actionLabel="Delete Permanently"
+          actionVariant="destructive"
+          onConfirm={async (password, totpCode, isRecoveryCode) => {
+            await bulkPermanentDeleteUsers.mutateAsync({
+              usernames: selectedUsers.map((u) => u.username),
+              password,
+              totpCode,
+              isRecoveryCode,
+            })
+          }}
+        />
 
         {/* Reset 2FA confirmation dialog */}
         <Dialog open={!!reset2faUsername} onOpenChange={(open) => !open && closeReset2faDialog()}>
