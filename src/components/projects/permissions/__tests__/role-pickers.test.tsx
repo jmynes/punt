@@ -131,10 +131,11 @@ describe('the role picker of the Add Member dialog', () => {
   }
 
   it.each([
-    ['Owner', ['Admin', 'Lead', 'Member']],
+    // An Owner can make another Owner; no other role hands out its own rank
+    ['Owner', ['Owner', 'Admin', 'Lead', 'Member']],
     ['Admin', ['Lead', 'Member']],
     ['Lead', ['Member']],
-  ])('offers a project %s only the roles below their own', async (roleName, offered) => {
+  ])('offers a project %s only the roles they may assign', async (roleName, offered) => {
     viewer = { role: roleName, isSystemAdmin: false }
 
     expect(await offeredBy(await openDialog())).toEqual(offered)

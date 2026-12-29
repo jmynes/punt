@@ -1,5 +1,5 @@
 /**
- * Role rank: who may hand out which role.
+ * Role rank: who may hand out which role, and who may manage whom.
  *
  * A project's roles are ordered by `position`, 0 being the highest. The rule,
  * for adding a member with a role and for changing a member's role alike:
@@ -7,14 +7,24 @@
  *   a role can be assigned only by someone whose own role ranks strictly
  *   above it (a lower position number). A system admin may assign any role.
  *
- * Nobody hands out their own rank or a higher one, so `members.manage` cannot
- * be used to give an account more access than its holder has. That includes
- * the top role: only a system admin can make a second Owner.
+ * Nobody below the top hands out their own rank or a higher one, so
+ * `members.manage` cannot be used to give an account more access than its
+ * holder has.
  *
- * Pure functions, shared by the server check (`canAssignRole` in `check.ts`)
- * and the role pickers in the client, so the pickers offer what the server
- * accepts.
+ * The top role is the exception: its holders are peers. An Owner may make
+ * another member an Owner, and may demote or remove another Owner. (That a
+ * project always keeps one Owner is checked where the change is written.)
+ *
+ * The same comparison decides whose membership someone may change or end: a
+ * member of a role they could hand out.
+ *
+ * Pure functions, shared by the server checks (`canAssignRole` and
+ * `canManageMember` in `check.ts`) and the role pickers in the client, so the
+ * pickers offer what the server accepts.
  */
+
+/** Position of the highest role of a project (Owner). */
+export const TOP_ROLE_POSITION = 0
 
 /** The person assigning a role, as far as rank is concerned. */
 export interface RoleAssigner {
@@ -23,10 +33,15 @@ export interface RoleAssigner {
   rolePosition: number | null
 }
 
-/** Whether `assigner` may give someone the role at `rolePosition`. */
+/**
+ * Whether `assigner` may give someone the role at `rolePosition`; also whether
+ * they may change or end the membership of someone who holds that role.
+ */
 export function canAssignRolePosition(assigner: RoleAssigner, rolePosition: number): boolean {
   if (assigner.isSystemAdmin) return true
   if (assigner.rolePosition === null) return false
+  // Holders of the top role are peers: they may hand it out
+  if (assigner.rolePosition === TOP_ROLE_POSITION && rolePosition === TOP_ROLE_POSITION) return true
   return assigner.rolePosition < rolePosition
 }
 

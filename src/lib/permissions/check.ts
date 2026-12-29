@@ -171,9 +171,9 @@ export async function getRolePermissions(roleId: string): Promise<Permission[]> 
 }
 
 /**
- * Check if a user can manage another user's membership.
- * Owner can manage anyone. Admin can manage non-admins/non-owners.
- * This is used for role changes and member removal.
+ * Check if a user can manage another user's membership: only that of a member
+ * who ranks below them, except that an Owner can also manage another Owner
+ * (see `role-rank.ts`). This is used for role changes and member removal.
  */
 export async function canManageMember(
   actorUserId: string,
@@ -213,15 +213,18 @@ export async function canManageMember(
     return false
   }
 
-  // Can only manage users with lower rank (higher position number)
-  return actorMembership.role.position < targetMembership.role.position
+  // Only members of lower rank (higher position number); Owners also each other
+  return canAssignRolePosition(
+    { isSystemAdmin: false, rolePosition: actorMembership.role.position },
+    targetMembership.role.position,
+  )
 }
 
 /**
  * Check if a user can assign a specific role to members: when adding a member
  * and when changing a member's role. Needs `members.manage`, and the role must
- * rank strictly below the user's own (see `role-rank.ts`); a system admin can
- * assign any role.
+ * rank strictly below the user's own, except that an Owner can assign Owner
+ * (see `role-rank.ts`); a system admin can assign any role.
  */
 export async function canAssignRole(
   actorUserId: string,
@@ -256,7 +259,7 @@ export async function canAssignRole(
     return false
   }
 
-  // Can only assign roles of lower rank (higher position number)
+  // Only roles of lower rank (higher position number); an Owner also Owner
   return canAssignRolePosition(
     { isSystemAdmin: false, rolePosition: actorMembership.role.position },
     targetRole.position,
