@@ -232,6 +232,11 @@ export interface ProjectData {
   color: string
   columns?: Array<{ id: string; name: string; order: number }>
   members?: Array<{ user: { id: string; name: string }; role: { name: string } }>
+  /**
+   * In the project list: the name of the key's user's role in the project
+   * (for a system admin's key "admin" for every project, member or not)
+   */
+  role?: string
   _count?: { tickets: number; members: number }
 }
 
@@ -558,22 +563,6 @@ export interface RoleData {
 /** The roles of a project, as its members see them. */
 export async function listProjectRoles(projectKey: string) {
   return apiRequest<RoleData[]>('GET', `/api/projects/${projectKey}/roles`)
-}
-
-export async function listRoles(projectKey: string) {
-  // Roles come with project details
-  const result = await getProject(projectKey)
-  if (result.error) return { error: result.error }
-
-  // We need to fetch roles from the project settings endpoint
-  // For now, return default roles
-  return {
-    data: [
-      { id: 'owner', name: 'Owner' },
-      { id: 'admin', name: 'Admin' },
-      { id: 'member', name: 'Member' },
-    ] as RoleData[],
-  }
 }
 
 // ============================================================================

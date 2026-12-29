@@ -10,6 +10,7 @@ import {
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
+import { canAssignRole } from '@/lib/permissions/check'
 import { consumeRateLimit } from '@/lib/rate-limit'
 import { findUserToAdd, memberUserSelect, NO_SUCH_USER } from '@/lib/user-directory'
 
@@ -80,7 +81,8 @@ export async function GET(
 
 /**
  * POST /api/projects/[projectId]/members - Add a member to a project
- * Requires members.manage permission
+ * Requires members.manage permission, and the role must rank below the
+ * caller's own (system admins may assign any role): `canAssignRole`
  *
  * Body: `{ roleId, identifier }` (exact username or exact email address,
  * ignoring case) or `{ roleId, userId }`.
@@ -123,6 +125,16 @@ export async function POST(
 
     if (!role) {
       return NextResponse.json({ error: 'Invalid role for this project' }, { status: 400 })
+    }
+
+    // The same rank rule as a role change (PATCH on a member): only a role
+    // that ranks below the caller's own, unless the caller is a system admin.
+    // Before anyone is looked up, so the answer says nothing about accounts.
+    if (!(await canAssignRole(user.id, projectId, role.id))) {
+      return NextResponse.json(
+        { error: 'Cannot assign roles equal to or higher than your own' },
+        { status: 403 },
+      )
     }
 
     // A system admin has the whole directory anyway: no limit, plain answers.

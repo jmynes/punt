@@ -50,9 +50,19 @@ const CONTENT = Buffer.from('not really a picture')
 const pathOf = (filename: string) =>
   getFileStorage().join(process.cwd(), 'public', 'uploads', filename)
 
+/** A file as POST /api/upload leaves it: stored, and recorded for the project. */
+async function storeFile(filename = FILE) {
+  await getFileStorage().writeFile(pathOf(filename), CONTENT)
+  await db.upload.upsert({
+    where: { path: filename },
+    create: { path: filename, uploaderId: alice.id, projectId: fixture.projectId },
+    update: { uploaderId: alice.id, projectId: fixture.projectId },
+  })
+}
+
 /** An attachment of Alice's on a ticket, with its file in storage. */
 async function seedAttachment(id: string, ticketId: string, filename = FILE) {
-  await getFileStorage().writeFile(pathOf(filename), CONTENT)
+  await storeFile(filename)
   await db.attachment.create({
     data: {
       id,
@@ -107,6 +117,7 @@ afterEach(() => {
 })
 
 afterAll(async () => {
+  await db.upload.deleteMany({ where: { projectId: fixture.projectId } })
   await fixture.cleanup()
 })
 
@@ -159,7 +170,7 @@ describe('undoing the removal of an attachment puts the same attachment back', (
 
   it('lets a member undo the removal of her own attachment', async () => {
     session.user = mallory
-    await getFileStorage().writeFile(pathOf(FILE), CONTENT)
+    await storeFile()
     const attached = await ATTACH(jsonRequest({ attachments: [{ filename: FILE }] }), {
       params: Promise.resolve({ projectId: KEY, ticketId: otherTicket }),
     })

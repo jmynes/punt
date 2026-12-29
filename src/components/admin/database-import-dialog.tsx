@@ -205,10 +205,14 @@ export function DatabaseImportDialog({
   const isConfirmValid = confirmText === REQUIRED_CONFIRMATION
 
   const totalFilesRestored = result
-    ? result.files.attachmentsRestored + result.files.avatarsRestored
+    ? result.files.attachmentsRestored +
+      result.files.avatarsRestored +
+      (result.files.uploadsRestored ?? 0)
     : 0
   const totalFilesMissing = result
-    ? result.files.attachmentsMissing + result.files.avatarsMissing
+    ? result.files.attachmentsMissing +
+      result.files.avatarsMissing +
+      (result.files.uploadsMissing ?? 0)
     : 0
 
   return (
@@ -525,6 +529,12 @@ export function DatabaseImportDialog({
                         <span className="text-green-400">{result.files.attachmentsRestored}</span>
                       </>
                     )}
+                    {(result.files.uploadsRestored ?? 0) > 0 && (
+                      <>
+                        <span className="text-zinc-400">Embedded images restored:</span>
+                        <span className="text-green-400">{result.files.uploadsRestored}</span>
+                      </>
+                    )}
                     {result.files.avatarsRestored > 0 && (
                       <>
                         <span className="text-zinc-400">Avatars restored:</span>
@@ -562,6 +572,37 @@ export function DatabaseImportDialog({
                       {result.files.missingFiles.length > 5 && (
                         <p className="mt-2 text-xs text-amber-300/60">
                           And {result.files.missingFiles.length - 5} more...
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Files the backup named that were not written */}
+              {(result.files.rejectedFiles?.length ?? 0) > 0 && (
+                <div className="p-3 bg-amber-900/20 border border-amber-800 rounded-lg">
+                  <div className="flex items-start gap-2">
+                    <FileWarning className="h-4 w-4 text-amber-400 flex-shrink-0 mt-0.5" />
+                    <div className="text-sm">
+                      <p className="font-medium text-amber-400">
+                        {result.files.rejectedFiles.length} file
+                        {result.files.rejectedFiles.length > 1 ? 's' : ''} not restored
+                      </p>
+                      <p className="text-amber-300/70 mt-1">
+                        The backup names files outside the uploads folder, or under names an upload
+                        cannot have. They were skipped.
+                      </p>
+                      <ul className="mt-2 text-xs text-amber-300/60 space-y-0.5">
+                        {result.files.rejectedFiles.slice(0, 5).map((file) => (
+                          <li key={file} className="truncate">
+                            {file}
+                          </li>
+                        ))}
+                      </ul>
+                      {result.files.rejectedFiles.length > 5 && (
+                        <p className="mt-2 text-xs text-amber-300/60">
+                          And {result.files.rejectedFiles.length - 5} more...
                         </p>
                       )}
                     </div>

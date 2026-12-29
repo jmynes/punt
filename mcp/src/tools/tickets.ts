@@ -23,7 +23,6 @@ import {
   updateComment,
   updateTicket,
 } from '../api-client.js'
-import { resolveUser } from '../resolve-user.js'
 import {
   errorResponse,
   escapeMarkdown,
@@ -36,6 +35,7 @@ import {
   textResponse,
   truncate,
 } from '../utils.js'
+import { resolveMemberUserId } from './members.js'
 
 /**
  * Format a compact summary for a newly created ticket.
@@ -507,17 +507,17 @@ export function registerTicketTools(server: McpServer) {
       // Get assignee ID if specified
       let assigneeId: string | undefined
       if (assignee) {
-        const result = await resolveUser(assignee)
-        if (result.error) return result.error
-        assigneeId = result.user.id
+        const result = await resolveMemberUserId(projectKey, assignee)
+        if (result.error !== undefined) return errorResponse(result.error)
+        assigneeId = result.userId
       }
 
       // Get reporter ID if specified
       let reporterId: string | undefined
       if (reporter) {
-        const result = await resolveUser(reporter)
-        if (result.error) return result.error
-        reporterId = result.user.id
+        const result = await resolveMemberUserId(projectKey, reporter)
+        if (result.error !== undefined) return errorResponse(result.error)
+        reporterId = result.userId
       }
 
       // Get sprint ID if specified
@@ -747,9 +747,9 @@ export function registerTicketTools(server: McpServer) {
         if (assignee === null) {
           updateData.assigneeId = null
         } else {
-          const result = await resolveUser(assignee)
-          if (result.error) return result.error
-          updateData.assigneeId = result.user.id
+          const result = await resolveMemberUserId(parsed.projectKey, assignee)
+          if (result.error !== undefined) return errorResponse(result.error)
+          updateData.assigneeId = result.userId
         }
       }
 

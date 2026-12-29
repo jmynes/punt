@@ -42,6 +42,7 @@ import {
   nextTicketOrder,
   TICKET_ALLOCATION_TRANSACTION_OPTIONS,
 } from '@/lib/ticket-number'
+import { claimEmbeddedUploads } from '@/lib/upload-access'
 import { type IssueType, type Priority, RESOLUTIONS } from '@/types'
 
 type Tx = Prisma.TransactionClient
@@ -436,6 +437,9 @@ export async function createTicket(
   // or there are too many) leaves no ticket behind
   const ticket = await db.$transaction(async (tx) => {
     const [newTicket] = await insertTickets(tx, user, projectId, [data])
+    // A file the creator uploaded without a project and embeds in the
+    // description becomes this project's
+    await claimEmbeddedUploads(tx, data.description, user.id, projectId)
     if (!uploads) return newTicket
     await attachUploads(tx, newTicket.id, uploads, user.id)
     return tx.ticket.findUniqueOrThrow({

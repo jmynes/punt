@@ -7,6 +7,7 @@ import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { hasPermission } from '@/lib/permissions/check'
 import { USER_SELECT_SUMMARY } from '@/lib/prisma-selects'
+import { claimEmbeddedUploads } from '@/lib/upload-access'
 
 const updateCommentSchema = z.object({
   content: z.string().min(1, 'Comment content is required'),
@@ -88,14 +89,20 @@ export async function PATCH(
 
     const { content } = parsed.data
 
-    const comment = await db.comment.update({
-      where: { id: commentId },
-      data: { content },
-      include: {
-        author: {
-          select: USER_SELECT_SUMMARY,
+    const comment = await db.$transaction(async (tx) => {
+      // Files of whoever saves the text, not of the comment's author: a
+      // moderator's edit does not hand out the author's files
+      await claimEmbeddedUploads(tx, content, user.id, projectId)
+
+      return tx.comment.update({
+        where: { id: commentId },
+        data: { content },
+        include: {
+          author: {
+            select: USER_SELECT_SUMMARY,
+          },
         },
-      },
+      })
     })
 
     // Emit SSE event

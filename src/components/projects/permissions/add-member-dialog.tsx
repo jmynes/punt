@@ -2,7 +2,7 @@
 
 import { useQueryClient } from '@tanstack/react-query'
 import { Check, ChevronsUpDown, Loader2, UserPlus, Users, X } from 'lucide-react'
-import { useCallback, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button, LoadingButton } from '@/components/ui/button'
 import {
@@ -35,8 +35,10 @@ import {
 } from '@/components/ui/select'
 import { availableUserKeys, memberKeys, useAvailableUsers } from '@/hooks/queries/use-members'
 import { useProjectRoles } from '@/hooks/queries/use-roles'
+import { useRoleAssigner } from '@/hooks/use-permissions'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
+import { assignableRoles } from '@/lib/permissions/role-rank'
 import { showToast } from '@/lib/toast'
 import { cn, getAvatarColor } from '@/lib/utils'
 import { type MemberSnapshot, useAdminUndoStore } from '@/stores/admin-undo-store'
@@ -85,9 +87,16 @@ export function AddMemberDialog({ projectId, trigger }: AddMemberDialogProps) {
   const { data: roles, isLoading: rolesLoading } = useProjectRoles(projectId)
   const { pushMemberAdd } = useAdminUndoStore()
 
-  // Find default role (Member role, or first non-Owner role)
-  const defaultRole =
-    roles?.find((r) => r.name === 'Member') ?? roles?.find((r) => r.name !== 'Owner')
+  // Only the roles this user may hand out are offered: the ones that rank
+  // below their own (the server refuses any other)
+  const assigner = useRoleAssigner(projectId)
+  const offeredRoles = useMemo(
+    () => (assigner ? assignableRoles(roles ?? [], assigner) : []),
+    [roles, assigner],
+  )
+
+  // Find default role (Member role, or the lowest role that can be assigned)
+  const defaultRole = offeredRoles.find((r) => r.name === 'Member') ?? offeredRoles.at(-1)
 
   // Filter out users already in the pending queue
   const pendingUserIds = new Set(pendingMembers.map((m) => m.user.id))
@@ -191,8 +200,6 @@ export function AddMemberDialog({ projectId, trigger }: AddMemberDialogProps) {
       setIsSubmitting(false)
     }
   }
-
-  const assignableRoles = roles || []
 
   const handleAddExact = async () => {
     const named = identifier.trim()
@@ -310,7 +317,7 @@ export function AddMemberDialog({ projectId, trigger }: AddMemberDialogProps) {
                   <SelectValue placeholder="Select role..." />
                 </SelectTrigger>
                 <SelectContent>
-                  {assignableRoles.map((role) => (
+                  {offeredRoles.map((role) => (
                     <SelectItem key={role.id} value={role.id}>
                       <div className="flex items-center gap-2">
                         <div
@@ -480,7 +487,7 @@ export function AddMemberDialog({ projectId, trigger }: AddMemberDialogProps) {
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
-                              {assignableRoles.map((role) => (
+                              {offeredRoles.map((role) => (
                                 <SelectItem key={role.id} value={role.id}>
                                   <div className="flex items-center gap-2">
                                     <div
@@ -516,7 +523,7 @@ export function AddMemberDialog({ projectId, trigger }: AddMemberDialogProps) {
                           <SelectValue placeholder="Select role..." />
                         </SelectTrigger>
                         <SelectContent>
-                          {assignableRoles.map((role) => (
+                          {offeredRoles.map((role) => (
                             <SelectItem key={role.id} value={role.id}>
                               <div className="flex items-center gap-2">
                                 <div

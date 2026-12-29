@@ -7,6 +7,7 @@ import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { USER_SELECT_SUMMARY } from '@/lib/prisma-selects'
+import { claimEmbeddedUploads } from '@/lib/upload-access'
 
 const createCommentSchema = z.object({
   content: z.string().min(1, 'Comment content is required'),
@@ -93,21 +94,27 @@ export async function POST(
 
     const { content, isSystemGenerated, source } = parsed.data
 
-    const comment = await db.comment.create({
-      data: {
-        content,
-        isSystemGenerated,
-        source,
-        ticketId,
-        authorId: user.id,
-        // Taken from the authenticated request only, never from the body
-        ...agentColumns(user),
-      },
-      include: {
-        author: {
-          select: USER_SELECT_SUMMARY,
+    const comment = await db.$transaction(async (tx) => {
+      // A file the author uploaded without a project and embeds here becomes
+      // this project's: the people who can read the comment can open it
+      await claimEmbeddedUploads(tx, content, user.id, projectId)
+
+      return tx.comment.create({
+        data: {
+          content,
+          isSystemGenerated,
+          source,
+          ticketId,
+          authorId: user.id,
+          // Taken from the authenticated request only, never from the body
+          ...agentColumns(user),
         },
-      },
+        include: {
+          author: {
+            select: USER_SELECT_SUMMARY,
+          },
+        },
+      })
     })
 
     // Emit SSE event so other clients refresh the ticket

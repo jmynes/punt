@@ -1,10 +1,11 @@
 /**
- * A restored backup keeps its attachments readable (real test database).
+ * A restored backup keeps its uploaded files readable (real test database).
  *
- * Who may read a stored file is decided by its Upload row, and an export does
- * not carry those rows: the import derives them from the imported tickets.
- * Without that, every attachment of a restored database would be served to
- * system admins only.
+ * Who may read a stored file is decided by its Upload row. A backup carries
+ * those rows and the import restores them as they were. A backup made before
+ * uploads were exported has none: the import then derives them from the
+ * imported tickets. Without either, every attachment of a restored database
+ * would be served to system admins only.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -98,6 +99,62 @@ describe('importing a backup', () => {
     expect(await canReadUpload(viewer(OUTSIDER), ATTACHED)).toBe(false)
     expect(await canReadUpload(viewer(OUTSIDER), EMBEDDED)).toBe(false)
     expect(await db.upload.findUnique({ where: { path: STALE } })).toBeNull()
+  })
+
+  it('restores the rows of the backup as they were: uploader, project and time', async () => {
+    const before = await db.upload.findMany({ orderBy: { path: 'asc' } })
+    const data = await exportDatabase()
+    expect(data.uploads?.map((upload) => upload.path).sort()).toEqual([ATTACHED, EMBEDDED].sort())
+
+    await importDatabase(data)
+
+    expect(await db.upload.findMany({ orderBy: { path: 'asc' } })).toEqual(before)
+  })
+
+  it('derives nothing when the backup carries its rows', async () => {
+    // The description mentions a file that has no row: it gets none
+    await db.ticket.update({
+      where: { id: 'bkup-ticket' },
+      data: { description: `![shot](/uploads/${EMBEDDED}) ![x](/uploads/${STALE})` },
+    })
+    const data = await exportDatabase()
+
+    await importDatabase(data)
+
+    expect(await db.upload.findUnique({ where: { path: STALE } })).toBeNull()
+    expect(await canReadUpload(viewer(MEMBER), STALE)).toBe(false)
+  })
+
+  it('derives the rows from the tickets for a backup made before uploads were exported', async () => {
+    const { uploads: _, ...data } = await exportDatabase()
+
+    await importDatabase(data)
+
+    expect(await canReadUpload(viewer(MEMBER), ATTACHED)).toBe(true)
+    expect(await canReadUpload(viewer(MEMBER), EMBEDDED)).toBe(true)
+    expect(await canReadUpload(viewer(OUTSIDER), ATTACHED)).toBe(false)
+    expect(await canReadUpload(viewer(OUTSIDER), EMBEDDED)).toBe(false)
+  })
+
+  it('skips a row whose path no stored upload can have', async () => {
+    const data = await exportDatabase()
+    data.uploads = [
+      ...(data.uploads ?? []),
+      ...['avatars/someone.webp', '../outside.png', 'sub/folder.png'].map((path, index) => ({
+        id: `bkup-bad-${index}`,
+        path,
+        createdAt: new Date().toISOString(),
+        uploaderId: MEMBER,
+        projectId: PROJECT.id,
+      })),
+    ]
+
+    const result = await importDatabase(data)
+
+    expect(result.success).toBe(true)
+    expect((await db.upload.findMany()).map((upload) => upload.path).sort()).toEqual(
+      [ATTACHED, EMBEDDED].sort(),
+    )
   })
 
   it('records that the imported database needs no further backfill', async () => {

@@ -21,6 +21,7 @@ import {
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import '@mdxeditor/editor/style.css'
 import { oneDark } from '@codemirror/theme-one-dark'
+import { displayImageUrl } from '@/lib/image-url'
 import type { TicketWithRelations, UserSummary } from '@/types'
 import { autocompletePlugin } from './autocomplete-plugin'
 import { CustomBlockTypeSelect } from './custom-block-type-select'
@@ -33,6 +34,9 @@ import { ResponsiveListsToggle } from './responsive-lists-toggle'
 import { ResponsiveStrikeSupSubToggle } from './responsive-strike-sup-sub-toggle'
 import { ResponsiveUndoRedoToggle } from './responsive-undo-redo-toggle'
 import { ResponsiveViewModeToggle } from './responsive-view-mode-toggle'
+
+/** Where an image of the text is requested from (see `displayImageUrl`). */
+const previewImage = async (src: string) => displayImageUrl(src)
 
 interface DescriptionEditorProps {
   markdown: string
@@ -130,6 +134,9 @@ export const DescriptionEditor = React.memo(function DescriptionEditor({
       linkDialogPlugin(),
       imagePlugin({
         ImageDialog: CustomImageDialog,
+        // The text keeps the app-relative URL of an uploaded image; the base
+        // path is added when the image is shown
+        imagePreviewHandler: previewImage,
       }),
       tablePlugin(),
       thematicBreakPlugin(),
