@@ -51,7 +51,7 @@ export async function DELETE(request: Request) {
 
     // One transaction: the account and everything that goes with it are
     // deleted, or the deletion is refused with the reason and nothing changes
-    const deletion = await deleteUserAccount(currentUser.id)
+    const deletion = await deleteUserAccount(currentUser.id, currentUser.id)
     if (!deletion.deleted) {
       if (deletion.reason === 'sole-owner' || deletion.reason === 'last-admin') {
         await rateLimit.refund()

@@ -102,6 +102,8 @@ async function cleanup() {
   await db.rateLimit.deleteMany({ where: { identifier: { startsWith: PREFIX } } })
   await db.project.deleteMany({ where: { id: PROJECT } })
   await db.user.deleteMany({ where: { id: { startsWith: PREFIX } } })
+  // And the records of the accounts a test deleted: the ids are used again
+  await db.deletedUser.deleteMany({ where: { id: { startsWith: PREFIX } } })
 }
 
 beforeEach(async () => {

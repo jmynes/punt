@@ -170,8 +170,9 @@ export async function POST(
         )
       }
 
-      // An uploader who was deleted since went with their account, as the
-      // database would have done to a row that was still there
+      // An uploader whose account was deleted since: the row comes back as
+      // the deletion would have left it, without the user and pointing at the
+      // record of the deleted account (see @/lib/deleted-users)
       const uploaderIds = [
         ...new Set(fresh.flatMap(({ attachment }) => attachment.uploaderId ?? [])),
       ]
@@ -182,13 +183,15 @@ export async function POST(
       const existingUploaders = new Set(uploaders.map((uploader) => uploader.id))
 
       await tx.attachment.createMany({
-        data: fresh.map(({ attachment }) => ({
-          ...attachment,
-          uploaderId:
-            attachment.uploaderId && existingUploaders.has(attachment.uploaderId)
-              ? attachment.uploaderId
-              : null,
-        })),
+        data: fresh.map(({ attachment }) => {
+          const uploaderGone =
+            attachment.uploaderId !== null && !existingUploaders.has(attachment.uploaderId)
+          return {
+            ...attachment,
+            uploaderId: uploaderGone ? null : attachment.uploaderId,
+            deletedUploaderId: uploaderGone ? attachment.uploaderId : attachment.deletedUploaderId,
+          }
+        }),
       })
       return spentIds
     })

@@ -123,6 +123,8 @@ async function removeTestData() {
   await db.rateLimit.deleteMany({ where: { identifier: { startsWith: PREFIX } } })
   await db.project.deleteMany({ where: { id: { startsWith: PREFIX } } })
   await db.user.deleteMany({ where: { id: { startsWith: PREFIX } } })
+  // And the records of the accounts a test deleted: the ids are used again
+  await db.deletedUser.deleteMany({ where: { id: { startsWith: PREFIX } } })
 }
 
 /** Resolves once `count` database sessions are waiting for a lock. */
@@ -258,6 +260,8 @@ describe('deleting the only owner of a project', () => {
     for (let round = 0; round < 5; round++) {
       await db.project.deleteMany({ where: { id: SHARED } })
       await db.user.deleteMany({ where: { id: { in: [OWNER, CO_OWNER] } } })
+      // And the records of the accounts a test deleted: the ids are used again
+      await db.deletedUser.deleteMany({ where: { id: { in: [OWNER, CO_OWNER] } } })
       await db.user.createMany({
         data: [OWNER, CO_OWNER].map((id) => ({ id, username: id, name: id, passwordHash: 'x' })),
       })

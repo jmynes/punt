@@ -27,6 +27,7 @@ import {
   User,
 } from 'lucide-react'
 import { AgentVia } from '@/components/common/agent-via'
+import { DeletedUserAvatar, DeletedUserName } from '@/components/common/deleted-user'
 import { ResolutionBadge } from '@/components/common/resolution-badge'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
@@ -61,6 +62,8 @@ interface UserMeta {
   username: string
   avatar?: string | null
   avatarColor?: string | null
+  /** The account was deleted since: shown by the name it had. */
+  deleted?: boolean
 }
 
 interface LinkMeta {
@@ -109,6 +112,10 @@ function parseColumnValue(value: ActivityValue): ColumnMeta | null {
  */
 function parseUserValue(value: ActivityValue): UserMeta | null {
   if (!value || value === 'null') return null
+  // Somebody whose account was deleted since (resolved by the API from its record)
+  if (typeof value === 'object' && 'deleted' in value) {
+    return { id: value.id, name: value.name, username: '', deleted: true }
+  }
   // If it's already a user object (from API resolution), use it directly
   if (typeof value === 'object' && 'name' in value) {
     return {
@@ -227,7 +234,9 @@ function ActivityRow({
   return (
     <div className="flex gap-2.5 py-1.5 group">
       <div className={cn('mt-0.5 shrink-0', iconColor)}>
-        {entry.user ? (
+        {!entry.user && entry.deletedUser ? (
+          <DeletedUserAvatar user={entry.deletedUser} />
+        ) : entry.user ? (
           <ActivityAvatar user={entry.user} size="sm" />
         ) : (
           <div className="h-6 w-6 rounded-full bg-zinc-800 flex items-center justify-center">
@@ -237,7 +246,7 @@ function ActivityRow({
       </div>
       <div className="flex-1 min-w-0">
         <p className="text-sm text-zinc-300 leading-snug">
-          <UserName user={entry.user} />
+          <UserName user={entry.user} deletedUser={entry.deletedUser} />
           {agent && (
             <>
               {' '}
@@ -312,7 +321,9 @@ function ActivityGroupRow({ entry }: { entry: ActivityGroupEntry }) {
     return (
       <div className="flex gap-2.5 py-1.5 group">
         <div className={cn('mt-0.5 shrink-0', isMarked ? 'text-green-500' : 'text-zinc-400')}>
-          {entry.user ? (
+          {!entry.user && entry.deletedUser ? (
+            <DeletedUserAvatar user={entry.deletedUser} />
+          ) : entry.user ? (
             <ActivityAvatar user={entry.user} size="sm" />
           ) : (
             <div className="h-6 w-6 rounded-full bg-zinc-800 flex items-center justify-center">
@@ -322,7 +333,8 @@ function ActivityGroupRow({ entry }: { entry: ActivityGroupEntry }) {
         </div>
         <div className="flex-1 min-w-0">
           <p className="text-sm text-zinc-300 leading-snug">
-            <UserName user={entry.user} /> <AgentSuffix agent={entry.agent} />
+            <UserName user={entry.user} deletedUser={entry.deletedUser} />{' '}
+            <AgentSuffix agent={entry.agent} />
             {isMarked ? (
               <span>
                 {showResolution ? (
@@ -378,7 +390,9 @@ function ActivityGroupRow({ entry }: { entry: ActivityGroupEntry }) {
   return (
     <div className="flex gap-2.5 py-1.5 group">
       <div className="mt-0.5 shrink-0">
-        {entry.user ? (
+        {!entry.user && entry.deletedUser ? (
+          <DeletedUserAvatar user={entry.deletedUser} />
+        ) : entry.user ? (
           <ActivityAvatar user={entry.user} size="sm" />
         ) : (
           <div className="h-6 w-6 rounded-full bg-zinc-800 flex items-center justify-center">
@@ -388,7 +402,8 @@ function ActivityGroupRow({ entry }: { entry: ActivityGroupEntry }) {
       </div>
       <div className="flex-1 min-w-0">
         <p className="text-sm text-zinc-300 leading-snug">
-          <UserName user={entry.user} /> <AgentSuffix agent={entry.agent} />
+          <UserName user={entry.user} deletedUser={entry.deletedUser} />{' '}
+          <AgentSuffix agent={entry.agent} />
           made {entry.changes.length} changes
         </p>
         <div className="mt-1 space-y-0.5">
@@ -416,7 +431,9 @@ function CommentRow({ entry }: { entry: CommentEntry }) {
   return (
     <div className="flex gap-2.5 py-2 group">
       <div className="mt-0.5 shrink-0">
-        {entry.user ? (
+        {!entry.user && entry.deletedUser ? (
+          <DeletedUserAvatar user={entry.deletedUser} />
+        ) : entry.user ? (
           <ActivityAvatar user={entry.user} size="sm" />
         ) : (
           <div className="h-6 w-6 rounded-full bg-zinc-800 flex items-center justify-center">
@@ -426,7 +443,13 @@ function CommentRow({ entry }: { entry: CommentEntry }) {
       </div>
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2">
-          <span className="text-sm font-medium text-zinc-200">{entry.user?.name ?? 'Unknown'}</span>
+          {!entry.user && entry.deletedUser ? (
+            <DeletedUserName user={entry.deletedUser} className="text-sm font-medium" />
+          ) : (
+            <span className="text-sm font-medium text-zinc-200">
+              {entry.user?.name ?? 'Unknown'}
+            </span>
+          )}
           <AgentVia agent={entry.agent} className="text-xs" />
           <span className="text-xs text-zinc-500">commented</span>
           {entry.isEdited && <span className="text-xs text-zinc-600">(edited)</span>}
@@ -488,7 +511,15 @@ function AgentSuffix({ agent }: { agent: { name: string } | null | undefined }) 
   )
 }
 
-function UserName({ user }: { user: { name: string; username: string } | null }) {
+function UserName({
+  user,
+  deletedUser,
+}: {
+  user: { name: string; username: string } | null
+  /** Who it was, when the account was deleted since. */
+  deletedUser?: { id?: string; name: string | null } | null
+}) {
+  if (!user && deletedUser) return <DeletedUserName user={deletedUser} className="font-medium" />
   if (!user) return <span className="text-zinc-500">System</span>
   return <span className="font-medium text-zinc-200">{user.name}</span>
 }
@@ -804,6 +835,15 @@ function ColumnBadge({ column }: { column: ColumnMeta | null }) {
  */
 function UserBadge({ user }: { user: UserMeta | null }) {
   if (!user) return <span className="text-zinc-500">none</span>
+
+  if (user.deleted) {
+    return (
+      <span className="inline-flex items-center gap-1 bg-zinc-800/50 px-1.5 py-0.5 rounded text-xs">
+        <DeletedUserAvatar user={user} className="h-3.5 w-3.5" />
+        <DeletedUserName user={user} className="font-medium" />
+      </span>
+    )
+  }
 
   // Use avatarColor if available, otherwise fall back to id-based color generation
   // This matches how avatars are rendered throughout the app

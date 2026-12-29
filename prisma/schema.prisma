@@ -334,6 +334,8 @@ model Sprint {
   completedAt   DateTime?
   completedById String?
   completedBy   User?     @relation("SprintCompleter", fields: [completedById], references: [id], onDelete: SetNull)
+  // The DeletedUser record of the user who completed the sprint, once their account was deleted
+  deletedCompletedById String?
 
   // Completion metrics (calculated at close)
   completedTicketCount   Int?
@@ -416,6 +418,8 @@ model Ticket {
   assignee   User?   @relation("Assignee", fields: [assigneeId], references: [id], onDelete: SetNull)
   creatorId  String?
   creator    User?   @relation("Creator", fields: [creatorId], references: [id], onDelete: SetNull)
+  // The DeletedUser record of the reporter, once their account was deleted
+  deletedCreatorId String?
 
   // Sprint
   sprintId String?
@@ -520,6 +524,8 @@ model TicketActivity {
   ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
   userId    String?
   user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  // The DeletedUser record of the user who did this, once their account was deleted
+  deletedUserId String?
   action    String   // created, updated, moved, assigned, labeled, sprint_changed, commented, etc.
   field     String?  // which field changed (for updates)
   oldValue  String?  // previous value (stringified)
@@ -567,8 +573,11 @@ model Comment {
 
   ticketId String
   ticket   Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
-  authorId String
-  author   User   @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  // Null once the author's account was deleted: the comment stays (see DeletedUser)
+  authorId String?
+  author   User?  @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  // The DeletedUser record of the author. Plain id, not a relation.
+  deletedAuthorId String?
 
   @@index([ticketId])
 }
@@ -587,6 +596,8 @@ model Attachment {
   // Track who uploaded the attachment for ownership-based permission checks
   uploaderId String?
   uploader   User?  @relation("Uploader", fields: [uploaderId], references: [id], onDelete: SetNull)
+  // The DeletedUser record of the uploader, once their account was deleted
+  deletedUploaderId String?
 
   @@index([ticketId])
   @@index([uploaderId])
@@ -761,6 +772,30 @@ model EmailVerificationToken {
   createdAt DateTime @default(now())
 
   @@index([userId])
+}
+
+// The record of a deleted account, kept so that what the user wrote still says
+// who wrote it. Written by deleteUserAccount() in the transaction that deletes
+// the User row. No relations: `id` is the id the user had, and the rows that
+// pointed at the user keep it in a plain column (Comment.deletedAuthorId,
+// TicketActivity.deletedUserId, Ticket.deletedCreatorId,
+// Attachment.deletedUploaderId, Sprint.deletedCompletedById).
+//
+// Everybody who can see the content sees `name`. Everything else is for system
+// administrators only. An administrator can erase a record: the content is then
+// labelled "Deleted user" with no name. Nothing here can sign in: no password,
+// no 2FA secret, no API key.
+model DeletedUser {
+  id            String   @id
+  name          String
+  username      String
+  email         String?
+  avatarColor   String?
+  joinedAt      DateTime // when the account was created
+  deletedAt     DateTime @default(now())
+  deletedByName String?  // the administrator who deleted it; null when the user did
+
+  @@index([deletedAt])
 }
 
 model Agent {

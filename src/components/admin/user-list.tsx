@@ -85,6 +85,7 @@ import { showToast } from '@/lib/toast'
 import { getAvatarColor, getInitials } from '@/lib/utils'
 import { useAdminUndoStore } from '@/stores/admin-undo-store'
 import { CreateUserDialog } from './create-user-dialog'
+import { DeletedAccountsDialog } from './deleted-accounts-dialog'
 
 interface User {
   id: string
@@ -1246,6 +1247,7 @@ export function UserList() {
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+          <DeletedAccountsDialog />
           <CreateUserDialog />
         </div>
       </PageHeader>

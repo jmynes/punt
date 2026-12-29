@@ -5,6 +5,7 @@ import { ticketKeys } from '@/hooks/queries/use-tickets'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import type { UserSummary } from '@/lib/data-provider'
+import type { DeletedUserSummary } from '@/lib/deleted-user-label'
 import { demoStorage, isDemoMode } from '@/lib/demo'
 import { HttpError } from '@/lib/http-error'
 import { areServerIds } from '@/lib/temp-id'
@@ -20,8 +21,11 @@ export interface CommentInfo {
   /** Set when the author's agent wrote this comment through an MCP API key. */
   agent?: { id: string | null; name: string } | null
   ticketId: string
-  authorId: string
-  author: UserSummary
+  /** Null once the author's account was deleted: see `deletedAuthor`. */
+  authorId: string | null
+  author: UserSummary | null
+  /** The author, by name, when their account was deleted. Null for everybody else. */
+  deletedAuthor?: DeletedUserSummary | null
 }
 
 export const commentKeys = {

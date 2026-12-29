@@ -529,7 +529,7 @@ export async function DELETE(
       // Hard delete, in one transaction: everything goes, or it is refused with the reason
       // (The only active system administrator and the only owner of a project
       // are refused there, under a lock.)
-      const deletion = await deleteUserAccount(existingUser.id)
+      const deletion = await deleteUserAccount(existingUser.id, currentUser.id)
       if (!deletion.deleted) {
         return accountDeletionRefused(
           deletion,

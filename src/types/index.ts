@@ -287,6 +287,11 @@ export interface TicketWithRelations {
   createdByAgentOwnerName: string | null
   assignee: UserSummary | null
   creator: UserSummary
+  /**
+   * The reporter, by name, when their account was deleted (`creator` is then
+   * null in what the API returns). `name` is null once the record was erased.
+   */
+  deletedCreator?: { id: string; name: string | null } | null
   sprint: SprintSummary | null
   carriedFromSprint: SprintSummary | null
   labels: LabelSummary[]

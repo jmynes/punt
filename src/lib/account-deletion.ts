@@ -1,8 +1,13 @@
 import { NextResponse } from 'next/server'
 import { Prisma } from '@/generated/prisma/client'
-import { isRecordNotFoundError, recordNotFoundResponse } from '@/lib/api-utils'
+import {
+  isRecordNotFoundError,
+  isUniqueConstraintError,
+  recordNotFoundResponse,
+} from '@/lib/api-utils'
 import { removeAvatarFile } from '@/lib/avatar-file'
 import { db } from '@/lib/db'
+import { recordDeletedUser } from '@/lib/deleted-users'
 import { isLastActiveSystemAdmin, lockActiveSystemAdmins } from '@/lib/system-admins'
 
 /**
@@ -136,6 +141,26 @@ async function projectsLeftWithoutOwner(
   return projects.map((project) => project.key)
 }
 
+/** What a deletion needs to know about the user, the record of the account included. */
+const DELETION_SELECT = {
+  username: true,
+  isSystemAdmin: true,
+  avatar: true,
+  name: true,
+  email: true,
+  avatarColor: true,
+  createdAt: true,
+} as const
+
+/** The name an administrator is recorded under as the one who deleted an account. */
+async function displayNameOf(tx: Prisma.TransactionClient, userId: string): Promise<string> {
+  const user = await tx.user.findUnique({
+    where: { id: userId },
+    select: { name: true, username: true },
+  })
+  return user?.name.trim() || user?.username || 'An administrator'
+}
+
 /**
  * Permanently delete a user, for "delete my account" and for an administrator's
  * permanent delete. Either everything below happens or nothing does: it is one
@@ -144,13 +169,21 @@ async function projectsLeftWithoutOwner(
  * What goes with the user is decided by the `onDelete` rule of each relation in
  * prisma/schema.prisma:
  *
- * - The user's own records are deleted: project memberships, comments, watcher
- *   entries, ticket edit history, chat sessions, agents (MCP API keys), tokens.
- * - Content shared with a project stays, no longer attributed to anybody:
- *   tickets they reported or were assigned, activity entries, attachments they
+ * - The user's own records are deleted: project memberships, watcher entries,
+ *   ticket edit history, chat sessions, agents (MCP API keys), tokens.
+ * - Content shared with a project stays: comments, tickets they reported or
+ *   were assigned, activity entries, attachments they
  *   uploaded, sprints they completed, invitations they sent. The files they
  *   uploaded to a project stay readable by its members (the Upload row keeps
  *   its project); a file they uploaded for no project is left to system admins.
+ *
+ * What stays keeps saying who it was by: one `DeletedUser` row is written here,
+ * and the comments, activity entries, tickets, attachments and sprints that
+ * pointed at the user are marked with its id (see `@/lib/deleted-users`).
+ *
+ * @param userId - The user to delete
+ * @param actingUserId - Who is deleting: the same id when users delete their
+ *   own account, an administrator's otherwise (recorded by name)
  *
  * Rate limit counters are not a relation: they are kept under the user's id or
  * username, and are removed here. The avatar file is removed once the
@@ -164,13 +197,16 @@ async function projectsLeftWithoutOwner(
  *   has other members: they make somebody else an owner, or delete the
  *   project, first.
  */
-export async function deleteUserAccount(userId: string): Promise<AccountDeletionResult> {
+export async function deleteUserAccount(
+  userId: string,
+  actingUserId: string,
+): Promise<AccountDeletionResult> {
   let avatar: string | null = null
   try {
     const result = await db.$transaction(async (tx): Promise<AccountDeletionResult> => {
       let user = await tx.user.findUnique({
         where: { id: userId },
-        select: { username: true, isSystemAdmin: true, avatar: true },
+        select: DELETION_SELECT,
       })
       if (!user) return { deleted: false, reason: 'not-found' }
 
@@ -180,7 +216,7 @@ export async function deleteUserAccount(userId: string): Promise<AccountDeletion
         const activeAdmins = await lockActiveSystemAdmins(tx)
         user = await tx.user.findUnique({
           where: { id: userId },
-          select: { username: true, isSystemAdmin: true, avatar: true },
+          select: DELETION_SELECT,
         })
         if (!user) return { deleted: false, reason: 'not-found' }
         if (isLastActiveSystemAdmin(activeAdmins, userId)) {
@@ -192,6 +228,14 @@ export async function deleteUserAccount(userId: string): Promise<AccountDeletion
       if (projectKeys.length > 0) {
         return { deleted: false, reason: 'sole-owner', projectKeys }
       }
+
+      // The record of the account, and the mark on what the user wrote: before
+      // the delete, which sets those references to null
+      await recordDeletedUser(
+        tx,
+        { id: userId, ...user },
+        actingUserId === userId ? null : await displayNameOf(tx, actingUserId),
+      )
 
       await tx.rateLimit.deleteMany({
         where: { identifier: { in: [userId, user.username] } },
@@ -211,8 +255,10 @@ export async function deleteUserAccount(userId: string): Promise<AccountDeletion
       console.error('Account deletion blocked by a foreign key:', error)
       return { deleted: false, reason: 'still-referenced' }
     }
-    if (isRecordNotFoundError(error)) {
-      // Another request deleted the user after this one had looked them up
+    if (isRecordNotFoundError(error) || isUniqueConstraintError(error)) {
+      // Another request deleted the user after this one had looked them up.
+      // (The unique constraint is the record of the deleted account: the other
+      // request wrote it first.)
       return { deleted: false, reason: 'gone' }
     }
     throw error

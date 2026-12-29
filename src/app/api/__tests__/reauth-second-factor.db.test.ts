@@ -362,6 +362,8 @@ async function cleanup() {
   // POST /api/me/mcp-key leaves an agent that refers to the user
   await db.agent.deleteMany({ where: { ownerId: USER_ID } })
   await db.user.deleteMany({ where: { id: USER_ID } })
+  // And the records of the accounts a test deleted: the ids are used again
+  await db.deletedUser.deleteMany({ where: { id: USER_ID } })
 }
 
 beforeEach(async () => {

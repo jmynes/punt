@@ -343,7 +343,7 @@ export async function DELETE(request: Request) {
         outcome.set(username, { username, deleted: false, error: 'User not found' })
         continue
       }
-      const deletion = await deleteUserAccount(user.id)
+      const deletion = await deleteUserAccount(user.id, currentUser.id)
       if (deletion.deleted) {
         // The user's session is rejected from now on: tell their open tabs to
         // sign out, which also ends the event streams they hold open

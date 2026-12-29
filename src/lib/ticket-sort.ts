@@ -48,8 +48,10 @@ export function createTicketComparator(
         bVal = b.assignee?.name.toLowerCase() || 'zzz'
         break
       case 'reporter':
-        aVal = a.creator.name.toLowerCase()
-        bVal = b.creator.name.toLowerCase()
+        // A reporter whose account was deleted sorts by the name it had; the
+        // API sends no creator for such a ticket
+        aVal = (a.creator?.name ?? a.deletedCreator?.name ?? 'zzz').toLowerCase()
+        bVal = (b.creator?.name ?? b.deletedCreator?.name ?? 'zzz').toLowerCase()
         break
       case 'sprint':
         aVal = a.sprint?.name.toLowerCase() || 'zzz'

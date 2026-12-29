@@ -9,6 +9,9 @@ vi.mock('@/lib/db', () => {
     projectMember: { findMany: vi.fn(async () => []) },
     project: { findMany: vi.fn(async () => []) },
     rateLimit: { deleteMany: vi.fn() },
+    // The record of the deleted account, and the marks on what the user wrote
+    deletedUser: { create: vi.fn() },
+    $executeRaw: vi.fn(),
     $queryRaw: vi.fn(),
   }
   db.$transaction = vi.fn(async (run: (tx: unknown) => unknown) => run(db))
@@ -54,6 +57,11 @@ describe('DELETE /api/me/account', () => {
       totpSecret: null,
       totpRecoveryCodes: null,
       isSystemAdmin: false,
+      username: 'leaving',
+      name: 'Leaving User',
+      email: null,
+      avatarColor: null,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
     })
     mockDb.user.delete.mockResolvedValue({ id: USER_ID })
     mockDb.projectMember.findMany.mockResolvedValue([])

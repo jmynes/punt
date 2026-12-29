@@ -173,6 +173,8 @@ async function cleanup() {
   await other.user.deleteMany({
     where: { OR: [{ id: { in: USER_IDS } }, { username: NEW_ADMIN }] },
   })
+  // And the records of the accounts a test deleted: the ids are used again
+  await other.deletedUser.deleteMany({ where: { id: { in: USER_IDS } } })
 }
 
 // The shared test database can be slow when other suites run next to this one

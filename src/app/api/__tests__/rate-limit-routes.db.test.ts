@@ -98,6 +98,8 @@ async function removeTestData() {
   await db.user.deleteMany({
     where: { OR: [{ id: { startsWith: 'rl-routes-' } }, { username: { startsWith: 'rl-reg-' } }] },
   })
+  // And the records of the accounts a test deleted: the ids are used again
+  await db.deletedUser.deleteMany({ where: { id: { startsWith: 'rl-routes-' } } })
 }
 
 async function counters(endpoint: RateLimitEndpoint) {

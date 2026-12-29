@@ -2,13 +2,21 @@
 
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { apiFetch } from '@/lib/base-path'
+import type { DeletedUserSummary } from '@/lib/deleted-user-label'
 import { isDemoMode } from '@/lib/demo'
 import { HttpError } from '@/lib/http-error'
 import { areServerIds } from '@/lib/temp-id'
 import type { UserSummary } from '@/types'
 
+/** Somebody named in an assignee change whose account was deleted since. */
+export interface DeletedAssigneeValue {
+  id: string
+  name: string
+  deleted: true
+}
+
 /** Activity value can be a string, user object (for assignee), or null */
-export type ActivityValue = string | UserSummary | null
+export type ActivityValue = string | UserSummary | DeletedAssigneeValue | null
 
 /** The agent that performed an entry, when it arrived through an agent's MCP API key. */
 export interface ActivityAgent {
@@ -29,6 +37,8 @@ export interface ActivityEntry {
   type: 'activity'
   id: string
   user: UserSummary | null
+  /** Who did this, by name, when their account was deleted since. */
+  deletedUser?: DeletedUserSummary | null
   /** Set when the user's agent performed this, rather than the user by hand. */
   agent?: ActivityAgent | null
   action: string
@@ -43,6 +53,8 @@ export interface ActivityGroupEntry {
   type: 'activity_group'
   id: string
   user: UserSummary | null
+  /** Who did this, by name, when their account was deleted since. */
+  deletedUser?: DeletedUserSummary | null
   /** Set when the user's agent performed this, rather than the user by hand. */
   agent?: ActivityAgent | null
   changes: ActivityChange[]
@@ -54,6 +66,8 @@ export interface CommentEntry {
   type: 'comment'
   id: string
   user: UserSummary | null
+  /** Who did this, by name, when their account was deleted since. */
+  deletedUser?: DeletedUserSummary | null
   /** Set when the user's agent performed this, rather than the user by hand. */
   agent?: ActivityAgent | null
   content: string

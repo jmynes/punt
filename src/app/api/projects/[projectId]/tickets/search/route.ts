@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { handleApiError } from '@/lib/api-utils'
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import { withDeletedCreators } from '@/lib/deleted-users'
 import { TICKET_SELECT_FULL, transformTicket } from '@/lib/prisma-selects'
 
 /**
@@ -93,7 +94,7 @@ export async function GET(
       return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
     })
 
-    return NextResponse.json(sortedTickets.map(transformTicket))
+    return NextResponse.json(await withDeletedCreators(sortedTickets.map(transformTicket)))
   } catch (error) {
     return handleApiError(error, 'search tickets')
   }

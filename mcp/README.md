@@ -50,6 +50,8 @@ pnpm --dir mcp exec tsx src/index.ts
 
 `get_ticket_activity` returns a ticket's history (field changes and comments) one page at a time, listed oldest first. Optional `limit` (default 30, max 100), `type` (`all`, `activity`, `comment`) and `cursor`; when older entries exist the result names the cursor to pass. Sprint history is not included.
 
+A user whose account was deleted is still named in `list_comments`, `get_ticket_activity` and as the reporter in `get_ticket`, as `Name (deleted user)`; once an administrator erased the record of the account, as `Deleted user`. Entries without any user are attributed to `System`.
+
 `add_ticket_link` and `remove_ticket_link` change a ticket, so they need the right to edit it: `tickets.manage_any`, or `tickets.manage_own` for a ticket the key's user created. The ticket in question is the source (`fromKey`) when adding and the ticket named by `key` when removing, which may be either end of the link. The ticket at the other end only has to be in the same project. Without that right the tool reports the API's 403. `list_ticket_links` needs project membership only.
 
 `add_attachment` uploads the file and attaches it in two API calls. The second names the stored file only (`filename` from the upload's answer): the server reads the size and type from the file it stored and refuses anything that is not an upload on this server, or a file that is already attached to a ticket. The `filename` given to the tool is kept as the name the attachment is listed under (`list_attachments`); it is display text and never decides which file is attached or its type. `delete_attachment` removes the attachment but keeps the stored file.

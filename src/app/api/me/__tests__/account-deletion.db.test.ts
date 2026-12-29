@@ -222,7 +222,14 @@ const FIXTURES: Record<string, (userId: string) => Promise<FixtureRow>> = {
     const row = await db.comment.create({
       data: { authorId: userId, ticketId: ticket.id, content: 'A comment by the leaving user' },
     })
-    return { table: 'Comment', column: 'authorId', id: row.id, afterDeletion: 'row deleted' }
+    // Kept since PUNT-465: what a deleted user wrote stays, attributed to the
+    // record of the deleted account (deleted-user-history.db.test.ts)
+    return {
+      table: 'Comment',
+      column: 'authorId',
+      id: row.id,
+      afterDeletion: 'row kept, reference cleared',
+    }
   },
   'Attachment.uploader': async (userId) => {
     const ticket = await newTicket({ creatorId: BYSTANDER_ID })
@@ -325,6 +332,8 @@ async function removeTestData() {
   await db.user.deleteMany({ where: { id: { startsWith: PREFIX } } })
   // Upload rows outlive their project and their uploader (the file is still stored)
   await db.upload.deleteMany({ where: { path: { startsWith: PREFIX } } })
+  // The records of the accounts these tests deleted: the ids are used again
+  await db.deletedUser.deleteMany({ where: { id: { startsWith: PREFIX } } })
 }
 
 /** A user with a row in every relation, in a project that belongs to somebody else. */

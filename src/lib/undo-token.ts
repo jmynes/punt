@@ -90,7 +90,7 @@ export interface AttachmentUndoData {
  * Version of `AttachmentUndoData`. Raise it whenever the Attachment model
  * changes (a test compares the columns with a recorded list).
  */
-export const ATTACHMENT_UNDO_VERSION = 1
+export const ATTACHMENT_UNDO_VERSION = 2
 
 /** Who a token is for, where it is valid and what its data looks like. */
 export interface UndoTokenBinding {

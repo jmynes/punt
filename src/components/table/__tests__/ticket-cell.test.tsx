@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   createMockLabel,
   createMockSprint,
@@ -8,6 +8,9 @@ import {
 import { render, screen } from '@/__tests__/utils/test-utils'
 import type { BacklogColumn } from '@/stores/backlog-store'
 import { TicketCell } from '../ticket-cell'
+
+// Nobody here is an administrator: no record of a deleted account is known
+vi.mock('@/hooks/queries/use-deleted-users', () => ({ useDeletedUserRecord: () => undefined }))
 
 const createColumn = (id: string): BacklogColumn => ({
   id: id as BacklogColumn['id'],
@@ -227,6 +230,38 @@ describe('TicketCell', () => {
         />,
       )
       expect(screen.getByText('Jane Smith')).toBeInTheDocument()
+    })
+
+    it('should name a reporter whose account was deleted, marked as deleted', () => {
+      const ticket = createMockTicket({
+        creator: null as never,
+        deletedCreator: { id: 'gone', name: 'Jane Smith' },
+      })
+      const { container } = render(
+        <TicketCell
+          column={createColumn('reporter')}
+          ticket={ticket}
+          projectKey="TEST"
+          getStatusName={mockGetStatusName}
+        />,
+      )
+      const name = screen.getByRole('button', { name: 'Jane Smith, deleted user' })
+      expect(name).toHaveClass('italic', 'decoration-dotted')
+      expect(container.querySelector('svg.lucide-user-x')).not.toBeNull()
+      expect(screen.queryByText('Unknown')).toBeNull()
+    })
+
+    it('should say "Unknown" for a ticket that never had a reporter', () => {
+      const ticket = createMockTicket({ creator: null as never })
+      render(
+        <TicketCell
+          column={createColumn('reporter')}
+          ticket={ticket}
+          projectKey="TEST"
+          getStatusName={mockGetStatusName}
+        />,
+      )
+      expect(screen.getByText('Unknown')).toBeInTheDocument()
     })
   })
 

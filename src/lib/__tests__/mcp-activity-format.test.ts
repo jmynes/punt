@@ -243,6 +243,39 @@ describe('MCP formatTicketActivity', () => {
     expect(out).toContain('10:10 UTC | Jordan Mynes via agent Claude | commented')
   })
 
+  it('names a deleted user, and a deleted assignee, with "(deleted user)"', () => {
+    const out = formatTicketActivity(
+      'PUNT-1',
+      page([
+        {
+          type: 'activity',
+          id: 'a1',
+          user: null,
+          deletedUser: { id: 'u9', name: 'Jane Doe' },
+          action: 'assigned',
+          field: 'assignee',
+          oldValue: null,
+          newValue: { id: 'u8', name: 'Old Hand', deleted: true },
+          createdAt: '2026-12-01T10:00:00.000Z',
+        },
+        {
+          type: 'comment',
+          id: 'c1',
+          user: null,
+          deletedUser: { id: 'u9', name: null },
+          content: 'Hello',
+          isSystemGenerated: false,
+          source: null,
+          isEdited: false,
+          createdAt: '2026-12-01T09:00:00.000Z',
+        },
+      ]),
+    )
+    expect(out).toContain('| Jane Doe (deleted user) |')
+    expect(out).toContain('Old Hand (deleted user)')
+    expect(out).toContain('| Deleted user | commented')
+  })
+
   it('attributes entries without a user to System', () => {
     const out = formatTicketActivity(
       'PUNT-1',
