@@ -151,6 +151,8 @@ let strangers: string[] = []
 async function cleanup() {
   await db.rateLimit.deleteMany({ where: { identifier: { startsWith: PREFIX } } })
   await db.user.deleteMany({ where: { id: { startsWith: PREFIX } } })
+  // And the records of the accounts a test deleted: the ids are used again
+  await db.deletedUser.deleteMany({ where: { id: { startsWith: PREFIX } } })
 }
 
 beforeEach(async () => {

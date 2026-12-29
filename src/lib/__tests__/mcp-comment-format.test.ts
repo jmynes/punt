@@ -30,4 +30,31 @@ describe('MCP formatCommentAuthor', () => {
       "Jordan Mynes via agent jordan's\\_agent #1",
     )
   })
+
+  it('names a deleted author with "(deleted user)"', () => {
+    expect(
+      formatCommentAuthor({ ...base, author: null, deletedAuthor: { name: 'Jane Doe' } }),
+    ).toBe('Jane Doe (deleted user)')
+  })
+
+  it('says only "Deleted user" once the record of the account was erased', () => {
+    expect(formatCommentAuthor({ ...base, author: null, deletedAuthor: { name: null } })).toBe(
+      'Deleted user',
+    )
+  })
+
+  it('keeps the agent of a deleted author', () => {
+    expect(
+      formatCommentAuthor({
+        ...base,
+        author: null,
+        deletedAuthor: { name: 'Jane Doe' },
+        agent: { id: null, name: 'helper' },
+      }),
+    ).toBe('Jane Doe (deleted user) via agent helper')
+  })
+
+  it('falls back to System for a comment without anybody', () => {
+    expect(formatCommentAuthor({ ...base, author: null })).toBe('System')
+  })
 })

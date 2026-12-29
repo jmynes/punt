@@ -71,6 +71,8 @@ const MALLORY = actor('mallory')
 /** A user who is deleted in some tests. */
 const GHOST = actor('ghost')
 const USERS = [ALICE, BOB, MALLORY, GHOST]
+/** The id of an account that was deleted before any of this: only its record id is left on rows. */
+const FORMER = `${P}-former`
 
 const COL_TODO = `${P}-col-todo`
 const COL_DONE = `${P}-col-done`
@@ -264,6 +266,8 @@ const FULL_TICKET: Prisma.TicketUncheckedCreateInput = {
   columnId: COL_DONE,
   assigneeId: BOB.id,
   creatorId: ALICE.id,
+  // The first reporter's account was deleted; the ticket was given to Alice since
+  deletedCreatorId: FORMER,
   sprintId: SPRINT_ACTIVE,
   isCarriedOver: true,
   carriedFromSprintId: SPRINT_PAST,
@@ -349,6 +353,15 @@ async function seedFullTicket() {
         createdAt: at('2025-11-13T13:00:00.000Z'),
         updatedAt: at('2025-11-13T13:00:00.000Z'),
       },
+      {
+        id: `${P}-comment-4`,
+        content: 'Somebody whose account was deleted wrote this',
+        ticketId: FULL,
+        authorId: null,
+        deletedAuthorId: FORMER,
+        createdAt: at('2025-11-09T09:00:00.000Z'),
+        updatedAt: at('2025-11-09T09:00:00.000Z'),
+      },
     ],
   })
   await db.attachment.createMany({
@@ -362,6 +375,17 @@ async function seedFullTicket() {
         ticketId: FULL,
         uploaderId: BOB.id,
         createdAt: at('2025-11-14T14:00:00.000Z'),
+      },
+      {
+        id: `${P}-attachment-2`,
+        filename: 'old-notes.txt',
+        mimeType: 'text/plain',
+        size: 12,
+        url: '/uploads/old-notes.txt',
+        ticketId: FULL,
+        uploaderId: null,
+        deletedUploaderId: FORMER,
+        createdAt: at('2025-11-09T09:30:00.000Z'),
       },
     ],
   })
@@ -425,6 +449,15 @@ async function seedFullTicket() {
         agentId: AGENT,
         agentName: 'Robot',
         createdAt: at('2025-11-20T10:00:00.000Z'),
+      },
+      {
+        id: `${P}-activity-3`,
+        ticketId: FULL,
+        userId: null,
+        deletedUserId: FORMER,
+        action: 'updated',
+        field: 'title',
+        createdAt: at('2025-11-09T09:45:00.000Z'),
       },
     ],
   })
@@ -494,6 +527,24 @@ const SNAPSHOT_SHAPES: Record<number, Record<string, string>> = {
       'addedAt carriedFromSprintId entryType exitStatus id removedAt sprintId ticketId',
     activities:
       'action agentId agentName createdAt field groupId id newValue oldValue ticketId userId',
+    edits: 'createdAt field id newValue oldValue ticketId userId',
+    names: 'assignee column parentNumber projectKey sprint sprintCompleted',
+  }, // Rows say which deleted account they belonged to (see @/lib/deleted-users)
+  2: {
+    snapshot:
+      'activities attachments blockedTicketActivityIds childIds comments edits labels links names rankAboveId sprintHistory ticket watchers',
+    ticket:
+      'affectedVersion assigneeId carriedFromSprintId carriedOverCount columnId createdAt createdByAgentId createdByAgentIdSnapshot createdByAgentName createdByAgentOwnerName creatorId deletedCreatorId description dueDate environment estimate fixVersion id isCarriedOver number order parentId priority projectId resolution resolvedAt sprintId startDate storyPoints title type updatedAt',
+    labels: 'id name',
+    watchers: 'createdAt id ticketId userId',
+    comments:
+      'agentId agentName authorId content createdAt deletedAuthorId id isSystemGenerated source ticketId updatedAt',
+    attachments: 'createdAt deletedUploaderId filename id mimeType size ticketId uploaderId url',
+    links: 'createdAt fromTicketId id linkType toTicketId',
+    sprintHistory:
+      'addedAt carriedFromSprintId entryType exitStatus id removedAt sprintId ticketId',
+    activities:
+      'action agentId agentName createdAt deletedUserId field groupId id newValue oldValue ticketId userId',
     edits: 'createdAt field id newValue oldValue ticketId userId',
     names: 'assignee column parentNumber projectKey sprint sprintCompleted',
   },
@@ -908,20 +959,20 @@ describe('what the ticket referred to is gone by the time of the undo', () => {
     expect(after).toEqual({ ...before, ticket: [{ ...before.ticket[0], parentId: null }] })
   })
 
-  it('restores without what belonged to a user who was deleted', async () => {
+  it('restores what a user wrote who was deleted since, attributed to the deleted account', async () => {
     const { before, restored, after } = await undoAfter(() =>
       db.user.delete({ where: { id: GHOST.id } }),
     )
 
     expect(restored.status).toBe(200)
-    expect(notesOf(restored)).toEqual([
-      'UNDOR-7: without 1 watcher (deleted)',
-      'UNDOR-7: without 1 comment by deleted users',
-    ])
+    // Only the watcher entry went with the user; the comment is kept
+    expect(notesOf(restored)).toEqual(['UNDOR-7: without 1 watcher (deleted)'])
     expect(after).toEqual({
       ...before,
       watchers: before.watchers.filter((w) => w.userId !== GHOST.id),
-      comments: before.comments.filter((c) => c.authorId !== GHOST.id),
+      comments: before.comments.map((c) =>
+        c.authorId === GHOST.id ? { ...c, authorId: null, deletedAuthorId: GHOST.id } : c,
+      ),
     })
   })
 
@@ -932,19 +983,22 @@ describe('what the ticket referred to is gone by the time of the undo', () => {
     })
 
     expect(restored.status).toBe(200)
-    expect(notesOf(restored)).toEqual([
-      'UNDOR-7: without its assignee Bob (deleted)',
-      'UNDOR-7: without 1 comment by deleted users',
-    ])
+    expect(notesOf(restored)).toEqual(['UNDOR-7: without its assignee Bob (deleted)'])
     expect(after).toEqual({
       ...before,
       // The agent row is gone too; its name stays in the snapshot columns
       ticket: [{ ...before.ticket[0], assigneeId: null, createdByAgentId: null }],
-      comments: before.comments.filter((c) => c.authorId !== BOB.id),
-      // As the database does for a ticket that was never deleted: the
-      // attachment and the history stay, without the user
-      attachments: before.attachments.map((a) => ({ ...a, uploaderId: null })),
-      activities: before.activities.map((a) => (a.userId === BOB.id ? { ...a, userId: null } : a)),
+      // As for a ticket that was there when the account was deleted: what the
+      // user wrote, attached and changed stays, pointing at the deleted account
+      comments: before.comments.map((c) =>
+        c.authorId === BOB.id ? { ...c, authorId: null, deletedAuthorId: BOB.id } : c,
+      ),
+      attachments: before.attachments.map((a) =>
+        a.uploaderId === BOB.id ? { ...a, uploaderId: null, deletedUploaderId: BOB.id } : a,
+      ),
+      activities: before.activities.map((a) =>
+        a.userId === BOB.id ? { ...a, userId: null, deletedUserId: BOB.id } : a,
+      ),
       edits: [],
     })
   })
@@ -1203,7 +1257,7 @@ describe('only what the server deleted for this user can be restored', () => {
     expect(again.status).toBe(200)
     expect(again.body.alreadyRestored).toEqual([FULL])
     expect(await dump(FULL)).toEqual(before)
-    expect(await db.comment.count({ where: { ticketId: FULL } })).toBe(3)
+    expect(await db.comment.count({ where: { ticketId: FULL } })).toBe(4)
   })
 
   it('refuses a snapshot of another version than the server writes now', async () => {

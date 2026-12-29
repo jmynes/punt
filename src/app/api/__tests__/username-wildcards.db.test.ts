@@ -103,6 +103,8 @@ async function cleanup() {
   await db.rateLimit.deleteMany({ where: { identifier: { startsWith: PREFIX } } })
   await db.rateLimit.deleteMany({ where: { identifier: { startsWith: 'fingerprint:' } } })
   await db.user.deleteMany({ where: { username: { startsWith: PREFIX } } })
+  // And the records of the accounts a test deleted: the ids are used again
+  await db.deletedUser.deleteMany({ where: { username: { startsWith: PREFIX } } })
 }
 
 beforeEach(async () => {

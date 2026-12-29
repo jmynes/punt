@@ -9,7 +9,8 @@
  * for no reason of its own.
  *
  * The global setup calls this before the first test, so every run starts
- * without accounts, projects or rate limit counters. It must only ever be
+ * without accounts, records of deleted accounts, projects or rate limit
+ * counters. It must only ever be
  * pointed at a test database: the global setup has checked the URL by then,
  * and this checks it again.
  */
@@ -19,6 +20,7 @@ export interface LeftoverCleanupClient {
   rateLimit: { deleteMany(): PromiseLike<{ count: number }> }
   project: { deleteMany(): PromiseLike<{ count: number }> }
   user: { deleteMany(): PromiseLike<{ count: number }> }
+  deletedUser: { deleteMany(): PromiseLike<{ count: number }> }
 }
 
 /** True for a connection URL that names a test database ("punt_test..."). */
@@ -49,5 +51,8 @@ export async function removeLeftoverTestData(
   const rateLimits = await client.rateLimit.deleteMany()
   const projects = await client.project.deleteMany()
   const users = await client.user.deleteMany()
+  // The records of accounts deleted by an earlier run: tests use the ids again,
+  // and an account cannot be deleted while a record with its id exists
+  await client.deletedUser.deleteMany()
   return { users: users.count, projects: projects.count, rateLimits: rateLimits.count }
 }

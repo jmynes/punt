@@ -175,6 +175,7 @@ async function cleanupTestData() {
   await db.session.deleteMany()
   await db.account.deleteMany()
   await db.user.deleteMany()
+  await db.deletedUser.deleteMany()
   await db.systemSettings.deleteMany()
 }
 
@@ -1082,6 +1083,102 @@ describe('Database Backup Comprehensiveness', () => {
       expect(history).toHaveLength(1)
       expect(history[0].entryType).toBe('added')
       expect(history[0].exitStatus).toBe('carried_over')
+    })
+
+    it('should preserve what deleted users wrote and the records of their accounts', async () => {
+      const project = await db.project.create({ data: createTestProject() })
+      const column = await db.column.create({ data: createTestColumn(project.id) })
+      const ticket = await db.ticket.create({
+        data: { ...createTestTicket(project.id, column.id), deletedCreatorId: 'gone-user' },
+      })
+      const record = {
+        id: 'gone-user',
+        name: 'Gone User',
+        username: 'gone',
+        email: 'gone@example.com',
+        avatarColor: '#123456',
+        joinedAt: new Date('2025-01-02T03:04:05.000Z'),
+        deletedAt: new Date('2026-02-03T04:05:06.000Z'),
+        deletedByName: 'An Admin',
+      }
+      await db.deletedUser.create({ data: record })
+      await db.comment.create({
+        data: {
+          ticketId: ticket.id,
+          authorId: null,
+          deletedAuthorId: 'gone-user',
+          content: 'Kept',
+        },
+      })
+      await db.ticketActivity.create({
+        data: { ticketId: ticket.id, userId: null, deletedUserId: 'gone-user', action: 'updated' },
+      })
+      await db.attachment.create({
+        data: {
+          ticketId: ticket.id,
+          uploaderId: null,
+          deletedUploaderId: 'gone-user',
+          filename: 'a.txt',
+          mimeType: 'text/plain',
+          size: 1,
+          url: '/uploads/a.txt',
+        },
+      })
+      await db.sprint.create({
+        data: { ...createTestSprint(project.id), deletedCompletedById: 'gone-user' },
+      })
+
+      const data = await exportDatabase()
+      expect(ExportDataSchema.safeParse(data).success).toBe(true)
+      expect(data.deletedUsers).toHaveLength(1)
+
+      await cleanupTestData()
+      expect(await db.deletedUser.count()).toBe(0)
+      const result = await importDatabase(ExportDataSchema.parse(data))
+
+      expect(result.counts.deletedUsers).toBe(1)
+      expect(await db.deletedUser.findMany()).toEqual([record])
+      expect(await db.comment.findFirstOrThrow()).toMatchObject({
+        authorId: null,
+        deletedAuthorId: 'gone-user',
+        content: 'Kept',
+      })
+      expect(await db.ticketActivity.findFirstOrThrow()).toMatchObject({
+        userId: null,
+        deletedUserId: 'gone-user',
+      })
+      expect(await db.attachment.findFirstOrThrow()).toMatchObject({
+        deletedUploaderId: 'gone-user',
+      })
+      expect(await db.ticket.findFirstOrThrow()).toMatchObject({ deletedCreatorId: 'gone-user' })
+      expect(await db.sprint.findFirstOrThrow()).toMatchObject({
+        deletedCompletedById: 'gone-user',
+      })
+    })
+
+    it('should import a backup made before deleted accounts were recorded', async () => {
+      const user = await db.user.create({ data: createTestUser() })
+      const project = await db.project.create({ data: createTestProject() })
+      const column = await db.column.create({ data: createTestColumn(project.id) })
+      const ticket = await db.ticket.create({ data: createTestTicket(project.id, column.id) })
+      await db.comment.create({
+        data: { ticketId: ticket.id, authorId: user.id, content: 'Old backup' },
+      })
+      const data = JSON.parse(JSON.stringify(await exportDatabase()))
+      // As such a backup looks: no list of records, no reference columns
+      delete data.deletedUsers
+      for (const comment of data.comments) delete comment.deletedAuthorId
+      for (const row of data.tickets) delete row.deletedCreatorId
+
+      await cleanupTestData()
+      const result = await importDatabase(ExportDataSchema.parse(data))
+
+      expect(result.success).toBe(true)
+      expect(await db.comment.findFirstOrThrow()).toMatchObject({
+        authorId: user.id,
+        deletedAuthorId: null,
+      })
+      expect(await db.deletedUser.count()).toBe(0)
     })
 
     it('should preserve comments and ticket edits', async () => {
