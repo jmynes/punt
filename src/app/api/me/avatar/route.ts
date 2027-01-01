@@ -2,6 +2,7 @@ import path from 'node:path'
 import { NextResponse } from 'next/server'
 import { isRecordNotFoundError, recordNotFoundResponse } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
+import { removeAvatarFile } from '@/lib/avatar-file'
 import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
 import { projectEvents } from '@/lib/events'
@@ -17,28 +18,6 @@ function generateAvatarFilename(userId: string): string {
   const timestamp = Date.now()
   // Always use .webp since we convert all avatars to WebP
   return `avatar-${userId}-${timestamp}.webp`
-}
-
-/**
- * Remove the file of a stored avatar URL. Only a file inside the avatars
- * directory is removed, and a failure is ignored: the file is no longer
- * referenced either way.
- */
-async function removeAvatarFile(fileStorage: FileStorage, avatarUrl: string | null | undefined) {
-  if (!avatarUrl?.startsWith('/uploads/avatars/')) return
-  try {
-    const avatarDir = fileStorage.join(process.cwd(), 'public', 'uploads', 'avatars')
-    const avatarPath = fileStorage.join(process.cwd(), 'public', avatarUrl)
-
-    // Security: Verify resolved path is within the avatars directory
-    const resolvedPath = path.resolve(avatarPath)
-    const resolvedAvatarDir = path.resolve(avatarDir)
-    if (resolvedPath.startsWith(resolvedAvatarDir + path.sep)) {
-      await fileStorage.deleteFile(avatarPath)
-    }
-  } catch {
-    // Ignore errors deleting the file
-  }
 }
 
 /**
@@ -154,7 +133,7 @@ export async function POST(request: Request) {
     }
 
     // Delete old avatar file if exists, now that nothing points to it
-    await removeAvatarFile(fileStorage, existingUser?.avatar)
+    await removeAvatarFile(existingUser?.avatar)
 
     // Emit SSE event for avatar update
     const tabId = request.headers.get('x-tab-id') || undefined
@@ -208,7 +187,7 @@ export async function DELETE(request: Request) {
     })
 
     // Delete avatar file if exists
-    await removeAvatarFile(fileStorage, existingUser?.avatar)
+    await removeAvatarFile(existingUser?.avatar)
 
     // Emit SSE event for avatar removal
     const tabId = request.headers.get('x-tab-id') || undefined

@@ -1,3 +1,4 @@
+import path from 'node:path'
 import sharp from 'sharp'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -136,7 +137,8 @@ describe('POST /api/me/avatar', () => {
   // still points to.
   describe('the avatar file and the user row change together', () => {
     const OLD_URL = '/uploads/avatars/avatar-user-1-1.webp'
-    const oldPath = () => storage.join(process.cwd(), 'public', OLD_URL)
+    // As removeAvatarFile() names it: the resolved path below public/
+    const oldPath = () => path.resolve(storage.join(process.cwd(), 'public', OLD_URL))
 
     beforeEach(() => {
       mockDb.user.findUnique.mockResolvedValue({ avatar: OLD_URL })

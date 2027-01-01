@@ -82,6 +82,19 @@ export async function resolveUploads(
     ...settings.allowedDocumentTypes,
   ]
 
+  // A name listed twice, before anything is looked up: the answer must not
+  // depend on whether a file of that name exists. (Only a name that could be
+  // an upload's is repeated in the answer.)
+  const named = new Set<string>()
+  for (const { filename } of requested) {
+    if (named.has(filename)) {
+      return {
+        invalid: isStoredUploadName(filename) ? `${filename} is listed twice` : NOT_AN_UPLOAD,
+      }
+    }
+    named.add(filename)
+  }
+
   // Every file must be one the server stored. What is recorded about it
   // comes from the storage.
   const files: ResolvedUpload[] = []
@@ -101,9 +114,6 @@ export async function resolveUploads(
     // SVG is never an attachment (scripts); the upload route stores none
     if (stored.mediaType === 'image/svg+xml') {
       return { invalid: NOT_AN_UPLOAD }
-    }
-    if (files.some((file) => file.filename === stored.filename)) {
-      return { invalid: `${stored.filename} is listed twice` }
     }
     files.push({
       ...stored,

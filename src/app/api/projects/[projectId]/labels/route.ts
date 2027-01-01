@@ -7,6 +7,7 @@ import {
   requirePermission,
   requireProjectByKey,
 } from '@/lib/auth-helpers'
+import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { LABEL_COLORS } from '@/lib/constants'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
@@ -85,7 +86,7 @@ export async function POST(
 
     // Check if label with same name already exists (case-insensitive)
     const existingLabel = await db.label.findFirst({
-      where: { projectId, name: { equals: name, mode: 'insensitive' } },
+      where: { projectId, name: equalsIgnoreCase(name) },
       select: LABEL_SELECT,
     })
 
@@ -113,7 +114,7 @@ export async function POST(
       // A concurrent request created this label between the check above and
       // this insert: return that label, as the check would have
       const concurrentLabel = await db.label.findFirst({
-        where: { projectId, name: { equals: name, mode: 'insensitive' } },
+        where: { projectId, name: equalsIgnoreCase(name) },
         select: LABEL_SELECT,
       })
       if (concurrentLabel) return NextResponse.json(concurrentLabel)

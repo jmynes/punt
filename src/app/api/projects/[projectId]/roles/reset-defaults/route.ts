@@ -10,6 +10,7 @@ import {
   type Permission,
   parsePermissions,
 } from '@/lib/permissions'
+import { getRoleManager } from '@/lib/permissions/check'
 import {
   type DefaultRoleName,
   ROLE_COLORS,
@@ -17,6 +18,7 @@ import {
   ROLE_POSITIONS,
   ROLE_PRESETS,
 } from '@/lib/permissions/presets'
+import { canManageRolePosition, TOP_ROLE_POSITION } from '@/lib/permissions/role-rank'
 
 /** Full role config stored in admin settings DB */
 interface RoleConfig {
@@ -172,6 +174,16 @@ export async function POST(
     const projectId = await requireProjectByKey(projectKey)
 
     await requirePermission(user.id, projectId, PERMISSIONS.MEMBERS_ADMIN)
+
+    // The reset rewrites every role, the top one included: only someone who
+    // may edit the top role (an Owner, a system admin) may run it
+    const manager = await getRoleManager(user.id, projectId)
+    if (!canManageRolePosition(manager, TOP_ROLE_POSITION)) {
+      return NextResponse.json(
+        { error: 'Only an Owner can reset the roles of a project' },
+        { status: 403 },
+      )
+    }
 
     // Fetch admin default role settings
     const systemSettings = await db.systemSettings.findUnique({

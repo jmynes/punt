@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { handleApiError } from '@/lib/api-utils'
 import { requireAuth, requirePermission, requireProjectByKey } from '@/lib/auth-helpers'
+import { containsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import { PERMISSIONS } from '@/lib/permissions'
 import { directoryModeFor, seesEmailAddresses } from '@/lib/user-directory'
@@ -50,10 +51,10 @@ export async function GET(
         projects: { none: { projectId } },
         ...(search && {
           OR: [
-            { name: { contains: search, mode: 'insensitive' as const } },
-            { username: { contains: search, mode: 'insensitive' as const } },
+            { name: containsIgnoreCase(search) },
+            { username: containsIgnoreCase(search) },
             // Searching addresses tells whether one belongs to an account
-            ...(withEmail ? [{ email: { contains: search, mode: 'insensitive' as const } }] : []),
+            ...(withEmail ? [{ email: containsIgnoreCase(search) }] : []),
           ],
         }),
       },

@@ -273,7 +273,7 @@ describe('cleanupExpiredRateLimits', () => {
     expect(cutoffFor('auth/register')).toEqual(new Date(NOW.getTime() - 60 * 60 * 1000))
     // Counters left behind by endpoints that no longer exist
     expect(where.OR).toContainEqual({
-      endpoint: { notIn: [...Object.keys(RATE_LIMITS), 'undo-token/used'] },
+      endpoint: { notIn: [...Object.keys(RATE_LIMITS), 'undo-token/used', 'session/revoked'] },
       windowStart: { lte: new Date(NOW.getTime() - 60 * 60 * 1000) },
     })
   })
@@ -288,6 +288,19 @@ describe('cleanupExpiredRateLimits', () => {
     const { where } = mockDb.rateLimit.deleteMany.mock.calls[0][0]
     expect(where.OR).toContainEqual({
       endpoint: 'undo-token/used',
+      windowStart: { lte: NOW },
+    })
+  })
+
+  it('keeps the record of a signed-out session until its cookies have expired', async () => {
+    mockDb.rateLimit.deleteMany.mockResolvedValue({ count: 0 })
+
+    await cleanupExpiredRateLimits()
+
+    // windowStart is when the last copy of the session's cookie expires
+    const { where } = mockDb.rateLimit.deleteMany.mock.calls[0][0]
+    expect(where.OR).toContainEqual({
+      endpoint: 'session/revoked',
       windowStart: { lte: NOW },
     })
   })

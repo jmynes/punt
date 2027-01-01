@@ -19,6 +19,11 @@ interface PermissionGridProps {
   originalPermissions?: Permission[]
   /** Whether to show visual diff highlighting */
   showDiff?: boolean
+  /**
+   * Permissions that cannot be switched on here (the user does not hold them
+   * and so cannot grant them). One that is on can still be switched off.
+   */
+  lockedPermissions?: readonly Permission[]
 }
 
 export function PermissionGrid({
@@ -27,7 +32,9 @@ export function PermissionGrid({
   disabled = false,
   originalPermissions,
   showDiff = false,
+  lockedPermissions,
 }: PermissionGridProps) {
+  const lockedSet = useMemo(() => new Set(lockedPermissions ?? []), [lockedPermissions])
   const categoriesWithPermissions = useMemo(() => getSortedCategoriesWithPermissions(), [])
 
   const selectedSet = useMemo(() => new Set(selectedPermissions), [selectedPermissions])
@@ -57,6 +64,7 @@ export function PermissionGrid({
 
   const handleTogglePermission = (permission: Permission) => {
     if (disabled) return
+    if (!selectedSet.has(permission) && lockedSet.has(permission)) return
     const newPermissions = selectedSet.has(permission)
       ? selectedPermissions.filter((p) => p !== permission)
       : [...selectedPermissions, permission]
@@ -68,8 +76,10 @@ export function PermissionGrid({
     const categoryKeys = permissions.map((p) => p.key)
 
     if (selectAll) {
-      // Add all permissions from this category
-      const newPermissions = [...new Set([...selectedPermissions, ...categoryKeys])]
+      // Add all permissions from this category that may be switched on
+      const newPermissions = [
+        ...new Set([...selectedPermissions, ...categoryKeys.filter((key) => !lockedSet.has(key))]),
+      ]
       onChange(newPermissions)
     } else {
       // Remove all permissions from this category
@@ -78,8 +88,10 @@ export function PermissionGrid({
     }
   }
 
+  // "All" of a category: every permission of it that can be on
   const isCategoryFullySelected = (permissions: PermissionMeta[]) => {
-    return permissions.every((p) => selectedSet.has(p.key))
+    const reachable = permissions.filter((p) => selectedSet.has(p.key) || !lockedSet.has(p.key))
+    return reachable.length > 0 && reachable.every((p) => selectedSet.has(p.key))
   }
 
   const isCategoryPartiallySelected = (permissions: PermissionMeta[]) => {
@@ -101,6 +113,7 @@ export function PermissionGrid({
           onTogglePermission={handleTogglePermission}
           onToggleAll={(selectAll) => handleToggleCategory(permissions, selectAll)}
           disabled={disabled}
+          lockedSet={lockedSet}
           showDiff={showDiff}
           addedPermissions={diff.added}
           removedPermissions={diff.removed}
@@ -120,6 +133,7 @@ interface PermissionCategoryProps {
   onTogglePermission: (permission: Permission) => void
   onToggleAll: (selectAll: boolean) => void
   disabled: boolean
+  lockedSet: Set<Permission>
   showDiff: boolean
   addedPermissions: Set<Permission>
   removedPermissions: Set<Permission>
@@ -135,6 +149,7 @@ function PermissionCategory({
   onTogglePermission,
   onToggleAll,
   disabled,
+  lockedSet,
   showDiff,
   addedPermissions,
   removedPermissions,
@@ -191,7 +206,10 @@ function PermissionCategory({
                 permission={permission}
                 isSelected={selectedSet.has(permission.key)}
                 onToggle={() => onTogglePermission(permission.key)}
-                disabled={disabled}
+                disabled={
+                  disabled || (lockedSet.has(permission.key) && !selectedSet.has(permission.key))
+                }
+                isLocked={lockedSet.has(permission.key)}
                 isAdded={showDiff && addedPermissions.has(permission.key)}
                 isRemoved={showDiff && removedPermissions.has(permission.key)}
               />
@@ -208,6 +226,8 @@ interface PermissionRowProps {
   isSelected: boolean
   onToggle: () => void
   disabled: boolean
+  /** The user cannot grant this permission: once off, it stays off */
+  isLocked?: boolean
   isAdded?: boolean
   isRemoved?: boolean
 }
@@ -217,6 +237,7 @@ function PermissionRow({
   isSelected,
   onToggle,
   disabled,
+  isLocked = false,
   isAdded = false,
   isRemoved = false,
 }: PermissionRowProps) {
@@ -268,6 +289,11 @@ function PermissionRow({
           {isRemoved && <span className="ml-2 text-xs text-red-500 font-medium">-Removed</span>}
         </div>
         <p className="text-xs text-zinc-500 mt-0.5">{permission.description}</p>
+        {isLocked && (
+          <p className="text-xs text-zinc-600 mt-0.5">
+            You do not hold this permission, so you cannot grant it.
+          </p>
+        )}
       </div>
     </div>
   )

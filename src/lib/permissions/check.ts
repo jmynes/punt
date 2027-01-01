@@ -7,7 +7,7 @@
 
 import { db } from '@/lib/db'
 import { ALL_PERMISSIONS, type Permission, parsePermissions } from './constants'
-import { canAssignRolePosition } from './role-rank'
+import { canAssignRolePosition, type RoleManager } from './role-rank'
 
 // Type for membership with role data
 export interface MembershipWithRole {
@@ -21,6 +21,7 @@ export interface MembershipWithRole {
     name: string
     permissions: unknown
     isDefault: boolean
+    position: number
   }
 }
 
@@ -69,6 +70,7 @@ export async function getEffectivePermissions(
           name: true,
           permissions: true,
           isDefault: true,
+          position: true,
         },
       },
     },
@@ -264,4 +266,23 @@ export async function canAssignRole(
     { isSystemAdmin: false, rolePosition: actorMembership.role.position },
     targetRole.position,
   )
+}
+
+/**
+ * The user as the holder of `members.admin`: their rank and the permissions
+ * they effectively hold, which bound what they may do to roles and to
+ * members' permission overrides (see `role-rank.ts`: `canManageRolePosition`,
+ * `ungrantablePermissions`, `canReorderRoles`). Whether they hold
+ * `members.admin` at all is the caller's check (`requirePermission`).
+ */
+export async function getRoleManager(userId: string, projectId: string): Promise<RoleManager> {
+  const { permissions, membership, isSystemAdmin } = await getEffectivePermissions(
+    userId,
+    projectId,
+  )
+  return {
+    isSystemAdmin,
+    rolePosition: membership?.role.position ?? null,
+    permissions: [...permissions],
+  }
 }

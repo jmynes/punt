@@ -11,7 +11,9 @@ import {
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { isValidPermission, PERMISSIONS, parsePermissions } from '@/lib/permissions'
-import { canAssignRole, canManageMember, isMember } from '@/lib/permissions/check'
+import { canAssignRole, canManageMember, getRoleManager, isMember } from '@/lib/permissions/check'
+import { canManageRolePosition, ungrantablePermissions } from '@/lib/permissions/role-rank'
+import { lockProjectMemberships, OWNER_ROLE } from '@/lib/project-owners'
 import { lockProject } from '@/lib/ticket-number'
 import { memberUserSelect } from '@/lib/user-directory'
 
@@ -27,9 +29,12 @@ const LAST_OWNER = 'last-owner'
  * Inside a transaction, before a member stops being an Owner (a change of
  * role, or the end of the membership): the project must keep another Owner.
  *
- * Takes the project's lock first, so that two such changes run one after the
- * other and the second sees what the first did: two Owners who demote or
- * remove each other at the same moment cannot leave the project without one.
+ * Takes the project's lock and the lock on its memberships first, so that two
+ * such changes run one after the other and the second sees what the first
+ * did: two Owners who demote or remove each other at the same moment cannot
+ * leave the project without one, and neither can an Owner who steps down
+ * while the other deletes their account (which takes the second lock, see
+ * `@/lib/project-owners`).
  *
  * @returns false when the member is the project's only Owner
  */
@@ -39,13 +44,14 @@ async function keepsAnOwner(
   memberId: string,
 ): Promise<boolean> {
   await lockProject(tx, projectId)
+  await lockProjectMemberships(tx, [projectId])
   const member = await tx.projectMember.findFirst({
     where: { id: memberId, projectId },
     select: { role: { select: { name: true } } },
   })
-  if (member?.role.name !== 'Owner') return true
+  if (member?.role.name !== OWNER_ROLE) return true
   const others = await tx.projectMember.count({
-    where: { projectId, role: { name: 'Owner' }, id: { not: memberId } },
+    where: { projectId, role: { name: OWNER_ROLE }, id: { not: memberId } },
   })
   return others > 0
 }
@@ -226,6 +232,37 @@ export async function PATCH(
             { status: 400 },
           )
         }
+      }
+
+      // members.admin is bounded by its holder's rank and own permissions
+      // (role-rank.ts). Somebody else's overrides: only a member who ranks
+      // below. One's own: allowed, and by the rule below it gains nothing.
+      const manager = await getRoleManager(user.id, projectId)
+      if (
+        targetMember.userId !== user.id &&
+        !canManageRolePosition(manager, targetMember.role.position)
+      ) {
+        return NextResponse.json(
+          { error: 'Cannot change the permissions of members with equal or higher rank' },
+          { status: 403 },
+        )
+      }
+
+      // Only a permission the holder has themselves can be given. What the
+      // member already had may stay, and anything may be taken away.
+      const ungrantable = ungrantablePermissions(
+        manager,
+        parsePermissions(targetMember.overrides),
+        overrides ?? [],
+      )
+      if (ungrantable.length > 0) {
+        return NextResponse.json(
+          {
+            error: 'You can only grant permissions that you hold yourself',
+            permissions: ungrantable,
+          },
+          { status: 403 },
+        )
       }
     }
 

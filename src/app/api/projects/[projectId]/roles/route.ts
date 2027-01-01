@@ -5,7 +5,8 @@ import { requireAuth, requirePermission, requireProjectByKey } from '@/lib/auth-
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { isValidPermission, PERMISSIONS, parsePermissions } from '@/lib/permissions'
-import { isMember } from '@/lib/permissions/check'
+import { getRoleManager, isMember } from '@/lib/permissions/check'
+import { ungrantablePermissions } from '@/lib/permissions/role-rank'
 
 // Schema for creating a new role
 const createRoleSchema = z.object({
@@ -115,7 +116,21 @@ export async function POST(
       return NextResponse.json({ error: 'Invalid permissions provided' }, { status: 400 })
     }
 
-    // Get the highest position to place new role at the end
+    // A role is made only of permissions its maker holds (role-rank.ts)
+    const manager = await getRoleManager(user.id, projectId)
+    const ungrantable = ungrantablePermissions(manager, [], validPermissions)
+    if (ungrantable.length > 0) {
+      return NextResponse.json(
+        {
+          error: 'You can only grant permissions that you hold yourself',
+          permissions: ungrantable,
+        },
+        { status: 403 },
+      )
+    }
+
+    // Get the highest position to place new role at the end: below every
+    // other role, its maker's included
     const maxPositionRole = await db.role.findFirst({
       where: { projectId },
       orderBy: { position: 'desc' },
