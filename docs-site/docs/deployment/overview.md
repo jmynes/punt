@@ -79,6 +79,10 @@ pnpm run setup
 
 This interactively configures PostgreSQL, generates `.env`, pushes the database schema, and creates an admin user. It also offers a **demo mode** path that skips database setup entirely.
 
+The installer can be run again at any time. It keeps an existing `.env` (changing only the lines you agree to, never `AUTH_SECRET`), and shows every command that needs `sudo` before asking whether to run it. Express setup does not run those commands: it prints them.
+
+After `pnpm build`, `pnpm start` signs nobody in until `.env` has `AUTH_TRUST_HOST=true` (local use, or behind your own reverse proxy) or `NEXTAUTH_URL`; the installer reminds you when neither is set.
+
 :::tip
 `pnpm setup` is a built-in pnpm command. Always use `pnpm run setup` to run the PUNT installer.
 :::

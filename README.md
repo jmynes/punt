@@ -34,6 +34,8 @@ pnpm run setup
 
 The guided installer walks you through PostgreSQL setup, environment configuration, and admin user creation. It also offers a demo mode that skips the database entirely.
 
+It is safe to run again: it keeps an existing `.env` (and always its `AUTH_SECRET`), and it never runs a command with `sudo` before showing it and getting a `yes`. Express setup runs none of those commands; it prints them for you.
+
 > **Note:** `pnpm setup` is a built-in pnpm command. Always use `pnpm run setup`.
 
 After setup completes:

@@ -43,6 +43,14 @@ The installer will:
 4. Run `prisma db push` to initialize the schema
 5. Create an admin user with your chosen credentials
 
+What the installer does and does not do on its own:
+
+- **Nothing runs with `sudo` unasked.** Installing PostgreSQL, creating the role as the `postgres` superuser and changing `pg_hba.conf` are shown as the exact commands first and need a typed `yes`. Express setup never runs them: it prints them for you to run and stops there; run `pnpm run setup` again afterwards.
+- **An existing `.env` is kept.** A second run offers the database settings already in it. If you choose something else (another database, demo mode on or off), the installer shows the lines it would change and only changes those. `AUTH_SECRET` is never replaced: sessions and two-factor secrets depend on it.
+- **The tracked `.env.test` is not edited.** If your test database is not the default one, its URL goes to `.env.test.local`, which git ignores and the tests read first.
+
+If the role and database already exist and the role can sign in with its password, the installer needs no `sudo` at all: it checks and creates the databases over that connection.
+
 :::tip
 `pnpm setup` is a built-in pnpm command. Always use `pnpm run setup` to run the PUNT installer.
 :::

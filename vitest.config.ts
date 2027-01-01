@@ -5,7 +5,11 @@ import react from '@vitejs/plugin-react'
 import { config } from 'dotenv'
 import { defineConfig } from 'vitest/config'
 
-config({ path: '.env.test' })
+// .env.test.local (not tracked) comes first, so that a machine whose test
+// database has another name, user or password does not have to edit the
+// tracked .env.test: the first file that sets a variable wins. The installer
+// writes it when it needs to (scripts/installer/env-file.ts).
+config({ path: ['.env.test.local', '.env.test'], quiet: true })
 
 export default defineConfig({
   plugins: [react()],
@@ -35,7 +39,11 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'unit',
-          include: ['src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
+          include: [
+            'src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}',
+            // The installer's decisions (scripts/setup.ts is only the shell around them)
+            'scripts/**/*.{test,spec}.ts',
+          ],
           exclude: [
             'node_modules',
             'dist',

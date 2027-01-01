@@ -9,12 +9,55 @@
  * 5. Admin user creation
  *
  * Usage: pnpm run setup
+ *
+ * This file is the terminal side only. What to ask, what to write and what a
+ * result means is decided by the pure functions in `scripts/installer/`, which
+ * have tests. Three rules hold here:
+ *
+ * - Nothing runs with sudo, and no system file changes, except through the
+ *   privilege gate (`scripts/installer/privilege.ts`): the exact commands are
+ *   shown first and need an explicit yes. Express setup runs none of them.
+ * - An existing `.env` is never replaced. At most the installer's own lines
+ *   change, after a question, and AUTH_SECRET stays.
+ * - Paths come from `fileURLToPath()`, so a checkout path with a space works.
  */
 
-import { execSync } from 'node:child_process'
+import { execSync, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
+import { validateEmail, validatePasswordStrength, validateUsername } from './installer/account'
+import {
+  buildDatabaseUrl,
+  type ConnectionFailure,
+  classifyConnectionError,
+  createDatabaseSql,
+  createRoleSql,
+  type DatabaseSettings,
+  isValidHost,
+  isValidIdentifier,
+  isValidPort,
+  planPgHbaUpdate,
+  testDatabaseName,
+} from './installer/database'
+import {
+  describeEnvChanges,
+  lacksTrustedHost,
+  planEnvFile,
+  planTestEnvFile,
+  readEnv,
+} from './installer/env-file'
+import { feedHiddenInput, parseYesNo } from './installer/input'
+import { decideDatabaseStep, decideEnvUpdate, reusableDatabaseSettings } from './installer/plan'
+import {
+  type CommandResult,
+  createPrivilegeGate,
+  formatCommand,
+  type PrivilegedCommand,
+  type PrivilegeGate,
+} from './installer/privilege'
 
 // ---------------------------------------------------------------------------
 // Terminal colors & formatting
@@ -46,7 +89,11 @@ const fmt = {
 // Helpers
 // ---------------------------------------------------------------------------
 
-const ROOT = new URL('..', import.meta.url).pathname
+// fileURLToPath, not URL.pathname: the pathname is percent-encoded, so a
+// checkout in "My Projects/punt" would give a directory that does not exist
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+
+const isWindows = process.platform === 'win32'
 
 function banner() {
   console.log('')
@@ -78,72 +125,105 @@ function fail(msg: string) {
   console.log(`  ${fmt.red('x')} ${msg}`)
 }
 
-/** Run a shell command, printing output. Returns true on success. */
-function run(cmd: string, opts?: { silent?: boolean; cwd?: string }): boolean {
-  const cwd = opts?.cwd ?? ROOT
-  if (!opts?.silent) {
-    console.log(`  ${fmt.dim(`$ ${cmd}`)}`)
+/** Print the error output of a command, indented and dimmed. */
+function showOutput(text: string) {
+  for (const line of text.split('\n')) {
+    if (line.trim() !== '') console.log(`    ${fmt.dim(line)}`)
   }
+}
+
+/** Run a pnpm script in the project, printing its output. Returns true on success. */
+function run(cmd: string): boolean {
+  console.log(`  ${fmt.dim(`$ ${cmd}`)}`)
   try {
-    execSync(cmd, { cwd, stdio: opts?.silent ? 'pipe' : 'inherit' })
+    execSync(cmd, { cwd: ROOT, stdio: 'inherit' })
     return true
   } catch {
     return false
   }
 }
 
-/** Run a shell command and return stdout, or null on failure. */
-function runCapture(cmd: string, opts?: { verbose?: boolean }): string | null {
-  try {
-    return execSync(cmd, { cwd: ROOT, stdio: ['pipe', 'pipe', 'pipe'] })
-      .toString()
-      .trim()
-  } catch (err) {
-    if (opts?.verbose && err instanceof Error && 'stderr' in err) {
-      const stderr = (err as { stderr?: Buffer }).stderr?.toString().trim()
-      if (stderr) {
-        console.log(`  ${fmt.dim(stderr)}`)
-      }
-    }
-    return null
+/**
+ * Run a program without a shell and collect what it prints. Never throws: a
+ * program that is missing or fails answers `ok: false` with the reason.
+ */
+function execCommand(command: PrivilegedCommand & { env?: Record<string, string> }): CommandResult {
+  const [program, ...args] = command.argv
+  const result = spawnSync(program, args, {
+    cwd: ROOT,
+    input: command.input,
+    env: command.env ? { ...process.env, ...command.env } : process.env,
+    stdio: command.interactive ? 'inherit' : ['pipe', 'pipe', 'pipe'],
+    encoding: 'utf-8',
+  })
+  return {
+    ok: result.status === 0,
+    stdout: result.stdout ?? '',
+    stderr: result.error ? result.error.message : (result.stderr ?? ''),
   }
 }
 
-/** Simple readline-based prompting. */
+/** Check if a command exists on the system PATH. */
+function commandExists(cmd: string): boolean {
+  return execCommand({ argv: [isWindows ? 'where' : 'which', cmd] }).ok
+}
+
+/** Terminal prompting. */
 function createPrompter() {
   const rl = createInterface({ input: process.stdin, output: process.stdout })
 
   /** When true, askYesNo returns the default without prompting. */
   let autoAccept = false
 
-  function ask(question: string, defaultValue?: string): Promise<string> {
-    const suffix = defaultValue != null ? ` ${fmt.dim(`[${defaultValue}]`)}` : ''
-    return new Promise((resolve) => {
-      rl.question(`  ${fmt.cyan('?')} ${question}${suffix} `, (answer) => {
-        resolve(answer.trim() || defaultValue || '')
-      })
+  /** Input that arrived after the Enter of a hidden prompt (a paste of several lines) */
+  let typedAhead = ''
+
+  function question(text: string): Promise<string> {
+    return new Promise((resolveAnswer) => {
+      rl.question(text, resolveAnswer)
+      if (typedAhead !== '') {
+        const pending = typedAhead
+        typedAhead = ''
+        rl.write(pending)
+      }
     })
   }
 
-  function askYesNo(question: string, defaultYes = true): Promise<boolean> {
+  async function ask(text: string, defaultValue?: string): Promise<string> {
+    const suffix = defaultValue != null ? ` ${fmt.dim(`[${defaultValue}]`)}` : ''
+    const answer = await question(`  ${fmt.cyan('?')} ${text}${suffix} `)
+    return answer.trim() || defaultValue || ''
+  }
+
+  async function askUntilYesOrNo(text: string, defaultYes: boolean): Promise<boolean> {
+    const label = defaultYes ? 'yes' : 'no'
+    while (true) {
+      const answer = await question(
+        `  ${fmt.cyan('?')} ${text} ${fmt.dim('(yes/no)')} ${fmt.dim(`[${label}]`)} `,
+      )
+      const parsed = parseYesNo(answer, defaultYes)
+      if (parsed !== null) return parsed
+      warn('Please answer yes or no.')
+    }
+  }
+
+  function askYesNo(text: string, defaultYes = true): Promise<boolean> {
     if (autoAccept) {
       const label = defaultYes ? 'yes' : 'no'
       console.log(
-        `  ${fmt.cyan('?')} ${question} ${fmt.dim(`(yes/no)`)} ${fmt.dim(`[${label}]`)} ${label}`,
+        `  ${fmt.cyan('?')} ${text} ${fmt.dim(`(yes/no)`)} ${fmt.dim(`[${label}]`)} ${label}`,
       )
       return Promise.resolve(defaultYes)
     }
-    const defaultLabel = defaultYes ? 'yes' : 'no'
-    return new Promise((resolve) => {
-      rl.question(
-        `  ${fmt.cyan('?')} ${question} ${fmt.dim(`(yes/no)`)} ${fmt.dim(`[${defaultLabel}]`)} `,
-        (answer) => {
-          const a = answer.trim().toLowerCase()
-          if (a === '') resolve(defaultYes)
-          else resolve(a === 'y' || a === 'yes')
-        },
-      )
-    })
+    return askUntilYesOrNo(text, defaultYes)
+  }
+
+  /**
+   * A question express setup never answers by itself, and whose default is
+   * no: used before anything runs with sudo or changes the system.
+   */
+  function confirmExplicitly(text: string): Promise<boolean> {
+    return askUntilYesOrNo(text, false)
   }
 
   function setAutoAccept(value: boolean) {
@@ -151,17 +231,17 @@ function createPrompter() {
   }
 
   /** Read a password without echoing (using raw mode). */
-  function askPassword(question: string): Promise<string> {
-    return new Promise((resolve) => {
+  function askPassword(text: string): Promise<string> {
+    return new Promise((resolvePassword) => {
       const stdin = process.stdin
       const stdout = process.stdout
 
-      stdout.write(`  ${fmt.cyan('?')} ${question} `)
+      stdout.write(`  ${fmt.cyan('?')} ${text} `)
 
       // If stdin is not a TTY (piped input), fall back to normal readline
       if (!stdin.isTTY) {
         rl.question('', (answer) => {
-          resolve(answer.trim())
+          resolvePassword(answer.trim())
         })
         return
       }
@@ -192,35 +272,28 @@ function createPrompter() {
         rl.resume()
       }
 
-      const onData = (data: Buffer) => {
-        const ch = data.toString()
-        // Enter
-        if (ch === '\r' || ch === '\n') {
-          cleanup()
-          stdout.write('\n')
-          resolve(password)
-        }
-        // Ctrl+C
-        else if (ch === '\x03') {
-          cleanup()
-          stdout.write('\n')
-          process.exit(1)
-        }
-        // Backspace
-        else if (ch === '\x7f' || ch === '\b') {
-          if (password.length > 0) {
-            password = password.slice(0, -1)
-            stdout.write('\b \b')
-          }
-        }
-        // Regular printable character
-        else if (ch.charCodeAt(0) >= 32) {
-          password += ch
-          stdout.write('*')
-        }
+      // One chunk can be a single key or, when pasting, a whole line with its
+      // Enter: feedHiddenInput takes it apart character by character
+      const onData = (data: Buffer | string) => {
+        const step = feedHiddenInput(password, data.toString())
+        password = step.value
+        stdout.write(step.echo)
+        if (step.status === 'pending') return
+
+        cleanup()
+        stdout.write('\n')
+        if (step.status === 'cancelled') process.exit(1)
+        typedAhead = step.rest
+        resolvePassword(password)
       }
 
       stdin.on('data', onData)
+
+      if (typedAhead !== '') {
+        const pending = typedAhead
+        typedAhead = ''
+        onData(pending)
+      }
     })
   }
 
@@ -228,62 +301,14 @@ function createPrompter() {
     rl.close()
   }
 
-  return { ask, askYesNo, askPassword, setAutoAccept, close }
+  return { ask, askYesNo, confirmExplicitly, askPassword, setAutoAccept, close }
 }
+
+type Prompter = ReturnType<typeof createPrompter>
 
 // ---------------------------------------------------------------------------
-// Validation
+// PostgreSQL installation
 // ---------------------------------------------------------------------------
-
-function validateUsername(username: string): { valid: boolean; error?: string } {
-  if (username.length < 3 || username.length > 30) {
-    return { valid: false, error: 'Username must be between 3 and 30 characters' }
-  }
-  if (!/^[a-zA-Z0-9_-]+$/.test(username)) {
-    return {
-      valid: false,
-      error: 'Username can only contain letters, numbers, underscores, and hyphens',
-    }
-  }
-  return { valid: true }
-}
-
-function validatePasswordStrength(password: string): { valid: boolean; errors: string[] } {
-  const errors: string[] = []
-  if (password.length < 12) {
-    errors.push('Password must be at least 12 characters long')
-  }
-  if (!/[A-Z]/.test(password)) {
-    errors.push('Password must contain at least one uppercase letter')
-  }
-  if (!/[a-z]/.test(password)) {
-    errors.push('Password must contain at least one lowercase letter')
-  }
-  if (!/[0-9]/.test(password)) {
-    errors.push('Password must contain at least one number')
-  }
-  return { valid: errors.length === 0, errors }
-}
-
-function validateEmail(email: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
-}
-
-/** Validate a PostgreSQL identifier (database name, username) against a strict allowlist. */
-function isValidIdentifier(value: string): boolean {
-  return /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(value) && value.length <= 63
-}
-
-// ---------------------------------------------------------------------------
-// Steps
-// ---------------------------------------------------------------------------
-
-const isWindows = process.platform === 'win32'
-
-/** Check if a command exists on the system PATH. */
-function commandExists(cmd: string): boolean {
-  return runCapture(isWindows ? `where ${cmd}` : `which ${cmd}`) !== null
-}
 
 function checkPostgres(): boolean {
   return commandExists('psql')
@@ -291,9 +316,9 @@ function checkPostgres(): boolean {
 
 interface PgInstallMethod {
   manager: string
-  install: string
-  initdb?: string
-  start?: string
+  install: string[]
+  initdb?: string[]
+  start?: string[]
 }
 
 /** Detect the system's package manager and return PostgreSQL install commands. */
@@ -303,13 +328,13 @@ function detectPgInstallMethod(): PgInstallMethod | null {
     if (commandExists('winget')) {
       return {
         manager: 'winget',
-        install: 'winget install -e --id PostgreSQL.PostgreSQL.16',
+        install: ['winget', 'install', '-e', '--id', 'PostgreSQL.PostgreSQL.16'],
       }
     }
     if (commandExists('choco')) {
       return {
         manager: 'choco',
-        install: 'choco install postgresql16 --params "/Password:postgres" -y',
+        install: ['choco', 'install', 'postgresql16', '--params', '/Password:postgres', '-y'],
       }
     }
     return null
@@ -320,15 +345,20 @@ function detectPgInstallMethod(): PgInstallMethod | null {
     if (commandExists('brew')) {
       return {
         manager: 'brew',
-        install: 'brew install postgresql@16',
-        start: 'brew services start postgresql@16',
+        install: ['brew', 'install', 'postgresql@16'],
+        start: ['brew', 'services', 'start', 'postgresql@16'],
       }
     }
     return null
   }
 
   // Linux: check /etc/os-release for distro family, fall back to package manager detection
-  const osRelease = runCapture('cat /etc/os-release 2>/dev/null') ?? ''
+  let osRelease = ''
+  try {
+    osRelease = readFileSync('/etc/os-release', 'utf-8')
+  } catch {
+    // Not there: go by the package manager
+  }
   const idLike = osRelease.match(/^ID_LIKE=(.*)$/m)?.[1]?.toLowerCase() ?? ''
   const id =
     osRelease
@@ -346,8 +376,8 @@ function detectPgInstallMethod(): PgInstallMethod | null {
   ) {
     return {
       manager: 'apt',
-      install: 'sudo apt install -y postgresql postgresql-client',
-      start: 'sudo systemctl start postgresql',
+      install: ['sudo', 'apt', 'install', '-y', 'postgresql', 'postgresql-client'],
+      start: ['sudo', 'systemctl', 'start', 'postgresql'],
     }
   }
 
@@ -362,9 +392,9 @@ function detectPgInstallMethod(): PgInstallMethod | null {
   ) {
     return {
       manager: 'dnf',
-      install: 'sudo dnf install -y postgresql-server postgresql',
-      initdb: 'sudo postgresql-setup --initdb',
-      start: 'sudo systemctl start postgresql',
+      install: ['sudo', 'dnf', 'install', '-y', 'postgresql-server', 'postgresql'],
+      initdb: ['sudo', 'postgresql-setup', '--initdb'],
+      start: ['sudo', 'systemctl', 'start', 'postgresql'],
     }
   }
 
@@ -372,17 +402,17 @@ function detectPgInstallMethod(): PgInstallMethod | null {
   if (id === 'arch' || idLike.includes('arch') || commandExists('pacman')) {
     return {
       manager: 'pacman',
-      install: 'sudo pacman -S --noconfirm postgresql',
-      initdb: 'sudo -u postgres initdb -D /var/lib/postgres/data',
-      start: 'sudo systemctl start postgresql',
+      install: ['sudo', 'pacman', '-S', '--noconfirm', 'postgresql'],
+      initdb: ['sudo', '-u', 'postgres', 'initdb', '-D', '/var/lib/postgres/data'],
+      start: ['sudo', 'systemctl', 'start', 'postgresql'],
     }
   }
 
   return null
 }
 
-/** Attempt to install PostgreSQL using the detected package manager. */
-async function installPostgres(prompt: ReturnType<typeof createPrompter>): Promise<boolean> {
+/** Install PostgreSQL with the detected package manager, if the user says yes to the commands. */
+async function installPostgres(gate: PrivilegeGate): Promise<boolean> {
   const method = detectPgInstallMethod()
 
   if (!method) {
@@ -411,53 +441,53 @@ async function installPostgres(prompt: ReturnType<typeof createPrompter>): Promi
     return false
   }
 
-  info(`Detected package manager: ${fmt.bold(method.manager)}`)
-  console.log('')
-  info('The following commands will be run:')
-  console.log(`    ${fmt.dim(method.install)}`)
-  if (method.initdb) {
-    console.log(`    ${fmt.dim(method.initdb)}`)
+  const install: PrivilegedCommand = { argv: method.install, interactive: true }
+  const initdb: PrivilegedCommand | undefined = method.initdb && {
+    argv: method.initdb,
+    interactive: true,
   }
-  if (method.start) {
-    console.log(`    ${fmt.dim(method.start)}`)
+  const start: PrivilegedCommand | undefined = method.start && {
+    argv: method.start,
+    interactive: true,
   }
-  console.log('')
+  const commands = [install, initdb, start].filter((command) => command !== undefined)
 
-  const proceed = await prompt.askYesNo('Install PostgreSQL now?', true)
-  if (!proceed) {
-    info('Skipping automatic install.')
+  const approval = await gate.request(
+    `PostgreSQL can be installed with ${method.manager}.`,
+    commands,
+  )
+  if (!approval) {
     console.log('')
-    info('Install PostgreSQL manually, then re-run: pnpm run setup')
+    info('Install PostgreSQL, then re-run: pnpm run setup')
     return false
   }
 
-  // Run install
   info('Installing PostgreSQL...')
-  if (!run(method.install)) {
+  if (!approval.run(install).ok) {
     console.log('')
     fail('Installation failed. This is usually due to missing permissions or network issues.')
     info('Try running the install command manually:')
-    console.log(`    ${fmt.bold(method.install)}`)
+    console.log(`    ${fmt.bold(formatCommand(install))}`)
     console.log('')
     info('After installing, re-run: pnpm run setup')
     return false
   }
 
   // Run initdb if needed (Fedora/Arch)
-  if (method.initdb) {
+  if (initdb) {
     info('Initializing database cluster...')
-    if (!run(method.initdb)) {
+    if (!approval.run(initdb).ok) {
       warn('initdb failed — the cluster may already be initialized. Continuing...')
     }
   }
 
   // Start the service (not all platforms need this — e.g., winget/choco installers start it automatically)
-  if (method.start) {
+  if (start) {
     info('Starting PostgreSQL service...')
-    if (!run(method.start)) {
+    if (!approval.run(start).ok) {
       warn('Could not start PostgreSQL service.')
       info('Try starting it manually:')
-      console.log(`    ${fmt.bold(method.start)}`)
+      console.log(`    ${fmt.bold(formatCommand(start))}`)
       console.log('')
       info('After starting, re-run: pnpm run setup')
       return false
@@ -482,255 +512,502 @@ async function installPostgres(prompt: ReturnType<typeof createPrompter>): Promi
   return true
 }
 
-/**
- * Check if pg_hba.conf uses 'ident' auth for local TCP connections and offer to
- * switch to 'scram-sha-256'. This is needed on Fedora/RHEL where the default
- * pg_hba.conf blocks password authentication over TCP.
- */
-async function ensurePasswordAuth(prompt: ReturnType<typeof createPrompter>): Promise<void> {
-  // Find pg_hba.conf via PostgreSQL itself
-  const hbaPath = runCapture('sudo -u postgres psql -tAc "SHOW hba_file"')?.trim()
-  if (!hbaPath) return // Can't determine path — skip silently
+// ---------------------------------------------------------------------------
+// Database: role, databases, password sign-in
+// ---------------------------------------------------------------------------
 
-  if (!/^\/[\w./-]+$/.test(hbaPath)) {
-    warn(`Unexpected pg_hba.conf path: ${hbaPath}`)
-    return
-  }
-
-  let hbaContent: string
-  try {
-    hbaContent = runCapture(`sudo cat ${hbaPath}`) ?? ''
-  } catch {
-    return
-  }
-  if (!hbaContent) return
-
-  // Check if any active (non-comment) lines use 'ident' for host connections
-  const lines = hbaContent.split('\n')
-  const hasIdent = lines.some((line) => {
-    const trimmed = line.trim()
-    if (trimmed.startsWith('#') || trimmed === '') return false
-    // Match lines like: host all all 127.0.0.1/32 ident
-    return /^host\s+/.test(trimmed) && /\bident\b/.test(trimmed)
+/** Run SQL as the installer's role, over TCP with its password. Needs no privilege. */
+function psqlAsRole(settings: DatabaseSettings, database: string, sql: string): CommandResult {
+  return execCommand({
+    argv: [
+      'psql',
+      '-X',
+      '-w', // never stop to ask for a password
+      '-h',
+      settings.host,
+      '-p',
+      settings.port,
+      '-U',
+      settings.user,
+      '-d',
+      database,
+      '-v',
+      'ON_ERROR_STOP=1',
+      '-tAc',
+      sql,
+    ],
+    env: { PGPASSWORD: settings.password, PGCONNECT_TIMEOUT: '10', LC_MESSAGES: 'C' },
   })
-
-  if (!hasIdent) return // Already using password auth
-
-  console.log('')
-  warn('pg_hba.conf uses "ident" authentication for TCP connections.')
-  info('This will prevent password-based connections (used by Prisma and the app).')
-  console.log('')
-
-  const fix = await prompt.askYesNo('Update pg_hba.conf to allow password authentication?', true)
-  if (!fix) {
-    info('Skipping. You may need to update pg_hba.conf manually if database connections fail.')
-    return
-  }
-
-  // Replace 'ident' with 'scram-sha-256' on host lines
-  const updated = lines
-    .map((line) => {
-      const trimmed = line.trim()
-      if (trimmed.startsWith('#') || trimmed === '') return line
-      if (/^host\s+/.test(trimmed) && /\bident\b/.test(trimmed)) {
-        return line.replace(/\bident\b/, 'scram-sha-256')
-      }
-      return line
-    })
-    .join('\n')
-
-  // Write via sudo tee
-  try {
-    execSync(`sudo tee ${hbaPath} > /dev/null`, {
-      input: updated,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
-  } catch {
-    fail('Could not update pg_hba.conf.')
-    info(`You can edit it manually: sudo nano ${hbaPath}`)
-    info(
-      'Change "ident" to "scram-sha-256" on the host lines, then run: sudo systemctl reload postgresql',
-    )
-    return
-  }
-
-  // Reload PostgreSQL to apply changes
-  if (run('sudo systemctl reload postgresql', { silent: true })) {
-    success('Updated pg_hba.conf to use scram-sha-256 and reloaded PostgreSQL.')
-  } else {
-    warn('Updated pg_hba.conf but could not reload PostgreSQL.')
-    info('Run manually: sudo systemctl reload postgresql')
-  }
 }
 
-/** Run a shell command with environment variables and return stdout, or null on failure. */
-function runCaptureEnv(
-  cmd: string,
-  env?: Record<string, string>,
-  opts?: { verbose?: boolean },
-): string | null {
-  try {
-    return execSync(cmd, {
-      cwd: ROOT,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: env ? { ...process.env, ...env } : undefined,
-    })
-      .toString()
-      .trim()
-  } catch (err) {
-    if (opts?.verbose && err instanceof Error && 'stderr' in err) {
-      const stderr = (err as { stderr?: Buffer }).stderr?.toString().trim()
-      if (stderr) {
-        console.log(`  ${fmt.dim(stderr)}`)
+/** SQL as the postgres superuser of this machine. Only ever run through the privilege gate. */
+function superuserPsql(settings: DatabaseSettings, ...args: string[]): string[] {
+  const port = settings.port === '5432' ? [] : ['-p', settings.port]
+  return ['sudo', '-u', 'postgres', 'psql', '-X', ...port, '-v', 'ON_ERROR_STOP=1', ...args]
+}
+
+function signIn(settings: DatabaseSettings): { access: 'ok' | ConnectionFailure; error: string } {
+  const result = psqlAsRole(settings, 'postgres', 'SELECT 1')
+  if (result.ok) return { access: 'ok', error: '' }
+  return { access: classifyConnectionError(result.stderr), error: result.stderr.trim() }
+}
+
+function databaseExists(settings: DatabaseSettings, database: string): boolean {
+  return psqlAsRole(
+    settings,
+    'postgres',
+    `SELECT 1 FROM pg_database WHERE datname='${database}'`,
+  ).stdout.includes('1')
+}
+
+function pause(ms: number): Promise<void> {
+  return new Promise((done) => setTimeout(done, ms))
+}
+
+/** How to allow password sign-in by hand, for when the installer does not do it. */
+function printPgHbaInstructions(settings: DatabaseSettings) {
+  info('To allow password sign-in yourself:')
+  console.log(
+    `    1. Find the file:  ${fmt.bold(formatCommand({ argv: superuserPsql(settings, '-tAc', 'SHOW hba_file') }))}`,
+  )
+  console.log(
+    '    2. In it, on the lines that start with "host", change the method "ident" to "scram-sha-256"',
+  )
+  console.log(
+    `    3. Reload:         ${fmt.bold(formatCommand({ argv: superuserPsql(settings, '-c', 'SELECT pg_reload_conf()') }))}`,
+  )
+}
+
+/**
+ * pg_hba.conf asks for ident on TCP connections (the default on Fedora/RHEL),
+ * so no password is accepted. Offer to change those lines to scram-sha-256.
+ * Reading the file and changing it are two separate questions; the second
+ * shows the exact lines.
+ *
+ * @returns true when the file was changed and PostgreSQL reloaded
+ */
+async function allowPasswordSignIn(
+  settings: DatabaseSettings,
+  gate: PrivilegeGate,
+): Promise<boolean> {
+  const showPath: PrivilegedCommand = { argv: superuserPsql(settings, '-tAc', 'SHOW hba_file') }
+  const readFile: PrivilegedCommand = {
+    argv: superuserPsql(settings, '-tAc', "SELECT pg_read_file(current_setting('hba_file'))"),
+  }
+
+  const look = await gate.request(
+    'PostgreSQL does not accept password sign-in over TCP: pg_hba.conf asks for "ident". ' +
+      'Prisma and the app sign in with a password. Looking at the file needs the postgres superuser.',
+    [showPath, readFile],
+  )
+  if (!look) {
+    printPgHbaInstructions(settings)
+    return false
+  }
+
+  const path = look.run(showPath)
+  const content = look.run(readFile)
+  const hbaPath = path.stdout.trim()
+  if (!path.ok || !content.ok || !/^\/[\w./-]+$/.test(hbaPath)) {
+    fail('Could not read pg_hba.conf.')
+    showOutput(path.stderr || content.stderr || `Unexpected path: ${hbaPath}`)
+    printPgHbaInstructions(settings)
+    return false
+  }
+
+  // psql ends its output with one newline of its own
+  const plan = planPgHbaUpdate(content.stdout.replace(/\n$/, ''))
+  if (plan.changes.length === 0) {
+    warn(`No "host" line of ${hbaPath} uses ident: the installer has nothing to change there.`)
+    return false
+  }
+
+  console.log('')
+  info(`Lines of ${fmt.bold(hbaPath)} that would change:`)
+  for (const change of plan.changes) {
+    console.log(`    line ${change.line}:`)
+    console.log(`      ${fmt.red(`- ${change.before}`)}`)
+    console.log(`      ${fmt.green(`+ ${change.after}`)}`)
+  }
+
+  const backup: PrivilegedCommand = {
+    argv: ['sudo', 'cp', '-p', hbaPath, `${hbaPath}.punt-backup`],
+  }
+  const write: PrivilegedCommand = {
+    argv: ['sudo', 'tee', hbaPath],
+    input: plan.updated,
+    inputDescription: 'the file with only the lines above changed',
+  }
+  const reload: PrivilegedCommand = {
+    argv: superuserPsql(settings, '-c', 'SELECT pg_reload_conf()'),
+  }
+
+  const change = await gate.request(
+    `Changing ${hbaPath} (a copy is kept as ${hbaPath}.punt-backup) and reloading PostgreSQL:`,
+    [backup, write, reload],
+  )
+  if (!change) {
+    printPgHbaInstructions(settings)
+    return false
+  }
+
+  for (const [command, what] of [
+    [backup, 'copy pg_hba.conf'],
+    [write, 'write pg_hba.conf'],
+    [reload, 'reload PostgreSQL'],
+  ] as const) {
+    const result = change.run(command)
+    if (!result.ok) {
+      fail(`Could not ${what}.`)
+      showOutput(result.stderr)
+      info(`The step that failed: ${formatCommand(command)}`)
+      return false
+    }
+  }
+
+  success('pg_hba.conf now uses scram-sha-256 on its host lines; PostgreSQL reloaded.')
+  return true
+}
+
+/**
+ * Make sure the role can sign in with its password and that the databases
+ * exist. Whatever the role can do itself is done over its own connection,
+ * with no privilege. Only when that is not enough does the installer offer
+ * to use the postgres superuser, through the gate.
+ *
+ * @returns true when the role can sign in and the main database exists
+ */
+async function ensureDatabases(
+  settings: DatabaseSettings,
+  databases: string[],
+  gate: PrivilegeGate,
+  issues: string[],
+): Promise<boolean> {
+  const address = `${settings.host}:${settings.port}`
+  let { access, error } = signIn(settings)
+  const step = decideDatabaseStep(access, { settings, platform: process.platform })
+
+  if (step === 'unreachable') {
+    fail(`No PostgreSQL server answers at ${address}.`)
+    showOutput(error)
+    info('Start PostgreSQL (on most Linux systems: sudo systemctl start postgresql),')
+    info('then re-run: pnpm run setup')
+    issues.push(`PostgreSQL is not reachable at ${address}`)
+    return false
+  }
+
+  if (step === 'manual') {
+    fail(`Could not sign in to PostgreSQL at ${address} as "${settings.user}".`)
+    showOutput(error)
+    info('Create the role and the database on that server, then re-run: pnpm run setup')
+    console.log(fmt.dim(`    CREATE USER "${settings.user}" WITH PASSWORD '...' CREATEDB;`))
+    for (const database of databases) {
+      console.log(fmt.dim(`    CREATE DATABASE "${database}" OWNER "${settings.user}";`))
+    }
+    issues.push(`The role "${settings.user}" cannot sign in at ${address}`)
+    return false
+  }
+
+  if (step === 'superuser') {
+    info(`"${settings.user}" cannot sign in at ${address} yet:`)
+    showOutput(error)
+    let ranSomething = false
+
+    // ident is refused before any password is looked at, so it comes first:
+    // only afterwards can the server say whether the role exists
+    if (access === 'ident' && (await allowPasswordSignIn(settings, gate))) {
+      ranSomething = true
+      // The reload is a signal: give the server a moment to read the file
+      for (let attempt = 0; attempt < 10; attempt++) {
+        ;({ access, error } = signIn(settings))
+        if (access !== 'ident') break
+        await pause(300)
       }
     }
+
+    if (access === 'rejected') {
+      const roleCheck: PrivilegedCommand = {
+        argv: superuserPsql(
+          settings,
+          '-tAc',
+          `SELECT 1 FROM pg_roles WHERE rolname='${settings.user}'`,
+        ),
+      }
+      const roleCreate: PrivilegedCommand = {
+        argv: superuserPsql(settings),
+        input: createRoleSql(settings.user, settings.password),
+        inputDescription: `CREATE USER "${settings.user}" WITH PASSWORD '<the password you entered>' CREATEDB;`,
+      }
+      const perDatabase = databases.map((database) => ({
+        database,
+        check: {
+          argv: superuserPsql(
+            settings,
+            '-tAc',
+            `SELECT 1 FROM pg_database WHERE datname='${database}'`,
+          ),
+        } satisfies PrivilegedCommand,
+        create: {
+          argv: superuserPsql(settings, '-c', createDatabaseSql(database, settings.user)),
+        } satisfies PrivilegedCommand,
+      }))
+
+      const approval = await gate.request(
+        `PostgreSQL refused "${settings.user}" or its password. If the role does not exist yet, ` +
+          'the PostgreSQL superuser (postgres) can create it and its database. ' +
+          'A CREATE command is run only when the check before it finds nothing.',
+        [roleCheck, roleCreate, ...perDatabase.flatMap(({ check, create }) => [check, create])],
+      )
+
+      if (approval) {
+        ranSomething = true
+        const role = approval.run(roleCheck)
+        if (!role.ok) {
+          fail('Could not ask PostgreSQL as the postgres superuser.')
+          showOutput(role.stderr)
+          issues.push(
+            'The PostgreSQL superuser could not be used; role and database were not created',
+          )
+          return false
+        }
+        if (role.stdout.includes('1')) {
+          success(`Role "${settings.user}" already exists.`)
+        } else {
+          const created = approval.run(roleCreate)
+          if (created.ok) {
+            success(`Role "${settings.user}" created.`)
+          } else {
+            fail(`Could not create the role "${settings.user}".`)
+            showOutput(created.stderr)
+          }
+        }
+
+        for (const { database, check, create } of perDatabase) {
+          if (approval.run(check).stdout.includes('1')) {
+            success(`Database "${database}" already exists.`)
+            continue
+          }
+          const created = approval.run(create)
+          if (created.ok) {
+            success(`Database "${database}" created.`)
+          } else {
+            fail(`Could not create the database "${database}".`)
+            showOutput(created.stderr)
+          }
+        }
+        ;({ access, error } = signIn(settings))
+      }
+    }
+
+    if (access !== 'ok') {
+      if (ranSomething) {
+        fail(`"${settings.user}" still cannot sign in at ${address}.`)
+        showOutput(error)
+        if (access === 'rejected') {
+          info('The role exists, so the password entered here is not its password.')
+          info('The installer does not change the password of an existing role.')
+        }
+      } else if (access === 'no-hba-entry') {
+        info('pg_hba.conf has no line that lets this role in over TCP. Add one, for example:')
+        console.log(fmt.dim('    host  all  all  127.0.0.1/32  scram-sha-256'))
+        console.log(fmt.dim('    host  all  all  ::1/128       scram-sha-256'))
+        printPgHbaInstructions(settings)
+      }
+      issues.push(
+        `The role "${settings.user}" cannot sign in at ${address} yet: ` +
+          'see the steps printed under "Database Setup", then run "pnpm run setup" again',
+      )
+      return false
+    }
+  }
+
+  // The role can sign in: the rest needs no privilege
+  success(`Signed in to PostgreSQL at ${address} as "${settings.user}".`)
+  const missing: string[] = []
+  for (const database of databases) {
+    if (databaseExists(settings, database)) {
+      success(`Database "${database}" exists.`)
+      continue
+    }
+    const created = psqlAsRole(settings, 'postgres', createDatabaseSql(database))
+    if (created.ok) {
+      success(`Database "${database}" created.`)
+    } else {
+      warn(`"${settings.user}" could not create the database "${database}":`)
+      showOutput(created.stderr)
+      missing.push(database)
+    }
+  }
+
+  if (missing.length > 0) {
+    const commands = missing.map(
+      (database): PrivilegedCommand => ({
+        argv: superuserPsql(settings, '-c', createDatabaseSql(database, settings.user)),
+      }),
+    )
+    const canUseSuperuser =
+      decideDatabaseStep('rejected', { settings, platform: process.platform }) === 'superuser'
+    const approval = canUseSuperuser
+      ? await gate.request(
+          'The postgres superuser can create the database for that role.',
+          commands,
+        )
+      : null
+    if (!canUseSuperuser) {
+      info('Create it on that server, for example:')
+      for (const database of missing) {
+        console.log(fmt.dim(`    CREATE DATABASE "${database}" OWNER "${settings.user}";`))
+      }
+    }
+    for (const [index, database] of missing.entries()) {
+      const created = approval?.run(commands[index])
+      if (created?.ok) {
+        success(`Database "${database}" created.`)
+      } else {
+        if (created) showOutput(created.stderr)
+        issues.push(`The database "${database}" does not exist yet`)
+      }
+    }
+  }
+
+  return databaseExists(settings, databases[0])
+}
+
+/** Ask for the database settings, each checked as it is entered. */
+async function askDatabaseSettings(prompt: Prompter): Promise<DatabaseSettings | null> {
+  const user = await prompt.ask('PostgreSQL username:', 'punt')
+  if (!isValidIdentifier(user)) {
+    fail(
+      `Invalid username "${user}". Must start with a letter or underscore, contain only alphanumerics/underscores, and be at most 63 characters.`,
+    )
     return null
   }
+
+  const password = (await prompt.askPassword('PostgreSQL password (default: punt):')) || 'punt'
+  const host = await prompt.ask('PostgreSQL host:', 'localhost')
+  if (!isValidHost(host)) {
+    fail(
+      `Invalid host "${host}". Must contain only alphanumeric characters, dots, hyphens, and underscores.`,
+    )
+    return null
+  }
+  const port = await prompt.ask('PostgreSQL port:', '5432')
+  if (!isValidPort(port)) {
+    fail(`Invalid port "${port}". Must be a number between 1 and 65535.`)
+    return null
+  }
+  const database = await prompt.ask('Database name:', 'punt')
+  if (!isValidIdentifier(database)) {
+    fail(
+      `Invalid database name "${database}". Must start with a letter or underscore, contain only alphanumerics/underscores, and be at most 63 characters.`,
+    )
+    return null
+  }
+
+  return { user, password, host, port, database }
 }
 
-/** Try to create a database via psql. Returns true on success. */
-function createDatabase(
-  dbName: string,
-  dbUser: string,
-  dbPassword: string,
-  dbHost: string,
-  dbPort: string,
-): { success: boolean; alreadyExists?: boolean } {
-  // Check if database already exists using a precise pg_database query
-  const exists = runCapture(
-    `sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='${dbName}'"`,
-    { verbose: true },
-  )
+// ---------------------------------------------------------------------------
+// .env
+// ---------------------------------------------------------------------------
 
-  if (exists === null) {
-    // Connection to PostgreSQL failed entirely
-    warn('Could not connect to PostgreSQL to check database existence.')
-  } else if (exists.trim() === '1') {
-    return { success: true, alreadyExists: true }
-  }
-
-  // Try via the postgres superuser first (uses peer auth, no password needed)
-  const sudoCreate = runCapture(
-    `sudo -u postgres psql -c "CREATE DATABASE \\"${dbName}\\" OWNER \\"${dbUser}\\";" 2>&1`,
-    { verbose: true },
-  )
-  if (sudoCreate !== null && !sudoCreate.includes('ERROR')) {
-    return { success: true }
-  }
-
-  // Fall back to connecting as the specified user with PGPASSWORD
-  const createDb = runCaptureEnv(
-    `psql -h ${dbHost} -p ${dbPort} -U ${dbUser} -c "CREATE DATABASE \\"${dbName}\\";" 2>&1`,
-    { PGPASSWORD: dbPassword },
-    { verbose: true },
-  )
-  if (createDb !== null && !createDb.includes('ERROR')) {
-    return { success: true }
-  }
-
-  return { success: false }
-}
-
-/** Try to create a PostgreSQL user. Password is piped via stdin to avoid exposure in process list. */
-function createPgUser(
-  dbUser: string,
-  dbPassword: string,
-): { success: boolean; alreadyExists?: boolean } {
-  // Check if user exists
-  const exists = runCapture(
-    `sudo -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='${dbUser}'"`,
-    { verbose: true },
-  )
-
-  if (exists?.trim() === '1') {
-    return { success: true, alreadyExists: true }
-  }
-
-  // Escape single quotes in password for SQL
-  const escapedPassword = dbPassword.replace(/'/g, "''")
-  const sql = `CREATE USER "${dbUser}" WITH PASSWORD '${escapedPassword}' CREATEDB;`
-
-  try {
-    execSync('sudo -u postgres psql', {
-      cwd: ROOT,
-      input: sql,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
-    return { success: true }
-  } catch {
-    return { success: false }
-  }
+function readIfExists(path: string): string | null {
+  return existsSync(path) ? readFileSync(path, 'utf-8') : null
 }
 
 function generateAuthSecret(): string {
-  // Try openssl first
-  const secret = runCapture('openssl rand -base64 32')
-  if (secret) return secret
-
-  // Fallback to Node.js crypto
   return randomBytes(32).toString('base64')
 }
 
-function buildEnvFile(vars: Record<string, string>): string {
-  const examplePath = `${ROOT}.env.example`
-  let template: string
+/**
+ * Write or update `.env` for this run. An existing file is only edited line
+ * by line, after showing which lines; AUTH_SECRET and every line the
+ * installer does not own stay as they are.
+ *
+ * @returns false when the file was left saying something else than this run chose
+ */
+async function configureEnvFile(
+  prompt: Prompter,
+  options: { mode: 'full' | 'demo'; databaseUrl?: string; express: boolean },
+  issues: string[],
+): Promise<boolean> {
+  const envPath = join(ROOT, '.env')
+  const existing = readIfExists(envPath)
+  const plan = planEnvFile({
+    mode: options.mode,
+    existing,
+    template: readIfExists(join(ROOT, '.env.example')),
+    databaseUrl: options.databaseUrl,
+    generateSecret: generateAuthSecret,
+  })
+  const decision = decideEnvUpdate({ express: options.express, existing, changes: plan.changes })
 
-  if (existsSync(examplePath)) {
-    template = readFileSync(examplePath, 'utf-8')
+  if (decision === 'write') {
+    writeFileSync(envPath, plan.content, { encoding: 'utf-8', mode: 0o600 })
+    success(options.mode === 'demo' ? 'Wrote .env for demo mode.' : 'Wrote .env file.')
+    info('AUTH_SECRET generated.')
+    return true
+  }
+
+  if (decision === 'unchanged') {
+    success('.env already has these settings: left as it is.')
+    return true
+  }
+
+  info('.env already exists. These lines differ from what this run chose:')
+  for (const line of describeEnvChanges(plan.changes)) {
+    console.log(`    ${line}`)
+  }
+  if (plan.authSecret === 'kept') {
+    info('AUTH_SECRET and every other line stay as they are.')
+  }
+
+  const update =
+    decision === 'update' ||
+    (decision === 'ask' && (await prompt.askYesNo('Update these lines in .env?', true)))
+  if (update) {
+    writeFileSync(envPath, plan.content, { encoding: 'utf-8', mode: 0o600 })
+    success(`Updated .env (${plan.changes.map((change) => change.key).join(', ')}).`)
+    return true
+  }
+
+  warn('Keeping .env as it is.')
+  if (options.mode === 'demo') {
+    info('Demo mode is on only when .env has NEXT_PUBLIC_DEMO_MODE=true.')
   } else {
-    // Minimal fallback template
-    template = [
-      '# PUNT Environment Configuration',
-      '# Generated by pnpm setup',
-      '',
-      'DATABASE_URL="postgresql://punt:punt@localhost:5432/punt"',
-      'AUTH_SECRET="your-secret-key-here"',
-      '# NEXT_PUBLIC_DEMO_MODE=true',
-      'NEXT_PUBLIC_DEBUG=false',
-      'TRUST_PROXY=false',
-      '',
-    ].join('\n')
+    info(
+      'The app and the steps below use the DATABASE_URL in .env, not the database entered above.',
+    )
+    issues.push(
+      '.env was kept and names a different database than the one entered: change DATABASE_URL ' +
+        `in .env, or run "pnpm run setup" again ${options.express ? 'without express setup' : 'and let it update that line'}`,
+    )
   }
+  return false
+}
 
-  let result = template
-
-  // Replace placeholder values with actual values
-  for (const [key, value] of Object.entries(vars)) {
-    // Match both quoted and unquoted values, and commented-out lines
-    const patterns = [
-      // DATABASE_URL="..." or AUTH_SECRET="..."
-      new RegExp(`^${key}="[^"]*"`, 'm'),
-      // DATABASE_URL=... (unquoted)
-      new RegExp(`^${key}=[^\\n]*`, 'm'),
-      // # DATABASE_URL="..." (commented out)
-      new RegExp(`^#\\s*${key}="[^"]*"`, 'm'),
-      // # DATABASE_URL=... (commented out, unquoted)
-      new RegExp(`^#\\s*${key}=[^\\n]*`, 'm'),
-    ]
-
-    let replaced = false
-    for (const pattern of patterns) {
-      if (pattern.test(result)) {
-        result = result.replace(pattern, `${key}="${value}"`)
-        replaced = true
-        break
-      }
-    }
-
-    // If key wasn't found in template, append it
-    if (!replaced) {
-      result = `${result.trimEnd()}\n${key}="${value}"\n`
-    }
+/** Tell the tests where their database is, without touching the tracked `.env.test`. */
+function configureTestEnv(testDatabaseUrl: string) {
+  const plan = planTestEnvFile({
+    envTest: readIfExists(join(ROOT, '.env.test')),
+    envTestLocal: readIfExists(join(ROOT, '.env.test.local')),
+    testDatabaseUrl,
+  })
+  if (plan === null) {
+    info('The test configuration already names the test database.')
+    return
   }
-
-  return result
+  writeFileSync(join(ROOT, plan.file), plan.content, { encoding: 'utf-8', mode: 0o600 })
+  success(
+    `Wrote the test database URL to ${plan.file} (not tracked by git; .env.test is unchanged).`,
+  )
 }
 
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
 
-async function main() {
+async function main(): Promise<number> {
   banner()
 
   const prompt = createPrompter()
@@ -752,7 +1029,7 @@ async function main() {
   if (wantDemo) {
     await setupDemoMode(prompt)
     prompt.close()
-    return
+    return 0
   }
 
   // ----------------------------------------------------------
@@ -761,10 +1038,18 @@ async function main() {
   console.log('')
   info('Express setup uses standard defaults (recommended for most users).')
   info("You'll provide database and admin credentials — everything else is automatic.")
+  info('It never runs a command with sudo: where one is needed, it prints it for you to run.')
   const express = await prompt.askYesNo('Use express setup?', true)
   if (express) {
     prompt.setAutoAccept(true)
   }
+
+  const gate = createPrivilegeGate({
+    express,
+    confirm: prompt.confirmExplicitly,
+    exec: execCommand,
+    print: (line) => console.log(line === '' ? '' : `  ${fmt.yellow('!')} ${line}`),
+  })
 
   // ----------------------------------------------------------
   // Step 1: Detect PostgreSQL
@@ -772,170 +1057,66 @@ async function main() {
   stepHeader(1, TOTAL_STEPS, 'PostgreSQL Detection')
 
   if (checkPostgres()) {
-    const version = runCapture('psql --version')
+    const version = execCommand({ argv: ['psql', '--version'] }).stdout.trim()
     success(`PostgreSQL found: ${version}`)
   } else {
     warn('PostgreSQL (psql) not found on your PATH.')
-    console.log('')
-    const installed = await installPostgres(prompt)
+    const installed = await installPostgres(gate)
     if (!installed) {
       prompt.close()
-      process.exit(1)
+      return 1
     }
   }
-
-  // Check if pg_hba.conf needs to be updated for password auth (common on Fedora/RHEL)
-  await ensurePasswordAuth(prompt)
 
   // ----------------------------------------------------------
   // Step 2: Database setup
   // ----------------------------------------------------------
   stepHeader(2, TOTAL_STEPS, 'Database Setup')
 
-  const dbUser = await prompt.ask('PostgreSQL username:', 'punt')
-  if (!isValidIdentifier(dbUser)) {
-    fail(
-      `Invalid username "${dbUser}". Must start with a letter or underscore, contain only alphanumerics/underscores, and be at most 63 characters.`,
+  // A .env from an earlier run already says which database to use
+  const existingEnv = readIfExists(join(ROOT, '.env'))
+  let settings = reusableDatabaseSettings(existingEnv)
+  let databaseUrl: string | undefined
+  if (settings !== null) {
+    info(
+      `.env already names a database: "${settings.database}" at ${settings.host}:${settings.port}, user "${settings.user}".`,
     )
-    prompt.close()
-    process.exit(1)
-  }
-
-  const dbPassword = await prompt.askPassword('PostgreSQL password (default: punt):')
-  const effectiveDbPassword = dbPassword || 'punt'
-  const dbHost = await prompt.ask('PostgreSQL host:', 'localhost')
-  if (!/^[a-zA-Z0-9._-]+$/.test(dbHost)) {
-    fail(
-      `Invalid host "${dbHost}". Must contain only alphanumeric characters, dots, hyphens, and underscores.`,
-    )
-    prompt.close()
-    process.exit(1)
-  }
-  const dbPort = await prompt.ask('PostgreSQL port:', '5432')
-  if (!/^\d{1,5}$/.test(dbPort) || Number(dbPort) < 1 || Number(dbPort) > 65535) {
-    fail(`Invalid port "${dbPort}". Must be a number between 1 and 65535.`)
-    prompt.close()
-    process.exit(1)
-  }
-  const dbName = await prompt.ask('Database name:', 'punt')
-
-  if (!isValidIdentifier(dbName)) {
-    fail(
-      `Invalid database name "${dbName}". Must start with a letter or underscore, contain only alphanumerics/underscores, and be at most 63 characters.`,
-    )
-    prompt.close()
-    process.exit(1)
-  }
-
-  const databaseUrl = `postgresql://${dbUser}:${effectiveDbPassword}@${dbHost}:${dbPort}/${dbName}`
-
-  info('Attempting to create PostgreSQL user...')
-  const userResult = createPgUser(dbUser, effectiveDbPassword)
-  if (userResult.alreadyExists) {
-    success(`User "${dbUser}" already exists.`)
-  } else if (userResult.success) {
-    success(`User "${dbUser}" created.`)
-  } else {
-    warn(`Could not auto-create user "${dbUser}".`)
-    info('You may need to create it manually:')
-    console.log(
-      fmt.dim(
-        `    sudo -u postgres psql -c "CREATE USER \\"${dbUser}\\" WITH PASSWORD '...' CREATEDB;"`,
-      ),
-    )
-  }
-
-  info(`Creating database "${dbName}"...`)
-  const dbResult = createDatabase(dbName, dbUser, effectiveDbPassword, dbHost, dbPort)
-  if (dbResult.alreadyExists) {
-    success(`Database "${dbName}" already exists.`)
-  } else if (dbResult.success) {
-    success(`Database "${dbName}" created.`)
-  } else {
-    warn(`Could not auto-create database "${dbName}".`)
-    info('You may need to create it manually:')
-    console.log(
-      fmt.dim(
-        `    sudo -u postgres psql -c "CREATE DATABASE \\"${dbName}\\" OWNER \\"${dbUser}\\";"`,
-      ),
-    )
-  }
-
-  // Optionally create test database
-  const wantTestDb = await prompt.askYesNo('Create a test database (for running tests)?', true)
-  let testDatabaseUrl: string | undefined
-
-  if (wantTestDb) {
-    const testDbName = `${dbName}_test`
-    const testResult = createDatabase(testDbName, dbUser, effectiveDbPassword, dbHost, dbPort)
-    testDatabaseUrl = `postgresql://${dbUser}:${effectiveDbPassword}@${dbHost}:${dbPort}/${testDbName}`
-
-    if (testResult.alreadyExists) {
-      success(`Test database "${testDbName}" already exists.`)
-    } else if (testResult.success) {
-      success(`Test database "${testDbName}" created.`)
+    if (await prompt.askYesNo('Use the database settings of the existing .env?', true)) {
+      // The URL as it is written there, query parameters included
+      databaseUrl = readEnv(existingEnv ?? '').DATABASE_URL
     } else {
-      warn(`Could not auto-create test database "${testDbName}".`)
+      settings = null
     }
   }
+  if (settings === null) {
+    settings = await askDatabaseSettings(prompt)
+    if (settings === null) {
+      prompt.close()
+      return 1
+    }
+    databaseUrl = buildDatabaseUrl(settings)
+  }
+
+  const wantTestDb = await prompt.askYesNo('Create a test database (for running tests)?', true)
+  const testDbName = testDatabaseName(settings.database)
+  const canNameTestDb = isValidIdentifier(testDbName)
+  if (wantTestDb && !canNameTestDb) {
+    warn(`"${testDbName}" is too long for a database name: no test database is created.`)
+  }
+  const databases =
+    wantTestDb && canNameTestDb ? [settings.database, testDbName] : [settings.database]
+
+  const databaseReady = await ensureDatabases(settings, databases, gate, issues)
 
   // ----------------------------------------------------------
   // Step 3: Generate .env
   // ----------------------------------------------------------
   stepHeader(3, TOTAL_STEPS, 'Environment Configuration')
 
-  const envPath = `${ROOT}.env`
-  const envExists = existsSync(envPath)
+  await configureEnvFile(prompt, { mode: 'full', databaseUrl, express }, issues)
 
-  if (envExists) {
-    warn('.env file already exists.')
-    const overwrite = await prompt.askYesNo('Overwrite existing .env file?', true)
-    if (!overwrite) {
-      info('Keeping existing .env file.')
-    } else {
-      writeEnvFile(envPath, databaseUrl)
-    }
-  } else {
-    writeEnvFile(envPath, databaseUrl)
-  }
-
-  // Update .env.test DATABASE_URL if test DB was created
-  if (testDatabaseUrl) {
-    const envTestPath = `${ROOT}.env.test`
-
-    if (existsSync(envTestPath)) {
-      // Update DATABASE_URL in existing .env.test, preserve everything else
-      const existing = readFileSync(envTestPath, 'utf-8')
-      const updated = existing.replace(
-        /^DATABASE_URL="[^"]*"/m,
-        `DATABASE_URL="${testDatabaseUrl}"`,
-      )
-      if (updated !== existing) {
-        writeFileSync(envTestPath, updated, { encoding: 'utf-8', mode: 0o600 })
-        success('Updated DATABASE_URL in .env.test.')
-      } else {
-        info('.env.test already has the correct DATABASE_URL.')
-      }
-    } else {
-      const envTestContent = [
-        '# Test environment configuration',
-        '# Generated by pnpm setup',
-        '',
-        '# CRITICAL: Use a separate test database to prevent wiping production data',
-        `DATABASE_URL="${testDatabaseUrl}"`,
-        '',
-        '# Auth secret for tests (can be any value for testing)',
-        'AUTH_SECRET="test-secret-do-not-use-in-production"',
-        'AUTH_TRUST_HOST=true',
-        '',
-        '# Disable debug logging in tests',
-        'NEXT_PUBLIC_DEBUG=false',
-        '',
-      ].join('\n')
-
-      writeFileSync(envTestPath, envTestContent, { encoding: 'utf-8', mode: 0o600 })
-      success('Wrote .env.test with test database URL.')
-    }
+  if (databases.length > 1) {
+    configureTestEnv(buildDatabaseUrl({ ...settings, database: testDbName }))
   }
 
   // ----------------------------------------------------------
@@ -943,23 +1124,27 @@ async function main() {
   // ----------------------------------------------------------
   stepHeader(4, TOTAL_STEPS, 'Install Dependencies')
 
-  const nodeModulesExist = existsSync(`${ROOT}node_modules`)
+  const nodeModulesExist = existsSync(join(ROOT, 'node_modules'))
   if (nodeModulesExist) {
     info('node_modules already exists.')
     const reinstall = await prompt.askYesNo('Re-install dependencies?', false)
     if (reinstall) {
-      run('pnpm install', { cwd: ROOT })
-      success('Dependencies installed.')
+      if (run('pnpm install')) {
+        success('Dependencies installed.')
+      } else {
+        fail('Failed to install dependencies. Please run "pnpm install" manually.')
+        issues.push('Dependency installation failed — run "pnpm install" manually')
+      }
     } else {
       info('Skipping dependency installation.')
     }
   } else {
     info('Installing dependencies...')
-    const ok = run('pnpm install', { cwd: ROOT })
-    if (ok) {
+    if (run('pnpm install')) {
       success('Dependencies installed.')
     } else {
       fail('Failed to install dependencies. Please run "pnpm install" manually.')
+      issues.push('Dependency installation failed — run "pnpm install" manually')
     }
   }
 
@@ -969,7 +1154,7 @@ async function main() {
   stepHeader(5, TOTAL_STEPS, 'Database Schema Setup')
 
   info('Generating Prisma client...')
-  const genOk = run('pnpm db:generate', { cwd: ROOT })
+  const genOk = run('pnpm db:generate')
   if (genOk) {
     success('Prisma client generated.')
   } else {
@@ -978,15 +1163,20 @@ async function main() {
     issues.push('Prisma client generation failed — run "pnpm db:generate" manually')
   }
 
-  info('Pushing schema to database...')
-  const pushOk = run('pnpm db:push', { cwd: ROOT })
-  if (pushOk) {
-    success('Database schema pushed.')
+  let schemaReady = false
+  if (!databaseReady) {
+    warn('The database is not ready (see step 2): the schema was not pushed.')
   } else {
-    fail('Failed to push schema to database.')
-    info('Check your DATABASE_URL in .env and ensure PostgreSQL is running.')
-    info('You can retry manually: pnpm db:push')
-    issues.push('Database schema push failed — run "pnpm db:push" manually')
+    info('Pushing schema to database...')
+    schemaReady = run('pnpm db:push')
+    if (schemaReady) {
+      success('Database schema pushed.')
+    } else {
+      fail('Failed to push schema to database.')
+      info('Check your DATABASE_URL in .env and ensure PostgreSQL is running.')
+      info('You can retry manually: pnpm db:push')
+      issues.push('Database schema push failed — run "pnpm db:push" manually')
+    }
   }
 
   // ----------------------------------------------------------
@@ -994,80 +1184,49 @@ async function main() {
   // ----------------------------------------------------------
   stepHeader(6, TOTAL_STEPS, 'Create Admin User')
 
-  const wantAdmin = await prompt.askYesNo('Create an admin user now?', true)
-
-  if (wantAdmin) {
-    await createAdminUser(prompt)
+  if (!schemaReady) {
+    warn('No admin user can be created before the database has its schema.')
+    if (databaseReady) {
+      issues.push('No admin user was created — run "pnpm run setup" again after "pnpm db:push"')
+    }
   } else {
-    info('Skipping admin user creation.')
-    info('You can create one later: pnpm db:seed --username <user> --password <pass> --name <name>')
+    await createAdminUser(prompt, issues)
   }
 
   // ----------------------------------------------------------
   // Done
   // ----------------------------------------------------------
-  printCompletionBanner(issues)
+  printCompletionBanner(issues, databaseReady)
   prompt.close()
+  return databaseReady ? 0 : 1
 }
 
-async function setupDemoMode(prompt: ReturnType<typeof createPrompter>) {
+async function setupDemoMode(prompt: Prompter) {
   stepHeader(1, 3, 'Demo Mode Configuration')
 
-  const envPath = `${ROOT}.env`
-  const authSecret = generateAuthSecret()
-
-  const envContent = [
-    '# PUNT Environment Configuration',
-    '# Generated by pnpm setup (demo mode)',
-    '',
-    '# Demo mode - all data stored in browser localStorage',
-    'NEXT_PUBLIC_DEMO_MODE=true',
-    '',
-    '# Placeholder DATABASE_URL (not used in demo mode; kept so tools that expect it do not complain)',
-    'DATABASE_URL="postgresql://unused:unused@localhost:5432/unused"',
-    '',
-    `AUTH_SECRET="${authSecret}"`,
-    'AUTH_TRUST_HOST=true',
-    '',
-    'NEXT_PUBLIC_DEBUG=false',
-    '',
-  ].join('\n')
-
-  const envExists = existsSync(envPath)
-  if (envExists) {
-    warn('.env file already exists.')
-    const overwrite = await prompt.askYesNo('Overwrite existing .env file?', true)
-    if (!overwrite) {
-      info('Keeping existing .env file.')
-    } else {
-      writeFileSync(envPath, envContent, { encoding: 'utf-8', mode: 0o600 })
-      success('Wrote .env for demo mode.')
-    }
-  } else {
-    writeFileSync(envPath, envContent, { encoding: 'utf-8', mode: 0o600 })
-    success('Wrote .env for demo mode.')
-  }
+  const demoIssues: string[] = []
+  const demoOn = await configureEnvFile(prompt, { mode: 'demo', express: false }, demoIssues)
 
   stepHeader(2, 3, 'Install Dependencies')
 
-  const nodeModulesExist = existsSync(`${ROOT}node_modules`)
+  const nodeModulesExist = existsSync(join(ROOT, 'node_modules'))
   if (nodeModulesExist) {
     info('node_modules already exists.')
     const reinstall = await prompt.askYesNo('Re-install dependencies?', false)
     if (reinstall) {
-      run('pnpm install', { cwd: ROOT })
+      run('pnpm install')
     } else {
       info('Skipping dependency installation.')
     }
   } else {
     info('Installing dependencies...')
-    run('pnpm install', { cwd: ROOT })
+    run('pnpm install')
   }
   success('Dependencies ready.')
 
   stepHeader(3, 3, 'Generate Prisma Client')
   info('Generating Prisma client (needed even in demo mode for type definitions)...')
-  const genOk = run('pnpm db:generate', { cwd: ROOT })
+  const genOk = run('pnpm db:generate')
   if (genOk) {
     success('Prisma client generated.')
   } else {
@@ -1076,9 +1235,15 @@ async function setupDemoMode(prompt: ReturnType<typeof createPrompter>) {
   }
 
   console.log('')
-  console.log(fmt.success('  ========================================'))
-  console.log(fmt.success('       Demo Mode Setup Complete!'))
-  console.log(fmt.success('  ========================================'))
+  if (demoOn) {
+    console.log(fmt.success('  ========================================'))
+    console.log(fmt.success('       Demo Mode Setup Complete!'))
+    console.log(fmt.success('  ========================================'))
+  } else {
+    console.log(fmt.yellow('  ========================================'))
+    console.log(fmt.yellow('    Demo mode is NOT on: .env was kept'))
+    console.log(fmt.yellow('  ========================================'))
+  }
   console.log('')
   info(`Start the dev server:  ${fmt.bold('pnpm dev')}`)
   info(`Then open:             ${fmt.bold('http://localhost:3000')}`)
@@ -1092,137 +1257,159 @@ async function setupDemoMode(prompt: ReturnType<typeof createPrompter>) {
   console.log(`    ${fmt.dim('pnpm build')}           Build for production`)
   console.log(`    ${fmt.dim('pnpm start')}           Start production server`)
   console.log('')
-  info("Demo mode stores all data in your browser's localStorage.")
-  info('No database connection is needed.')
-  console.log('')
+  if (demoOn) {
+    info("Demo mode stores all data in your browser's localStorage.")
+    info('No database connection is needed.')
+    console.log('')
+  }
 }
 
-async function createAdminUser(prompt: ReturnType<typeof createPrompter>) {
-  // Collect username
+/**
+ * Create the first administrator. The database is asked about each answer as
+ * soon as it is given: a username that is taken is refused before anything
+ * else is typed, not after the password has been entered twice.
+ */
+async function createAdminUser(prompt: Prompter, issues: string[]) {
+  // Prisma 7 does not read .env itself; load the file this setup just wrote.
+  // No override: a DATABASE_URL already in the shell wins, exactly as it does
+  // for the `pnpm db:push` step above, so both steps hit the same database.
+  const { config: loadEnv } = await import('dotenv')
+  loadEnv({ path: join(ROOT, '.env'), quiet: true })
+  const bcrypt = await import('bcryptjs')
+  const { createPrismaClient } = await import('../src/lib/prisma-client')
+  const { equalsIgnoreCase } = await import('../src/lib/case-insensitive')
+  const prisma = createPrismaClient()
+
   let username = ''
-  while (true) {
-    username = await prompt.ask('Admin username (3-30 chars, alphanumeric/-/_):')
-    if (!username) {
-      warn('Username is required.')
-      continue
-    }
-    const validation = validateUsername(username)
-    if (!validation.valid) {
-      warn(validation.error ?? 'Invalid username.')
-      continue
-    }
-    break
-  }
-
-  // Collect display name
   let displayName = ''
-  while (true) {
-    displayName = await prompt.ask('Display name:', username)
-    if (!displayName) {
-      warn('Display name is required.')
-      continue
-    }
-    break
-  }
-
-  // Collect email (optional)
-  let email: string | null = null
-  const emailInput = await prompt.ask('Email (optional, press Enter to skip):')
-  if (emailInput) {
-    if (!validateEmail(emailInput)) {
-      warn('Invalid email format. Skipping email.')
-    } else {
-      email = emailInput
-    }
-  }
-
-  // Collect password
-  let password = ''
-  while (true) {
-    password = await prompt.askPassword('Password (min 12 chars, 1 upper, 1 lower, 1 number):')
-    if (!password) {
-      warn('Password is required.')
-      continue
-    }
-    const validation = validatePasswordStrength(password)
-    if (!validation.valid) {
-      for (const err of validation.errors) {
-        warn(err)
-      }
-      continue
-    }
-
-    const confirm = await prompt.askPassword('Confirm password:')
-    if (password !== confirm) {
-      warn('Passwords do not match. Try again.')
-      continue
-    }
-    break
-  }
-
-  // Hash password and create user via Prisma
-  info('Creating admin user...')
 
   try {
-    const bcrypt = await import('bcryptjs')
-    // Prisma 7 does not read .env itself; load the file this setup just wrote.
-    // No override: a DATABASE_URL already in the shell wins, exactly as it does
-    // for the `pnpm db:push` step above, so both steps hit the same database.
-    const { config: loadEnv } = await import('dotenv')
-    loadEnv({ path: `${ROOT}.env`, quiet: true })
-    const { createPrismaClient } = await import('../src/lib/prisma-client')
-    const { equalsIgnoreCase } = await import('../src/lib/case-insensitive')
-    const prisma = createPrismaClient()
-
-    try {
-      // Check if username already exists
-      const existingUser = await prisma.user.findFirst({
-        where: { username: equalsIgnoreCase(username) },
-      })
-
-      if (existingUser) {
-        warn(`Username "${username}" already exists.`)
-        info('You can log in with this username at http://localhost:3000/login')
-        await prisma.$disconnect()
-        return
-      }
-
-      // Check if email already exists (addresses are unique regardless of case)
-      if (email) {
-        const existingEmail = await prisma.user.findFirst({
-          where: { email: equalsIgnoreCase(email) },
-        })
-        if (existingEmail) {
-          warn(`Email "${email}" is already in use. Creating user without email.`)
-          email = null
-        }
-      }
-
-      const passwordHash = await bcrypt.hash(password, 12)
-
-      const user = await prisma.user.create({
-        data: {
-          username,
-          name: displayName,
-          email,
-          passwordHash,
-          isSystemAdmin: true,
-          isActive: true,
-        },
-      })
-
-      success('Admin user created successfully!')
-      console.log('')
-      console.log(`    Username: ${fmt.bold(user.username)}`)
-      console.log(`    Name:     ${user.name}`)
-      if (user.email) {
-        console.log(`    Email:    ${user.email}`)
-      }
-      console.log(`    Role:     ${fmt.green('System Administrator')}`)
-      console.log('')
-    } finally {
-      await prisma.$disconnect()
+    const admins = await prisma.user.count({ where: { isSystemAdmin: true, isActive: true } })
+    if (admins > 0) {
+      info(
+        admins === 1
+          ? 'This database already has an administrator.'
+          : `This database already has ${admins} administrators.`,
+      )
     }
+    const wantAdmin = await prompt.askYesNo(
+      admins > 0 ? 'Create another admin user?' : 'Create an admin user now?',
+      admins === 0,
+    )
+    if (!wantAdmin) {
+      info('Skipping admin user creation.')
+      info(
+        'You can create one later: pnpm db:seed --username <user> --password <pass> --name <name>',
+      )
+      return
+    }
+
+    // Collect username
+    let offeredSkip = false
+    while (true) {
+      username = await prompt.ask('Admin username (3-30 chars, alphanumeric/-/_):')
+      if (!username) {
+        if (offeredSkip) {
+          info('Skipping admin user creation.')
+          return
+        }
+        warn('Username is required.')
+        continue
+      }
+      const validation = validateUsername(username)
+      if (!validation.valid) {
+        warn(validation.error ?? 'Invalid username.')
+        continue
+      }
+      const taken = await prisma.user.findFirst({
+        where: { username: equalsIgnoreCase(username) },
+        select: { username: true },
+      })
+      if (taken) {
+        warn(`The username "${taken.username}" is already taken.`)
+        info('Enter another one, or press Enter to go on without creating an admin user.')
+        offeredSkip = true
+        continue
+      }
+      break
+    }
+
+    // Collect display name
+    while (true) {
+      displayName = await prompt.ask('Display name:', username)
+      if (!displayName) {
+        warn('Display name is required.')
+        continue
+      }
+      break
+    }
+
+    // Collect email (optional)
+    let email: string | null = null
+    const emailInput = await prompt.ask('Email (optional, press Enter to skip):')
+    if (emailInput) {
+      if (!validateEmail(emailInput)) {
+        warn('Invalid email format. Skipping email.')
+      } else if (
+        // Addresses are unique regardless of case
+        await prisma.user.findFirst({
+          where: { email: equalsIgnoreCase(emailInput) },
+          select: { id: true },
+        })
+      ) {
+        warn(`Email "${emailInput}" is already in use. Creating user without email.`)
+      } else {
+        email = emailInput
+      }
+    }
+
+    // Collect password
+    let password = ''
+    while (true) {
+      password = await prompt.askPassword('Password (min 12 chars, 1 upper, 1 lower, 1 number):')
+      if (!password) {
+        warn('Password is required.')
+        continue
+      }
+      const validation = validatePasswordStrength(password)
+      if (!validation.valid) {
+        for (const err of validation.errors) {
+          warn(err)
+        }
+        continue
+      }
+
+      const confirm = await prompt.askPassword('Confirm password:')
+      if (password !== confirm) {
+        warn('Passwords do not match. Try again.')
+        continue
+      }
+      break
+    }
+
+    info('Creating admin user...')
+    const passwordHash = await bcrypt.hash(password, 12)
+
+    const user = await prisma.user.create({
+      data: {
+        username,
+        name: displayName,
+        email,
+        passwordHash,
+        isSystemAdmin: true,
+        isActive: true,
+      },
+    })
+
+    success('Admin user created successfully!')
+    console.log('')
+    console.log(`    Username: ${fmt.bold(user.username)}`)
+    console.log(`    Name:     ${user.name}`)
+    if (user.email) {
+      console.log(`    Email:    ${user.email}`)
+    }
+    console.log(`    Role:     ${fmt.green('System Administrator')}`)
+    console.log('')
   } catch (err) {
     fail('Failed to create admin user.')
     // P2002: another process created the same username (in any case) or email
@@ -1236,26 +1423,31 @@ async function createAdminUser(prompt: ReturnType<typeof createPrompter>) {
     info('You can create an admin user later:')
     console.log(
       fmt.dim(
-        `    pnpm db:seed --username ${username} --password <password> --name "${displayName}"`,
+        `    pnpm db:seed --username ${username || '<user>'} --password <password> --name "${displayName || '<name>'}"`,
       ),
     )
+    issues.push('No admin user was created — see the error under "Create Admin User"')
+  } finally {
+    await prisma.$disconnect()
   }
 }
 
-function writeEnvFile(envPath: string, databaseUrl: string) {
-  const authSecret = generateAuthSecret()
-  const envContent = buildEnvFile({
-    DATABASE_URL: databaseUrl,
-    AUTH_SECRET: authSecret,
-  })
-
-  writeFileSync(envPath, envContent, { encoding: 'utf-8', mode: 0o600 })
-  success('Wrote .env file.')
-  info(`AUTH_SECRET generated: ${fmt.dim(`${authSecret.substring(0, 8)}...`)}`)
-}
-
-function printCompletionBanner(issues: string[] = []) {
+function printCompletionBanner(issues: string[], databaseReady: boolean) {
   console.log('')
+  if (!databaseReady) {
+    console.log(fmt.yellow(`  ========================================`))
+    console.log(fmt.yellow(`    Setup Not Finished`))
+    console.log(fmt.yellow(`  ========================================`))
+    console.log('')
+    warn('The database is not ready, so the schema and the admin user are still to do:')
+    for (const issue of issues) {
+      console.log(`    ${fmt.yellow('-')} ${issue}`)
+    }
+    console.log('')
+    info(`When that is done, run ${fmt.bold('pnpm run setup')} again: it goes on from your .env.`)
+    console.log('')
+    return
+  }
   if (issues.length > 0) {
     console.log(fmt.yellow(`  ========================================`))
     console.log(fmt.yellow(`    Setup Complete (with warnings)`))
@@ -1284,6 +1476,14 @@ function printCompletionBanner(issues: string[] = []) {
   info('Production (recommended — significantly faster):')
   console.log(`    ${fmt.dim('pnpm build')}           Build for production`)
   console.log(`    ${fmt.dim('pnpm start')}           Start production server`)
+  if (lacksTrustedHost(readIfExists(join(ROOT, '.env')) ?? '')) {
+    console.log(
+      `    ${fmt.dim('pnpm start signs nobody in until .env has AUTH_TRUST_HOST=true (this machine,')}`,
+    )
+    console.log(
+      `    ${fmt.dim('or behind your own reverse proxy) or NEXTAUTH_URL (see the notes in .env).')}`,
+    )
+  }
   console.log('')
 }
 
@@ -1291,8 +1491,12 @@ function printCompletionBanner(issues: string[] = []) {
 // Entry point
 // ---------------------------------------------------------------------------
 
-main().catch((err) => {
-  console.error('')
-  fail(`Setup failed: ${err instanceof Error ? err.message : String(err)}`)
-  process.exit(1)
-})
+main()
+  .then((code) => {
+    process.exitCode = code
+  })
+  .catch((err) => {
+    console.error('')
+    fail(`Setup failed: ${err instanceof Error ? err.message : String(err)}`)
+    process.exit(1)
+  })
