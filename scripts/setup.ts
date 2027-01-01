@@ -552,12 +552,9 @@ function signIn(settings: DatabaseSettings): { access: 'ok' | ConnectionFailure;
   return { access: classifyConnectionError(result.stderr), error: result.stderr.trim() }
 }
 
+/** True when the role can open the database. No name goes into SQL. */
 function databaseExists(settings: DatabaseSettings, database: string): boolean {
-  return psqlAsRole(
-    settings,
-    'postgres',
-    `SELECT 1 FROM pg_database WHERE datname='${database}'`,
-  ).stdout.includes('1')
+  return psqlAsRole(settings, database, 'SELECT 1').ok
 }
 
 function pause(ms: number): Promise<void> {
@@ -829,6 +826,12 @@ async function ensureDatabases(
       success(`Database "${database}" exists.`)
       continue
     }
+    if (!isValidIdentifier(database)) {
+      // A name from an existing .env that the installer will not put into SQL
+      warn(`The database "${database}" does not exist, and its name is not a plain identifier.`)
+      missing.push(database)
+      continue
+    }
     const created = psqlAsRole(settings, 'postgres', createDatabaseSql(database))
     if (created.ok) {
       success(`Database "${database}" created.`)
@@ -840,13 +843,16 @@ async function ensureDatabases(
   }
 
   if (missing.length > 0) {
-    const commands = missing.map(
-      (database): PrivilegedCommand => ({
-        argv: superuserPsql(settings, '-c', createDatabaseSql(database, settings.user)),
-      }),
-    )
+    // Only for plain names on this machine (decideDatabaseStep checks both)
     const canUseSuperuser =
       decideDatabaseStep('rejected', { settings, platform: process.platform }) === 'superuser'
+    const commands = canUseSuperuser
+      ? missing.map(
+          (database): PrivilegedCommand => ({
+            argv: superuserPsql(settings, '-c', createDatabaseSql(database, settings.user)),
+          }),
+        )
+      : []
     const approval = canUseSuperuser
       ? await gate.request(
           'The postgres superuser can create the database for that role.',
@@ -856,11 +862,11 @@ async function ensureDatabases(
     if (!canUseSuperuser) {
       info('Create it on that server, for example:')
       for (const database of missing) {
-        console.log(fmt.dim(`    CREATE DATABASE "${database}" OWNER "${settings.user}";`))
+        console.log(fmt.dim(`    CREATE DATABASE "${database.replace(/"/g, '""')}";`))
       }
     }
     for (const [index, database] of missing.entries()) {
-      const created = approval?.run(commands[index])
+      const created = approval ? approval.run(commands[index]) : null
       if (created?.ok) {
         success(`Database "${database}" created.`)
       } else {
