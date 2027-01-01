@@ -38,6 +38,10 @@ jobs:
         working-directory: docs-site
         run: pnpm install --frozen-lockfile
 
+      - name: Type-check
+        working-directory: docs-site
+        run: pnpm typecheck
+
       - name: Build documentation
         working-directory: docs-site
         run: pnpm build
