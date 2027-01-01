@@ -37,6 +37,16 @@ vi.mock('next-auth', () => {
   }
 })
 
+// The jwt callback reads the user through loadSessionUser (one query with the
+// session's revocation record, covered by session-revocation.db.test.ts).
+// Here that read is the mocked user lookup below.
+vi.mock('@/lib/session-user', () => ({
+  loadSessionUser: async (userId: string) => {
+    const { db } = await import('@/lib/db')
+    return { user: await db.user.findUnique({ where: { id: userId } }), revoked: false }
+  },
+}))
+
 vi.mock('@/lib/db', () => ({
   db: {
     user: {

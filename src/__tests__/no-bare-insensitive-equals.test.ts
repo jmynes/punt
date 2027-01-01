@@ -10,7 +10,8 @@
  * account that is stored as "Bob@Example.com".
  *
  * `equalsIgnoreCase()` (src/lib/case-insensitive.ts) escapes the wildcards and
- * ignores case. This is a source scan: it fails when a filter of either kind
+ * ignores case; `containsIgnoreCase()` does the same for a search
+ * (`contains`), where "50%" must find the text "50%" and not everything. This is a source scan: it fails when a filter of either kind
  * appears outside that helper. If one is really meant, add it to ALLOWED with
  * the reason.
  */
@@ -32,18 +33,18 @@ const HELPER = 'src/lib/case-insensitive.ts'
  * Filters that are meant to be what they are. Key: file path, value: how many
  * are expected there and why.
  */
-const ALLOWED: Record<string, { count: number; reason: string }> = {
-  'src/app/api/projects/[projectId]/labels/route.ts': {
-    count: 2,
-    reason:
-      'label names, not accounts: "a_b" also finds a label "axb" here. Known, harmless ' +
-      '(the existing label is returned) and left for the labels code to move to the helper',
-  },
-}
+const ALLOWED: Record<string, { count: number; reason: string }> = {}
 
 /** `{ equals: <anything>, mode: 'insensitive' }`, on one line or several */
 const BARE_INSENSITIVE_EQUALS =
   /\{\s*equals\s*:[^{}]*?,\s*mode\s*:\s*['"]insensitive['"]\s*,?\s*\}/g
+
+/**
+ * `{ contains: <anything>, mode: 'insensitive' }`: a search, with the same
+ * wildcards. `containsIgnoreCase()` escapes them.
+ */
+const BARE_INSENSITIVE_CONTAINS =
+  /\{\s*contains\s*:[^{}]*?,\s*mode\s*:\s*['"]insensitive['"](?:\s+as\s+const)?\s*,?\s*\}/g
 
 /**
  * A user looked up by a username or an email address compared exactly:
@@ -133,6 +134,21 @@ describe('case-insensitive exact matches go through equalsIgnoreCase()', () => {
       }
     }
     expect(found, 'use equalsIgnoreCase() from @/lib/case-insensitive').toEqual([])
+  })
+
+  it('has no bare { contains, mode: "insensitive" } search', () => {
+    const search = `where: { name: { contains: query, mode: 'insensitive' } }`
+    const typed = `{ email: { contains: search, mode: 'insensitive' as const } }`
+    expect(matches(search, BARE_INSENSITIVE_CONTAINS)).toHaveLength(1)
+    expect(matches(typed, BARE_INSENSITIVE_CONTAINS)).toHaveLength(1)
+    expect(matches(`{ name: containsIgnoreCase(query) }`, BARE_INSENSITIVE_CONTAINS)).toEqual([])
+
+    const found: string[] = []
+    for (const file of files) {
+      const hits = matches(readFileSync(path.join(ROOT, file), 'utf8'), BARE_INSENSITIVE_CONTAINS)
+      found.push(...hits.map((hit) => `${file}:${hit.line}: ${hit.text}`))
+    }
+    expect(found, 'use containsIgnoreCase() from @/lib/case-insensitive').toEqual([])
   })
 
   it('looks no user up by a username or an email address compared exactly', () => {

@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
 import { logger } from '@/lib/logger'
+import { REVOKED_SESSION_ENDPOINT } from '@/lib/session-revocation'
 import { USED_UNDO_TOKEN_ENDPOINT } from '@/lib/undo-token-store'
 
 interface RateLimitConfig {
@@ -212,7 +213,9 @@ async function takeSlot(
  *
  * The table also holds the record of each used undo token
  * (`@/lib/undo-token-store`), whose `windowStart` is the time the token
- * expires. Those must stay until then, and go afterwards.
+ * expires, and the record of each signed-out session
+ * (`@/lib/session-revocation`), kept the same way. Those must stay until
+ * then, and go afterwards.
  */
 export async function cleanupExpiredRateLimits(): Promise<number> {
   const now = Date.now()
@@ -230,11 +233,19 @@ export async function cleanupExpiredRateLimits(): Promise<number> {
           windowStart: { lte: new Date(now - windowMs) },
         })),
         {
-          endpoint: { notIn: [...Object.keys(RATE_LIMITS), USED_UNDO_TOKEN_ENDPOINT] },
+          endpoint: {
+            notIn: [
+              ...Object.keys(RATE_LIMITS),
+              USED_UNDO_TOKEN_ENDPOINT,
+              REVOKED_SESSION_ENDPOINT,
+            ],
+          },
           windowStart: { lte: new Date(now - longestWindowMs) },
         },
         // A used undo token, once the token itself has expired
         { endpoint: USED_UNDO_TOKEN_ENDPOINT, windowStart: { lte: new Date(now) } },
+        // A signed-out session, once every copy of its cookie has expired
+        { endpoint: REVOKED_SESSION_ENDPOINT, windowStart: { lte: new Date(now) } },
       ],
     },
   })

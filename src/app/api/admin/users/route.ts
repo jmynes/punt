@@ -10,7 +10,7 @@ import {
   validationError,
 } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
-import { equalsIgnoreCase } from '@/lib/case-insensitive'
+import { containsIgnoreCase, equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
 import { projectEvents } from '@/lib/events'
@@ -70,10 +70,7 @@ export async function GET(request: Request) {
     const where: WhereClause = {}
 
     if (search) {
-      where.OR = [
-        { name: { contains: search, mode: 'insensitive' } },
-        { email: { contains: search, mode: 'insensitive' } },
-      ]
+      where.OR = [{ name: containsIgnoreCase(search) }, { email: containsIgnoreCase(search) }]
     }
 
     if (role === 'admin') {

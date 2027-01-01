@@ -244,6 +244,8 @@ Admin operations have additional rate limits to prevent abuse. They are counted 
 
 **Reset rate limits** in a user's menu clears everything counted against that user: failed sign-ins and two-factor attempts (counted by username) and failed password confirmations, password and email changes and the other per-account limits (counted by account).
 
+**Clear all rate limits** (the menu of the Users page) clears the counters of every limit for everybody, including those counted per browser for people who are not signed in (registration, password reset requests).
+
 ### Session Security
 
 All admin operations require:

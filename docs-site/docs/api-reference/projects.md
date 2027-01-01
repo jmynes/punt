@@ -266,6 +266,26 @@ Requires the `members.manage` permission.
 | `admin` | Update project, manage members (except owner) |
 | `member` | View and edit tickets, sprints, labels |
 
+### Roles and Permission Overrides
+
+The role endpoints (`POST /api/projects/[projectId]/roles`,
+`PATCH` and `DELETE /api/projects/[projectId]/roles/[roleId]`,
+`POST .../roles/reorder`, `POST .../roles/reset-defaults`) and the `overrides`
+field of `PATCH /api/projects/[projectId]/members/[memberId]` need the
+`members.admin` permission. For anyone who is not a system admin it is bounded
+by their rank and their own permissions:
+
+| Request | Allowed when | Otherwise |
+|---------|--------------|-----------|
+| Create a role | Every permission of the new role is one you hold | `403` with `permissions`: the ones you may not give |
+| Edit or delete a role | The role ranks below yours (an Owner: also the Owner role) | `403` |
+| Add permissions to a role | You hold each added permission. Permissions the role already had may stay or be removed | `403` with `permissions` |
+| Reorder roles | `roleIds` names every role of the project once (`400` otherwise), and only roles below yours change place, among the places below yours | `403` |
+| Reset roles to defaults | You are an Owner | `403` |
+| Set a member's `overrides` | The member ranks below you (an Owner: any member), or is yourself, and you hold each added permission | `403` |
+
+The Owner role cannot be renamed (`400`).
+
 ## Project Labels
 
 ### List Labels

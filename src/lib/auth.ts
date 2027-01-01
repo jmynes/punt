@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { authConfig } from '@/lib/auth.config'
 import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
+import { projectEvents } from '@/lib/events'
 import { verifyPassword } from '@/lib/password'
 import { clearRateLimit, consumeRateLimit, getClientIp } from '@/lib/rate-limit'
 import { verifyAndConsumeSecondFactor } from '@/lib/second-factor'
@@ -13,6 +14,8 @@ import {
   takeSessionRenewal,
   withSessionRenewal,
 } from '@/lib/session-renewal'
+import { revokeSession, SESSION_MAX_AGE_SECONDS, sessionIdentityOf } from '@/lib/session-revocation'
+import { loadSessionUser } from '@/lib/session-user'
 
 const loginSchema = z.object({
   username: z.string().min(1),
@@ -34,7 +37,24 @@ const nextAuth = NextAuth({
   ...authConfig,
   // Note: PrismaAdapter removed - not needed for credentials + JWT strategy
   // The adapter is only required for OAuth providers or database sessions
-  session: { strategy: 'jwt' },
+  session: { strategy: 'jwt', maxAge: SESSION_MAX_AGE_SECONDS },
+  events: {
+    /**
+     * Signing out ends the session on the server too: it is recorded as
+     * revoked, so a copy of its cookie is refused from now on, and the event
+     * streams opened with it are closed. Auth.js calls this with the decoded
+     * cookie of the request that signs out (after its CSRF check), before it
+     * clears the cookie.
+     */
+    async signOut(message) {
+      const session = sessionIdentityOf('token' in message ? message.token : null)
+      if (!session) return
+      await revokeSession(session)
+      // Streams are checked only when they open: close the user's, and those
+      // of their other sessions reconnect and are checked again
+      projectEvents.closeUserStreams(session.userId)
+    },
+  },
   providers: [
     Credentials({
       name: 'credentials',
@@ -192,20 +212,11 @@ const nextAuth = NextAuth({
 
       // Fetch additional user data
       if (token.id) {
-        const dbUser = await db.user.findUnique({
-          where: { id: token.id as string },
-          select: {
-            id: true,
-            username: true,
-            email: true,
-            name: true,
-            avatar: true,
-            avatarColor: true,
-            isSystemAdmin: true,
-            isActive: true,
-            passwordChangedAt: true,
-          },
-        })
+        // One read: the user, and whether this session has signed out
+        const { user: dbUser, revoked } = await loadSessionUser(
+          token.id as string,
+          typeof token.signedInAt === 'number' ? token.signedInAt : null,
+        )
 
         if (!dbUser) {
           // User no longer exists (e.g., after database wipe), invalidate session
@@ -214,6 +225,12 @@ const nextAuth = NextAuth({
 
         if (!dbUser.isActive) {
           // User is deactivated, invalidate session
+          return { ...token, id: undefined, invalidated: true }
+        }
+
+        if (revoked) {
+          // This session signed out (session-revocation.ts): a copy of its
+          // cookie is not a session
           return { ...token, id: undefined, invalidated: true }
         }
 

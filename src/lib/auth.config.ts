@@ -28,6 +28,19 @@ export const authConfig: NextAuthConfig = {
     signIn: '/login',
   },
   callbacks: {
+    /**
+     * For the proxy (auth.ts has its own): a token the server has marked as
+     * rejected is not a session. Such a cookie is no longer issued (see
+     * proxy-session-cookie.ts), but one issued earlier still decodes until it
+     * expires, and with it the proxy would serve pages and send the login
+     * page back to the app.
+     */
+    session({ session, token }) {
+      if (token?.invalidated || !token?.id) {
+        return { ...session, user: undefined } as unknown as typeof session
+      }
+      return session
+    },
     authorized({ auth, request: { nextUrl, headers } }) {
       // Demo mode: allow all routes without authentication
       if (isDemoMode) {
