@@ -44,6 +44,13 @@ interface RoleEditorPanelProps {
   canEdit?: boolean
   /** Whether this role has the "Default" badge */
   isDefault?: boolean
+  /** The name cannot be changed (the project's Owner role) */
+  nameLocked?: boolean
+  /**
+   * Permissions the user cannot switch on (they do not hold them themselves).
+   * "Enable All" leaves them out.
+   */
+  lockedPermissions?: readonly Permission[]
   /** Whether this is an owner role with all permissions forced */
   isOwnerRole?: boolean
   /** Description text shown under the role name in the header */
@@ -98,6 +105,8 @@ export function RoleEditorPanel({
   canEdit = true,
   isDefault = false,
   isOwnerRole = false,
+  nameLocked = false,
+  lockedPermissions,
   headerDescription,
   presetPermissions,
   isAtDefaults = true,
@@ -113,11 +122,16 @@ export function RoleEditorPanel({
   tabColumns = 2,
   footer,
 }: RoleEditorPanelProps) {
+  // Everything that can be on: what is on, and what the user may switch on
+  const enableAllPermissions = useMemo(
+    () => ALL_PERMISSIONS.filter((p) => permissions.includes(p) || !lockedPermissions?.includes(p)),
+    [permissions, lockedPermissions],
+  )
   const allPermissionsEnabled = useMemo(
     () =>
-      permissions.length === ALL_PERMISSIONS.length &&
-      ALL_PERMISSIONS.every((p) => permissions.includes(p)),
-    [permissions],
+      permissions.length === enableAllPermissions.length &&
+      enableAllPermissions.every((p) => permissions.includes(p)),
+    [permissions, enableAllPermissions],
   )
 
   return (
@@ -151,7 +165,7 @@ export function RoleEditorPanel({
         <CardHeader className="flex-shrink-0 pb-4">
           <div className="flex items-center gap-3">
             <div className="w-4 h-4 rounded-full" style={{ backgroundColor: color }} />
-            {canEdit ? (
+            {canEdit && !nameLocked ? (
               <div className="group/title relative flex items-center gap-2 flex-1 min-w-0">
                 <div className="relative">
                   <Input
@@ -255,7 +269,9 @@ export function RoleEditorPanel({
                         variant="ghost"
                         size="sm"
                         onClick={() =>
-                          onPermissionsChange(allPermissionsEnabled ? [] : [...ALL_PERMISSIONS])
+                          onPermissionsChange(
+                            allPermissionsEnabled ? [] : [...enableAllPermissions],
+                          )
                         }
                         className="h-6 px-2 text-xs text-zinc-400 hover:text-zinc-200"
                       >
@@ -276,6 +292,7 @@ export function RoleEditorPanel({
                   selectedPermissions={permissions}
                   onChange={onPermissionsChange}
                   disabled={!canEdit || isOwnerRole}
+                  lockedPermissions={canEdit ? lockedPermissions : undefined}
                   originalPermissions={originalPermissions}
                   showDiff={showDiff && !isCreating}
                 />

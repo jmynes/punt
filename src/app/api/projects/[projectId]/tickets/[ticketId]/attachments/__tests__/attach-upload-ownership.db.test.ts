@@ -206,6 +206,22 @@ describe("a file of a project the caller cannot see, named in the caller's own p
     expect(await attachmentsOf(evesTicket)).toEqual([])
   })
 
+  it.each([
+    ['a file of the other project', FILES.theirs],
+    ["the caller's own file", FILES.evesLoose],
+  ])(
+    '%s named twice is refused exactly like a name that matches no file named twice',
+    async (_name, file) => {
+      const refused = await attachAsEve(file, file)
+      const noSuchFile = await attachAsEve(MISSING, MISSING)
+
+      expect(refused.status).toBe(400)
+      expect(refused).toEqual(JSON.parse(JSON.stringify(noSuchFile).replaceAll(MISSING, file)))
+      expect(refused.body).toEqual({ error: `${file} is listed twice` })
+      expect(await attachmentsOf(evesTicket)).toEqual([])
+    },
+  )
+
   it('leaves the file with its project and its people', async () => {
     await attachAsEve(FILES.theirs)
     await attachAsEve(FILES.alicesLoose)

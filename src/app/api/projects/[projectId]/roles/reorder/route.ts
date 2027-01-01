@@ -5,6 +5,8 @@ import { requireAuth, requirePermission, requireProjectByKey } from '@/lib/auth-
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { PERMISSIONS, parsePermissions } from '@/lib/permissions'
+import { getRoleManager } from '@/lib/permissions/check'
+import { canReorderRoles } from '@/lib/permissions/role-rank'
 
 // Schema for reordering roles
 const reorderRolesSchema = z.object({
@@ -37,16 +39,32 @@ export async function POST(
 
     const { roleIds } = parsed.data
 
-    // Verify all role IDs belong to this project
+    // The list is the new order of ALL the project's roles, each once. A
+    // shorter list would number its roles from the top and leave the others
+    // where they are, on the same positions.
     const existingRoles = await db.role.findMany({
-      where: { projectId, id: { in: roleIds } },
-      select: { id: true },
+      where: { projectId },
+      select: { id: true, position: true },
     })
-
-    if (existingRoles.length !== roleIds.length) {
+    const known = new Set(existingRoles.map((role) => role.id))
+    if (
+      roleIds.length !== existingRoles.length ||
+      new Set(roleIds).size !== roleIds.length ||
+      !roleIds.every((id) => known.has(id))
+    ) {
       return NextResponse.json(
-        { error: 'Some role IDs are invalid or do not belong to this project' },
+        { error: 'The list must name every role of this project exactly once' },
         { status: 400 },
+      )
+    }
+
+    // Only roles below the holder's own rank change place, and only among
+    // the places below it (role-rank.ts)
+    const manager = await getRoleManager(user.id, projectId)
+    if (!canReorderRoles(manager, existingRoles, roleIds)) {
+      return NextResponse.json(
+        { error: 'Cannot move roles equal to or higher than your own, or above your own' },
+        { status: 403 },
       )
     }
 

@@ -49,6 +49,25 @@ show project owners a list of all users, and does not say whether a name it
 could not add exists. Ask the person for their username. System admins can
 search and pick from all users instead.
 
+### Roles and Permissions
+
+**Project Settings > Roles** lists the project's roles, highest first, and what
+each may do. Editing roles needs the "Manage roles and permissions" permission
+(`members.admin`), which only Owners have by default. It is bounded by your own
+rank and by what you may do yourself:
+
+- You can edit, delete and reorder only roles that rank below your own, and a
+  role you create starts at the bottom. Owners can also edit the Owner role.
+- You can give a role only permissions you hold yourself. A permission you do
+  not hold is shown but cannot be switched on; one the role already has can
+  stay, or be switched off.
+- Only an Owner can reset the roles to the system defaults.
+- The Owner role keeps its name.
+
+The same holds for the extra permissions a single member can be given on top of
+their role (through the API): only to a member who ranks below you, and only
+permissions you hold. System admins are not bound by these rules.
+
 Members see each other's names and usernames. Email addresses are visible to
 system admins only.
 

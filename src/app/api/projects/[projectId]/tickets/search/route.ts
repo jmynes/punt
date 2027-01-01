@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { handleApiError } from '@/lib/api-utils'
 import { requireAuth, requireMembership, requireProjectByKey } from '@/lib/auth-helpers'
+import { containsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import { withDeletedCreators } from '@/lib/deleted-users'
 import { TICKET_SELECT_FULL, transformTicket } from '@/lib/prisma-selects'
@@ -53,10 +54,7 @@ export async function GET(
       ticketNumber = Number.parseInt(query, 10)
     }
 
-    // Escape LIKE wildcards (% and _) so they're treated as literal characters
-    const escapedQuery = query.replace(/%/g, '\\%').replace(/_/g, '\\_')
-
-    // Search using Prisma contains with case-insensitive mode for PostgreSQL
+    // Case-insensitive search for the text as typed (LIKE wildcards escaped)
     const tickets = await db.ticket.findMany({
       where: {
         projectId,
@@ -64,9 +62,9 @@ export async function GET(
           // Match by ticket number (exact)
           ...(ticketNumber !== null ? [{ number: ticketNumber }] : []),
           // Match by title
-          { title: { contains: escapedQuery, mode: 'insensitive' } },
+          { title: containsIgnoreCase(query) },
           // Match by description
-          { description: { contains: escapedQuery, mode: 'insensitive' } },
+          { description: containsIgnoreCase(query) },
         ],
       },
       select: TICKET_SELECT_FULL,

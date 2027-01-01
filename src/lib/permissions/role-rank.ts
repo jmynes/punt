@@ -18,9 +18,22 @@
  * The same comparison decides whose membership someone may change or end: a
  * member of a role they could hand out.
  *
- * Pure functions, shared by the server checks (`canAssignRole` and
- * `canManageMember` in `check.ts`) and the role pickers in the client, so the
- * pickers offer what the server accepts.
+ * `members.admin` (roles and per-member permission overrides) is bounded by the
+ * same rank, and by what its holder may do themselves:
+ *
+ *   a role can be edited, deleted or moved only by someone whose own role
+ *   ranks strictly above it (an Owner also the Owner role), and it is moved
+ *   only among the places below them;
+ *
+ *   a permission can be given, to a role or to a member as an override, only
+ *   by someone who holds it themselves.
+ *
+ * So `members.admin` cannot be used to gain a permission, for oneself or for
+ * anybody else. A system admin is not bound by either.
+ *
+ * Pure functions, shared by the server checks (`canAssignRole`,
+ * `canManageMember` and `getRoleManager` in `check.ts`) and the role pickers
+ * and the role editor in the client, so they offer what the server accepts.
  */
 
 /** Position of the highest role of a project (Owner). */
@@ -54,4 +67,64 @@ export function assignableRoles<T extends { position: number }>(
   assigner: RoleAssigner,
 ): T[] {
   return roles.filter((role) => canAssignRolePosition(assigner, role.position))
+}
+
+/** The person changing roles or overrides: their rank and what they may do. */
+export interface RoleManager extends RoleAssigner {
+  /** The permissions they effectively hold in the project (role and overrides) */
+  permissions: readonly string[]
+}
+
+/**
+ * Whether `manager` may edit or delete the role at `rolePosition`, or change
+ * the permission overrides of a member who holds it: a role strictly below
+ * their own, and for an Owner the Owner role too.
+ */
+export function canManageRolePosition(manager: RoleAssigner, rolePosition: number): boolean {
+  return canAssignRolePosition(manager, rolePosition)
+}
+
+/** Whether `manager` may give `permission` to a role or to a member. */
+export function canGrantPermission(manager: RoleManager, permission: string): boolean {
+  return manager.isSystemAdmin || manager.permissions.includes(permission)
+}
+
+/**
+ * The permissions a change would give that `manager` may not give: those in
+ * `after` that are not in `before` and that the manager does not hold. Empty
+ * when the change is allowed. Taking a permission away is never in the list,
+ * and neither is one the role or member already had.
+ */
+export function ungrantablePermissions(
+  manager: RoleManager,
+  before: readonly string[],
+  after: readonly string[],
+): string[] {
+  const had = new Set(before)
+  return [...new Set(after)].filter(
+    (permission) => !had.has(permission) && !canGrantPermission(manager, permission),
+  )
+}
+
+/**
+ * Whether `manager` may put the roles in the order `orderedIds` (the ids of
+ * all roles, highest first). Every role that changes place must be one they
+ * may manage, and its new place one they could manage a role at: nothing moves
+ * to, from or past their own rank.
+ *
+ * @param roles - The roles as they are now
+ */
+export function canReorderRoles(
+  manager: RoleAssigner,
+  roles: ReadonlyArray<{ id: string; position: number }>,
+  orderedIds: readonly string[],
+): boolean {
+  if (manager.isSystemAdmin) return true
+  const current = new Map(roles.map((role) => [role.id, role.position]))
+  return orderedIds.every((id, index) => {
+    const position = current.get(id)
+    if (position === undefined) return false
+    if (position === index) return true
+    return canManageRolePosition(manager, position) && canManageRolePosition(manager, index)
+  })
 }

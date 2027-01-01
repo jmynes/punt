@@ -59,7 +59,14 @@ describe('PATCH /api/projects/[projectId]/members/[memberId]: real-time events',
     await cleanup()
     await db.user.createMany({
       data: [
-        { id: ACTOR_ID, username: ACTOR_ID, name: 'Actor', passwordHash: 'x' },
+        // A system admin: not bound by rank (see members-admin-bounds.db.test.ts)
+        {
+          id: ACTOR_ID,
+          username: ACTOR_ID,
+          name: 'Actor',
+          passwordHash: 'x',
+          isSystemAdmin: true,
+        },
         { id: TARGET_ID, username: TARGET_ID, name: 'Target', passwordHash: 'x' },
       ],
     })

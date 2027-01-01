@@ -131,6 +131,15 @@ POST /api/auth/signout
 
 The session cookie is cleared and the user is redirected to the callback URL.
 
+Signing out ends the session on the server as well: a copy of the session
+cookie made before the sign-out is refused afterwards (`401` from the API), and
+so is any password confirmation that was made in that session. Other sessions
+of the same user (another browser or device) stay signed in.
+
+A session lasts 30 days from sign-in, or from the last time the app was open in
+the browser: an open tab renews it when it loads, when it regains focus and
+once an hour.
+
 ## Verify Credentials
 
 Check your own password without changing anything. Requires a system admin

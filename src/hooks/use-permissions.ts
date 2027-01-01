@@ -6,7 +6,7 @@ import { apiFetch } from '@/lib/base-path'
 import { DEMO_ROLE, isDemoMode } from '@/lib/demo'
 import { HttpError } from '@/lib/http-error'
 import { ALL_PERMISSIONS } from '@/lib/permissions/constants'
-import type { RoleAssigner } from '@/lib/permissions/role-rank'
+import type { RoleAssigner, RoleManager } from '@/lib/permissions/role-rank'
 import { areServerIds } from '@/lib/temp-id'
 import { useRoleSimulationStore } from '@/stores/role-simulation-store'
 import type { Permission, RoleSummary } from '@/types'
@@ -133,6 +133,28 @@ export function useRoleAssigner(projectId: string): RoleAssigner | undefined {
         ? undefined
         : { isSystemAdmin, rolePosition: rolePosition ?? null },
     [isSystemAdmin, rolePosition],
+  )
+}
+
+/**
+ * The current user as the holder of `members.admin`: their rank and the
+ * permissions they hold, which bound what they may do to roles (the rule the
+ * server enforces: `canManageRolePosition`, `canGrantPermission`,
+ * `canReorderRoles` in `@/lib/permissions/role-rank`).
+ * Undefined while loading. Respects role simulation when active.
+ */
+export function useRoleManager(projectId: string): RoleManager | undefined {
+  const { data } = useMyPermissions(projectId)
+  const isSystemAdmin = data?.isSystemAdmin
+  const rolePosition = data?.role?.position
+  const permissions = data?.permissions
+
+  return useMemo(
+    () =>
+      isSystemAdmin === undefined
+        ? undefined
+        : { isSystemAdmin, rolePosition: rolePosition ?? null, permissions: permissions ?? [] },
+    [isSystemAdmin, rolePosition, permissions],
   )
 }
 

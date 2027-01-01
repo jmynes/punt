@@ -633,6 +633,71 @@ describe('permanently deleting a user', () => {
     })
   })
 
+  describe('what else names the account', () => {
+    const settingsEditor = async () =>
+      (await db.systemSettings.findUnique({ where: { id: 'system-settings' } }))?.updatedBy
+
+    it('clears the id from "settings last changed by", and leaves another admin\'s there', async () => {
+      await createDoomedUserWithEverything()
+      const before = await db.systemSettings.upsert({
+        where: { id: 'system-settings' },
+        create: { id: 'system-settings', updatedBy: DOOMED_ID },
+        update: { updatedBy: DOOMED_ID },
+      })
+      try {
+        await deleteAsAdmin(DOOMED_USERNAME)
+
+        expect(await db.user.count({ where: { id: DOOMED_ID } })).toBe(0)
+        expect(await settingsEditor()).toBeNull()
+        // The settings themselves were not changed
+        expect(
+          (await db.systemSettings.findUnique({ where: { id: 'system-settings' } }))?.updatedAt,
+        ).toEqual(before.updatedAt)
+
+        await db.systemSettings.update({
+          where: { id: 'system-settings' },
+          data: { updatedBy: ADMIN_ID },
+        })
+        await db.user.create({
+          data: { id: DOOMED_ID, username: DOOMED_USERNAME, name: 'Again', passwordHash: 'x' },
+        })
+        await deleteAsAdmin(DOOMED_USERNAME)
+        expect(await settingsEditor()).toBe(ADMIN_ID)
+      } finally {
+        await db.systemSettings.update({
+          where: { id: 'system-settings' },
+          data: { updatedBy: null },
+        })
+      }
+    })
+
+    it('removes the invitations sent to the address of the account, whatever its case', async () => {
+      await createDoomedUserWithEverything()
+      await db.user.update({
+        where: { id: DOOMED_ID },
+        data: { email: 'Leaving_User@acct-del.example' },
+      })
+      await db.invitation.createMany({
+        data: [
+          { email: 'leaving_user@ACCT-DEL.example', projectId: PROJECT_ID, expiresAt: soon() },
+          // "_" is not a wildcard: this is somebody else's address
+          { email: 'leavingXuser@acct-del.example', projectId: PROJECT_ID, expiresAt: soon() },
+        ],
+      })
+
+      await deleteAsAdmin(DOOMED_USERNAME)
+
+      expect(await db.user.count({ where: { id: DOOMED_ID } })).toBe(0)
+      expect(
+        (
+          await db.invitation.findMany({
+            where: { email: { endsWith: '@acct-del.example', mode: 'insensitive' } },
+          })
+        ).map((invitation) => invitation.email),
+      ).toEqual(['leavingXuser@acct-del.example'])
+    })
+  })
+
   describe('refusals', () => {
     // Administrators that another test file left in the shared test database
     // must not count as "another administrator who remains"

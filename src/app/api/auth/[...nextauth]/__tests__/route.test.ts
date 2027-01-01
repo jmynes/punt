@@ -55,7 +55,7 @@ describe('POST /api/auth/[...nextauth]', () => {
     },
   )
 
-  it.each(['/api/auth/callback/credentials', '/api/auth/session', '/api/auth/signin'])(
+  it.each(['/api/auth/callback/credentials', '/api/auth/signin'])(
     'leaves every other Auth.js response as it is (%s)',
     async (path) => {
       const fromAuthjs = new Response('{}', { status: 200 })
@@ -66,8 +66,71 @@ describe('POST /api/auth/[...nextauth]', () => {
       expect(response).toBe(fromAuthjs)
     },
   )
+})
 
-  it('hands GET requests straight to Auth.js', () => {
-    expect(GET).toBe(authjs.GET)
+/**
+ * GET and POST /api/auth/session are where Auth.js issues the session cookie.
+ * A session the server rejects (signed out, password changed, account
+ * disabled) gets an answer without a user, and must get no cookie with it:
+ * the answer to a request that was under way while the session was renewed
+ * would otherwise replace the renewed cookie with a rejected one.
+ */
+describe('/api/auth/session', () => {
+  const SESSION = 'authjs.session-token=eyJ.token; Path=/; HttpOnly; SameSite=Lax'
+  const OTHER = 'authjs.csrf-token=abc; Path=/'
+
+  function answer(body: unknown) {
+    const headers = new Headers({ 'Content-Type': 'application/json' })
+    headers.append('Set-Cookie', SESSION)
+    headers.append('Set-Cookie', OTHER)
+    return new Response(JSON.stringify(body), { status: 200, headers })
+  }
+
+  const call = (method: 'GET' | 'POST', path = '/api/auth/session') =>
+    (method === 'GET' ? GET : POST)(new NextRequest(`http://localhost:3000${path}`, { method }))
+
+  describe.each(['GET', 'POST'] as const)('%s', (method) => {
+    beforeEach(() => {
+      authjs[method].mockReset()
+    })
+
+    it('issues the cookie for a session with a user', async () => {
+      authjs[method].mockResolvedValue(answer({ user: { id: 'u1' }, expires: 'later' }))
+
+      const response = await call(method)
+
+      expect(response.headers.getSetCookie()).toEqual([SESSION, OTHER])
+      expect(await response.json()).toEqual({ user: { id: 'u1' }, expires: 'later' })
+    })
+
+    it.each([
+      ['a session without a user', { user: null, expires: 'later' }],
+      ['no session', null],
+    ])('issues no session cookie for %s', async (_name, body) => {
+      authjs[method].mockResolvedValue(answer(body))
+
+      const response = await call(method, '/punt/api/auth/session')
+
+      expect(response.status).toBe(200)
+      expect(response.headers.getSetCookie()).toEqual([OTHER])
+      expect(await response.json()).toEqual(body)
+    })
+
+    it('still lets Auth.js clear a cookie', async () => {
+      const headers = new Headers({ 'Content-Type': 'application/json' })
+      headers.append('Set-Cookie', SESSION_CLEARED)
+      authjs[method].mockResolvedValue(new Response('null', { status: 200, headers }))
+
+      const response = await call(method)
+
+      expect(response.headers.getSetCookie()).toEqual([SESSION_CLEARED])
+    })
+  })
+
+  it('leaves other GET requests to Auth.js as they are', async () => {
+    const fromAuthjs = answer({ csrfToken: 'abc' })
+    authjs.GET.mockResolvedValue(fromAuthjs)
+
+    expect(await call('GET', '/api/auth/csrf')).toBe(fromAuthjs)
   })
 })

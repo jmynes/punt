@@ -5,7 +5,11 @@ import { requireAuth, requirePermission, requireProjectByKey } from '@/lib/auth-
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { isValidPermission, PERMISSIONS, parsePermissions } from '@/lib/permissions'
-import { isMember } from '@/lib/permissions/check'
+import { getRoleManager, isMember } from '@/lib/permissions/check'
+import { canManageRolePosition, ungrantablePermissions } from '@/lib/permissions/role-rank'
+import { OWNER_ROLE } from '@/lib/project-owners'
+
+const ROLE_OUT_OF_REACH = 'Cannot change roles equal to or higher than your own'
 
 // Schema for updating a role
 const updateRoleSchema = z.object({
@@ -102,6 +106,13 @@ export async function PATCH(
       return notFoundError('Role')
     }
 
+    // Only a role that ranks below the holder's own; an Owner also the Owner
+    // role (role-rank.ts)
+    const manager = await getRoleManager(user.id, projectId)
+    if (!canManageRolePosition(manager, existingRole.position)) {
+      return NextResponse.json({ error: ROLE_OUT_OF_REACH }, { status: 403 })
+    }
+
     const body = await request.json()
     const parsed = updateRoleSchema.safeParse(body)
 
@@ -113,6 +124,12 @@ export async function PATCH(
     }
 
     const { name, color, description, permissions, position } = parsed.data
+
+    // Owners are the members of the role with this name (requireProjectOwner,
+    // the last-Owner checks): renamed, the project would have none
+    if (name !== undefined && name !== existingRole.name && existingRole.name === OWNER_ROLE) {
+      return NextResponse.json({ error: 'The Owner role cannot be renamed' }, { status: 400 })
+    }
 
     // Check if new name conflicts with existing role
     if (name && name !== existingRole.name) {
@@ -131,6 +148,38 @@ export async function PATCH(
       if (validPermissions.length !== permissions.length) {
         return NextResponse.json({ error: 'Invalid permissions provided' }, { status: 400 })
       }
+    }
+
+    // Only a permission the holder has themselves can be added. What the role
+    // already had may stay, and anything may be taken away.
+    if (validPermissions) {
+      const ungrantable = ungrantablePermissions(
+        manager,
+        parsePermissions(existingRole.permissions),
+        validPermissions,
+      )
+      if (ungrantable.length > 0) {
+        return NextResponse.json(
+          {
+            error: 'You can only grant permissions that you hold yourself',
+            permissions: ungrantable,
+          },
+          { status: 403 },
+        )
+      }
+    }
+
+    // A role is moved only to a place strictly below the holder's own rank
+    if (
+      position !== undefined &&
+      position !== existingRole.position &&
+      !manager.isSystemAdmin &&
+      !(manager.rolePosition !== null && manager.rolePosition < position)
+    ) {
+      return NextResponse.json(
+        { error: 'Cannot move a role to your own rank or above it' },
+        { status: 403 },
+      )
     }
 
     // Build update data
@@ -222,6 +271,7 @@ export async function DELETE(
         id: true,
         name: true,
         isDefault: true,
+        position: true,
         _count: {
           select: { members: true },
         },
@@ -230,6 +280,12 @@ export async function DELETE(
 
     if (!role) {
       return notFoundError('Role')
+    }
+
+    // Only a role that ranks below the holder's own (role-rank.ts)
+    const manager = await getRoleManager(user.id, projectId)
+    if (!canManageRolePosition(manager, role.position)) {
+      return NextResponse.json({ error: ROLE_OUT_OF_REACH }, { status: 403 })
     }
 
     // Cannot delete default roles

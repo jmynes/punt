@@ -47,7 +47,7 @@ async function apiRequest<T>(
         'MCP credentials not configured. Either:\n' +
         `1. Create credentials file at ${credPath}\n` +
         '2. Set PUNT_API_KEY and PUNT_API_URL environment variables\n' +
-        'See: https://github.com/your-org/punt#mcp-server for setup instructions',
+        'See "Credentials Configuration" in mcp/README.md for setup instructions',
     }
   }
 
@@ -833,7 +833,7 @@ export async function uploadAndAttachFile(
         'MCP credentials not configured. Either:\n' +
         `1. Create credentials file at ${credPath}\n` +
         '2. Set PUNT_API_KEY and PUNT_API_URL environment variables\n' +
-        'See: https://github.com/your-org/punt#mcp-server for setup instructions',
+        'See "Credentials Configuration" in mcp/README.md for setup instructions',
     }
   }
 

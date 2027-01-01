@@ -333,6 +333,15 @@ Clears every rate limit counted against the user: those kept under the username
 confirmations, password and email changes, and the other per-user limits).
 Answers `{ "success": true, "deleted": <number of counters> }`.
 
+### Clear All Rate Limits
+
+```http
+DELETE /api/admin/rate-limits
+```
+
+Clears the counters of every rate limit, for all users and clients. Answers
+`{ "success": true, "deleted": <number of counters> }`.
+
 ## System Settings
 
 ### Get Settings

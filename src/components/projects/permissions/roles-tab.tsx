@@ -86,11 +86,16 @@ import {
 } from '@/hooks/queries/use-roles'
 import { useAdminUndo, useAdminUndoShortcuts } from '@/hooks/use-admin-undo'
 import { useCurrentUser } from '@/hooks/use-current-user'
-import { useHasPermission, useIsSystemAdmin, useMyRealPermissions } from '@/hooks/use-permissions'
+import {
+  useHasPermission,
+  useIsSystemAdmin,
+  useMyRealPermissions,
+  useRoleManager,
+} from '@/hooks/use-permissions'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { LABEL_COLORS } from '@/lib/constants'
-import { PERMISSIONS } from '@/lib/permissions'
+import { ALL_PERMISSIONS, PERMISSIONS } from '@/lib/permissions'
 import {
   type DefaultRoleName,
   ROLE_COLORS,
@@ -98,6 +103,12 @@ import {
   ROLE_POSITIONS,
   ROLE_PRESETS,
 } from '@/lib/permissions/presets'
+import {
+  canGrantPermission,
+  canManageRolePosition,
+  canReorderRoles,
+  TOP_ROLE_POSITION,
+} from '@/lib/permissions/role-rank'
 import { showToast } from '@/lib/toast'
 import { cn, getAvatarColor, getInitials } from '@/lib/utils'
 import {
@@ -131,6 +142,28 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
   const { pushMemberAdd, pushMemberRemove, pushBulkMemberRoleChange } = useAdminUndoStore()
 
   const canManageRoles = useHasPermission(projectId, PERMISSIONS.MEMBERS_ADMIN)
+  // members.admin is bounded by the holder's rank and own permissions; the
+  // editor offers what the server accepts (role-rank.ts)
+  const roleManager = useRoleManager(projectId)
+  /** Whether the user may edit, delete or move this role: one below their own. */
+  const canEditRole = useCallback(
+    (role: { position: number }) =>
+      !!canManageRoles && !!roleManager && canManageRolePosition(roleManager, role.position),
+    [canManageRoles, roleManager],
+  )
+  /** Whether the user may give every one of these permissions (they hold them). */
+  const canGrantAll = useCallback(
+    (permissions: readonly string[], alreadyThere: readonly string[] = []) =>
+      !!roleManager &&
+      permissions.every(
+        (permission) =>
+          alreadyThere.includes(permission) || canGrantPermission(roleManager, permission),
+      ),
+    [roleManager],
+  )
+  // Resetting rewrites every role, the top one included
+  const canResetAllRoles =
+    !!canManageRoles && !!roleManager && canManageRolePosition(roleManager, TOP_ROLE_POSITION)
   const isSystemAdmin = useIsSystemAdmin()
   const currentUser = useCurrentUser()
 
@@ -298,6 +331,18 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
     return entry ? (entry[0] as DefaultRoleName) : null
   }, [])
 
+  // The permissions a default role has after "Reset to Defaults"
+  const defaultPermissionsOf = useCallback(
+    (role: { isDefault: boolean; position: number }): Permission[] | undefined => {
+      if (!role.isDefault) return undefined
+      const presetName = getPresetNameByPosition(role.position)
+      if (!presetName) return undefined
+      return (roleDefaults?.defaults?.[presetName]?.permissions ??
+        ROLE_PRESETS[presetName]) as Permission[]
+    },
+    [getPresetNameByPosition, roleDefaults],
+  )
+
   // Check if the selected role matches the preset defaults (name, color, description, permissions)
   const isAtDefaults = useMemo(() => {
     if (isCreating || !selectedRole?.isDefault) return true
@@ -336,6 +381,21 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
     const presetName = getPresetNameByPosition(selectedRole.position)
     return presetName ? ROLE_PRESETS[presetName] : undefined
   }, [selectedRole?.isDefault, selectedRole?.position, getPresetNameByPosition])
+
+  // What the user may do to the role in the editor: a new role is theirs to
+  // make; an existing one only when it ranks below their own
+  const canEditSelected = isCreating
+    ? !!canManageRoles
+    : !!selectedRole && canEditRole(selectedRole)
+  // Permissions the user cannot switch on: those they do not hold, unless the
+  // role has them already
+  const lockedPermissions = useMemo(() => {
+    const alreadyThere = isCreating ? [] : (selectedRole?.permissions ?? [])
+    return ALL_PERMISSIONS.filter((permission) => !canGrantAll([permission], alreadyThere))
+  }, [isCreating, selectedRole?.permissions, canGrantAll])
+  const canResetSelected =
+    !!selectedRole &&
+    canGrantAll(defaultPermissionsOf(selectedRole) ?? [], selectedRole.permissions)
 
   // Get members for the selected role
   const roleMembers = useMemo(() => {
@@ -830,6 +890,19 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
       const [movedRole] = newRoles.splice(oldIndex, 1)
       newRoles.splice(newIndex, 0, movedRole)
 
+      // Only among the places below the user's own rank; the server refuses the rest
+      if (
+        !roleManager ||
+        !canReorderRoles(
+          roleManager,
+          roles,
+          newRoles.map((r) => r.id),
+        )
+      ) {
+        showToast.error('You can only reorder roles that rank below your own')
+        return
+      }
+
       // Optimistically update the cache
       queryClient.setQueryData(
         ['roles', 'project', projectId],
@@ -839,7 +912,7 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
       // Persist to server
       reorderRoles.mutate(newRoles.map((r) => r.id))
     },
-    [roles, queryClient, projectId, reorderRoles],
+    [roles, queryClient, projectId, reorderRoles, roleManager],
   )
 
   // Check if form values differ from the original role
@@ -1080,7 +1153,13 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
     (role: RoleWithPermissions): RoleItemAction[] => {
       if (!canManageRoles) return []
       const actions: RoleItemAction[] = []
-      if (role.isDefault && !isRoleAtDefaults(role)) {
+      const editable = canEditRole(role)
+      if (
+        editable &&
+        role.isDefault &&
+        !isRoleAtDefaults(role) &&
+        canGrantAll(defaultPermissionsOf(role) ?? [], role.permissions)
+      ) {
         actions.push({
           icon: RotateCcw,
           label: 'Reset to Defaults',
@@ -1088,23 +1167,31 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
           disabled: updateRole.isPending,
         })
       }
-      actions.push({
-        icon: Copy,
-        label: 'Clone',
-        onClick: () => handleCloneRole(role),
-        disabled: createRole.isPending,
-      })
-      actions.push({
-        icon: Trash2,
-        label: 'Delete',
-        onClick: () => setDeletingRole(role),
-        disabled: role.isDefault || (role.memberCount || 0) > 0,
-        variant: 'destructive' as const,
-      })
+      // A copy is a new role: made only of permissions the user holds
+      if (canGrantAll(role.permissions)) {
+        actions.push({
+          icon: Copy,
+          label: 'Clone',
+          onClick: () => handleCloneRole(role),
+          disabled: createRole.isPending,
+        })
+      }
+      if (editable) {
+        actions.push({
+          icon: Trash2,
+          label: 'Delete',
+          onClick: () => setDeletingRole(role),
+          disabled: role.isDefault || (role.memberCount || 0) > 0,
+          variant: 'destructive' as const,
+        })
+      }
       return actions
     },
     [
       canManageRoles,
+      canEditRole,
+      canGrantAll,
+      defaultPermissionsOf,
       createRole.isPending,
       updateRole.isPending,
       isRoleAtDefaults,
@@ -1184,7 +1271,7 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
-            {canManageRoles && (
+            {canResetAllRoles && (
               <Button
                 variant="ghost"
                 size="sm"
@@ -1237,7 +1324,7 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
                       role={editorRole}
                       isSelected={selectedRoleId === editorRole.id}
                       isCreating={isCreating}
-                      canReorder={!!canManageRoles}
+                      canReorder={!!originalRole && canEditRole(originalRole)}
                       onSelect={() => {
                         if (originalRole) handleSelectRole(originalRole)
                       }}
@@ -1275,14 +1362,16 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
             onColorChange={(color) => handleFieldChange('color', color)}
             onDescriptionChange={(desc) => handleFieldChange('description', desc)}
             onPermissionsChange={(perms) => handleFieldChange('permissions', perms)}
-            canEdit={!!canManageRoles}
+            canEdit={canEditSelected}
+            nameLocked={!isCreating && selectedRole?.name === 'Owner'}
+            lockedPermissions={lockedPermissions}
             isDefault={selectedRole?.isDefault}
             headerDescription={
               isCreating
                 ? 'Create a new role with custom permissions.'
                 : 'Configure permissions and manage members for this role.'
             }
-            presetPermissions={presetPermissions}
+            presetPermissions={canResetSelected ? presetPermissions : undefined}
             isAtDefaults={isAtDefaults}
             onResetToDefaults={handleResetRoleToDefaults}
             showDiff={showDiff}
@@ -1750,21 +1839,24 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
               </TabsContent>
             }
             footer={
-              canManageRoles && hasChanges ? (
+              canEditSelected && hasChanges ? (
                 <div className="flex-shrink-0 flex items-center justify-between gap-4 px-6 py-4 border-t border-zinc-800 bg-zinc-900/80">
                   <p className="text-sm text-zinc-400">You have unsaved changes</p>
                   <div className="flex items-center gap-2">
-                    {selectedRole?.isDefault && !isAtDefaults && !isCreating && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={handleResetRoleToDefaults}
-                        className="text-zinc-400 hover:text-zinc-200"
-                      >
-                        <RotateCcw className="mr-1.5 h-3 w-3" />
-                        Reset to Defaults
-                      </Button>
-                    )}
+                    {selectedRole?.isDefault &&
+                      !isAtDefaults &&
+                      !isCreating &&
+                      canResetSelected && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={handleResetRoleToDefaults}
+                          className="text-zinc-400 hover:text-zinc-200"
+                        >
+                          <RotateCcw className="mr-1.5 h-3 w-3" />
+                          Reset to Defaults
+                        </Button>
+                      )}
                     <Button variant="outline" size="sm" onClick={handleCancel}>
                       Cancel
                     </Button>

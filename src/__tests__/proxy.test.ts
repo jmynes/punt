@@ -170,6 +170,29 @@ describe('proxy and the session cookie', () => {
     expect(sessionCookiesSet(response)).toEqual([])
   })
 
+  describe('a cookie the server has marked as rejected is not a session', () => {
+    const rejected = () => sessionCookie({ id: undefined, invalidated: true })
+
+    it('sends a page request to the login page', async () => {
+      const response = await proxy(signedIn('/projects/PUNT/board', await rejected()))
+
+      expect(response.status).toBe(302)
+      expect(new URL(response.headers.get('location') as string).pathname).toBe('/login')
+    })
+
+    it('answers an API request with 401', async () => {
+      const response = await proxy(signedIn('/api/me', await rejected()))
+
+      expect(response.status).toBe(401)
+    })
+
+    it('shows the login page instead of sending it back to the app', async () => {
+      const response = await proxy(signedIn('/login', await rejected()))
+
+      expect(passedThrough(response)).toBe(true)
+    })
+  })
+
   it('still redirects a signed-in user away from the login page, without a cookie', async () => {
     const response = await proxy(signedIn('/login', await sessionCookie()))
 

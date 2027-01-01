@@ -10,7 +10,8 @@ import { useRealtimeUsers } from '@/hooks/use-realtime-users'
 import { setUnauthorizedListener } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
 import { createAppQueryClient } from '@/lib/query-client'
-import { handleUnauthorizedResponse, signOutToLogin } from '@/lib/session-expiry'
+import { handleUnauthorizedResponse, signOutIfSessionRejected } from '@/lib/session-expiry'
+import { SESSION_REFETCH_INTERVAL_SECONDS } from '@/lib/session-lifetime'
 
 /**
  * Component that enables real-time user profile synchronization.
@@ -22,15 +23,21 @@ import { handleUnauthorizedResponse, signOutToLogin } from '@/lib/session-expiry
 function RealtimeUsersProvider({ children }: { children: ReactNode }) {
   const { data: session, status } = useSession()
 
-  // Once a token is invalidated (password changed or reset, account disabled or
-  // deleted) the server answers with a session that has no user. The cookie
-  // still decodes, so the proxy keeps serving pages and sends /login back to
-  // the app; signing out clears the cookie so the login page can be reached.
-  // Same exit as a 401 or an SSE notice: see src/lib/session-expiry.ts.
+  // When the server rejects a session (signed out elsewhere with this cookie,
+  // password changed or reset, account disabled or deleted) it answers with a
+  // session that has no user. The cookie may still decode, so the proxy keeps
+  // serving pages and sends /login back to the app; signing out clears the
+  // cookie so the login page can be reached.
+  //
+  // The server is asked once more first: an answer without a user can also
+  // belong to a request that was under way while this session was renewed
+  // (two-factor switched on or off), and then the browser holds a good cookie
+  // that signing out would throw away. Same exit as a 401 or an SSE notice:
+  // see src/lib/session-expiry.ts.
   const isInvalidated = status === 'authenticated' && !session?.user
   useEffect(() => {
     if (isInvalidated) {
-      signOutToLogin()
+      signOutIfSessionRejected()
     }
   }, [isInvalidated])
 
@@ -79,7 +86,13 @@ export function Providers({ children }: { children: ReactNode }) {
   const basePath = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
   return (
-    <SessionProvider basePath={basePath ? `${basePath}/api/auth` : undefined}>
+    // The hourly refetch issues the session cookie again, so a tab that stays
+    // open keeps its session (see src/lib/session-lifetime.ts)
+    <SessionProvider
+      basePath={basePath ? `${basePath}/api/auth` : undefined}
+      refetchInterval={SESSION_REFETCH_INTERVAL_SECONDS}
+      refetchWhenOffline={false}
+    >
       <QueryClientProvider client={queryClient}>
         <DynamicFaviconProvider>
           <TooltipProvider delayDuration={300}>

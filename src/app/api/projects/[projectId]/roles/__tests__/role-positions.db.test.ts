@@ -74,7 +74,14 @@ describe('role positions after deleting a role', () => {
   beforeEach(async () => {
     await cleanup()
     await db.user.create({
-      data: { id: USER_ID, username: 'role-positions-tester', name: 'Tester', passwordHash: 'x' },
+      // A system admin: not bound by rank (see members-admin-bounds.db.test.ts)
+      data: {
+        id: USER_ID,
+        username: 'role-positions-tester',
+        name: 'Tester',
+        passwordHash: 'x',
+        isSystemAdmin: true,
+      },
     })
     await db.project.create({ data: { id: PROJECT_ID, name: 'Role positions', key: PROJECT_KEY } })
   })

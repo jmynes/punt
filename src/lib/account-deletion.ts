@@ -1,13 +1,15 @@
 import { NextResponse } from 'next/server'
-import { Prisma } from '@/generated/prisma/client'
+import type { Prisma } from '@/generated/prisma/client'
 import {
   isRecordNotFoundError,
   isUniqueConstraintError,
   recordNotFoundResponse,
 } from '@/lib/api-utils'
 import { removeAvatarFile } from '@/lib/avatar-file'
+import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import { recordDeletedUser } from '@/lib/deleted-users'
+import { lockProjectMemberships, OWNER_ROLE } from '@/lib/project-owners'
 import { isLastActiveSystemAdmin, lockActiveSystemAdmins } from '@/lib/system-admins'
 
 /**
@@ -98,14 +100,12 @@ function isForeignKeyError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2003'
 }
 
-/** The role that owns a project (see requireProjectOwner in auth-helpers.ts). */
-const OWNER_ROLE = 'Owner'
-
 /**
  * The keys of the projects that would have no owner without this user, sorted.
  *
  * The memberships of every project the user owns are locked for the rest of
- * the transaction, always in the same order. So nobody can stop being an owner
+ * the transaction (`lockProjectMemberships`, the lock a change of role and the
+ * removal of a member take too), always in the same order. So nobody can stop being an owner
  * of those projects (removed, given another role, or deleted with their own
  * account) between this check and the deletion: such a change waits until the
  * deletion has committed, and one that was under way is waited for here and
@@ -123,11 +123,7 @@ async function projectsLeftWithoutOwner(
   if (owned.length === 0) return []
   const projectIds = owned.map((membership) => membership.projectId)
 
-  await tx.$queryRaw`
-    SELECT "id" FROM "ProjectMember"
-    WHERE "projectId" IN (${Prisma.join(projectIds)})
-    ORDER BY "id"
-    FOR UPDATE`
+  await lockProjectMemberships(tx, projectIds)
 
   // Read again, now that nothing can change under us
   const projects = await tx.project.findMany({
@@ -186,7 +182,9 @@ async function displayNameOf(tx: Prisma.TransactionClient, userId: string): Prom
  *   own account, an administrator's otherwise (recorded by name)
  *
  * Rate limit counters are not a relation: they are kept under the user's id or
- * username, and are removed here. The avatar file is removed once the
+ * username, and are removed here. So are the other places that name the
+ * account without a relation: the id in `SystemSettings.updatedBy` is cleared,
+ * and invitations sent to the account's email address are deleted. The avatar file is removed once the
  * transaction has committed.
  *
  * Two things are refused, each decided under a lock so that requests arriving
@@ -240,6 +238,14 @@ export async function deleteUserAccount(
       await tx.rateLimit.deleteMany({
         where: { identifier: { in: [userId, user.username] } },
       })
+      // What names the account without being a relation of it: the id kept
+      // as "settings last changed by" (raw SQL, so the settings' own
+      // `updatedAt` does not move), and invitations sent to its address
+      await tx.$executeRaw`
+        UPDATE "SystemSettings" SET "updatedBy" = NULL WHERE "updatedBy" = ${userId}`
+      if (user.email) {
+        await tx.invitation.deleteMany({ where: { email: equalsIgnoreCase(user.email) } })
+      }
       await tx.user.delete({ where: { id: userId } })
       avatar = user.avatar
       return { deleted: true }

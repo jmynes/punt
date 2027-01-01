@@ -1230,8 +1230,8 @@ export function UserList() {
                       const data = await res.json()
                       showToast.success(
                         data.deleted > 0
-                          ? `Cleared ${data.deleted} auth rate limit${data.deleted === 1 ? '' : 's'}`
-                          : 'No auth rate limits to clear',
+                          ? `Cleared ${data.deleted} rate limit${data.deleted === 1 ? '' : 's'}`
+                          : 'No rate limits to clear',
                       )
                     } else {
                       showToast.error('Failed to clear rate limits')
@@ -1243,7 +1243,7 @@ export function UserList() {
                 className="text-zinc-300 focus:text-zinc-100 focus:bg-zinc-800"
               >
                 <Shield className="h-4 w-4 mr-2" />
-                Clear all auth rate limits
+                Clear all rate limits
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
