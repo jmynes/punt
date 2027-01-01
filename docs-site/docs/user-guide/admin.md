@@ -176,24 +176,40 @@ Database operations are destructive and cannot be undone. Always backup your dat
 
 Create a full backup of your PUNT database:
 
-1. Click **Export Database**
-2. Enter your password to confirm
-3. Download the backup file
+1. Enter an encryption password, twice
+2. Click **Export Database**
+3. Enter your own password to confirm
+4. Download the backup file
 
 The export includes all:
 - Users and settings
 - Projects, columns, members
-- Tickets, labels, sprints
-- Attachments metadata
+- Tickets, labels, sprints, comments and history
+- Attachments, the images embedded in descriptions and comments, profile pictures and the custom logo (as files in a ZIP archive)
+
+Not included: conversations of the chat panel, sign-in sessions, password reset and email verification links.
+
+#### What a backup contains, and encryption
+
+A backup has to hold every account's password hash, or nobody could sign in after a restore. It also holds email addresses, API keys (some as hashes, some as stored), webhook secrets and 2FA data.
+
+- **Encryption is the default.** The export asks for a password and encrypts the data with it. You need the same password to import the backup; it cannot be recovered.
+- To export without a password, tick **Export without encryption**. Everything in the file is then readable by anyone who has it. This is not offered while any account has 2FA enabled.
+- The password encrypts the data (accounts, projects, tickets, settings). The files in the ZIP (attachments, embedded images, profile pictures, the logo) are stored as they are.
+- **Store the backup file like a credential**, encrypted or not: on storage only administrators can read, and not in a shared folder, a ticket or an email.
 
 ### Import Database
 
 Restore from a previous backup:
 
-1. Click **Import Database**
-2. Select the backup file
-3. Enter your password to confirm
+1. Select the backup file (`.zip` or `.json`)
+2. Click **Import Database** and check the preview
+3. Enter the backup's encryption password if it has one, then your own password to confirm
 4. Wait for import to complete
+
+The result lists what was restored. A file the backup names but does not carry is reported as missing. If the custom logo is neither in the backup (backups made by earlier versions, and JSON backups, carry no logo file) nor on the server, the default logo is shown and the result says so: upload the logo again under Branding.
+
+A backup file that is incomplete (a download that was cut short) or damaged is refused with a message, and nothing is changed.
 
 :::warning
 Import **replaces all existing data**. All current users (except the importer) will be signed out.

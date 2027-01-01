@@ -6,7 +6,7 @@ import { parseExportFile } from '@/lib/database-import'
 
 const PreviewRequestSchema = z.object({
   // Base64 encoded file content (for both ZIP and JSON)
-  content: z.string().min(1),
+  content: z.string(),
   // Password for decryption (if encrypted)
   decryptionPassword: z.string().optional(),
 })

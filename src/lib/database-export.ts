@@ -4,7 +4,8 @@
  * Exports all database models in a foreign-key safe order
  * that can be imported without constraint violations.
  * Optionally includes uploaded files (attachments, and images embedded in
- * descriptions and comments) and profile pictures in a ZIP archive.
+ * descriptions and comments) and profile pictures in a ZIP archive, which
+ * always carries the custom logo too.
  */
 
 import { existsSync, readFileSync } from 'node:fs'
@@ -36,6 +37,8 @@ export interface FileManifest {
   /** Stored files that are not attachments: images embedded in descriptions and comments */
   uploads: Array<{ url: string; exists: boolean }>
   avatars: Array<{ url: string; exists: boolean }>
+  /** The custom logo the branding settings name, when they name one */
+  logo: { url: string; exists: boolean } | null
 }
 
 /**
@@ -382,6 +385,7 @@ export async function createDatabaseExportZip(
     attachments: [],
     uploads: [],
     avatars: [],
+    logo: null,
   }
 
   // Create ZIP archive using jszip
@@ -427,6 +431,13 @@ export async function createDatabaseExportZip(
         manifest.avatars.push({ url: user.avatar, exists: addFile(user.avatar, 'avatar') })
       }
     }
+  }
+
+  // The custom logo goes into every archive: it is one small file, and
+  // without it a restore on another server shows no logo
+  const logoUrl = data.systemSettings?.logoUrl
+  if (logoUrl) {
+    manifest.logo = { url: logoUrl, exists: addFile(logoUrl, 'logo') }
   }
 
   // Get the ZIP buffer

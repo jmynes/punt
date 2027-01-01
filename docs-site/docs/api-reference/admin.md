@@ -401,13 +401,27 @@ POST /api/admin/database/export
 
 ```json
 {
-  "confirmPassword": "YourAdminPassword"
+  "confirmPassword": "YourAdminPassword",
+  "password": "encryption password for the backup",
+  "includeAttachments": true,
+  "includeAvatars": true
 }
 ```
 
+| Field | Type | Description |
+|-------|------|-------------|
+| `confirmPassword` | string | Your admin password (`totpCode` as well if your account has 2FA) |
+| `password` | string | Optional. Encrypts the data of the backup. Required when any account has 2FA |
+| `includeAttachments` | boolean | Include attachments and embedded images as files |
+| `includeAvatars` | boolean | Include profile pictures as files |
+| `includeComments`, `includeActivities` | boolean | Default `true` |
+| `excludeProjectIds` | string[] | Projects to leave out |
+
 #### Response
 
-Returns a JSON file download containing all database data.
+A file download: a ZIP archive when files are included (`backup.json` plus the files, and the custom logo if there is one), otherwise JSON.
+
+Without `password` the backup is not encrypted and contains every account's password hash and email address, API keys and webhook secrets in readable form. The web interface asks for a password by default; a script that calls this endpoint should send one too. Store the file like a credential either way. The password encrypts the data only: files in a ZIP are stored as they are.
 
 ### Import Database
 
@@ -415,27 +429,45 @@ Restore from a backup file.
 
 ```http
 POST /api/admin/database/import
-Content-Type: multipart/form-data
+Content-Type: application/json
 ```
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `file` | File | Backup JSON file |
-| `confirmPassword` | string | Your admin password |
+| `content` | string | The backup file (ZIP or JSON), base64 encoded |
+| `decryptionPassword` | string | The backup's encryption password, if it has one |
+| `confirmPassword` | string | Your admin password (`totpCode` as well if your account has 2FA) |
+| `confirmText` | string | `REPLACE ALL DATA` |
+
+`POST /api/admin/database/preview` takes `content` and `decryptionPassword` and answers with what the backup contains, without changing anything.
 
 #### Response
 
 ```json
 {
   "success": true,
-  "imported": {
+  "counts": {
     "users": 5,
     "projects": 3,
     "tickets": 42,
     "sprints": 8
-  }
+  },
+  "files": {
+    "attachmentsRestored": 12,
+    "uploadsRestored": 4,
+    "avatarsRestored": 3,
+    "logoRestored": true,
+    "logoMissing": false,
+    "missingFiles": [],
+    "rejectedFiles": []
+  },
+  "twoFactorResets": []
 }
 ```
+
+`logoMissing` is `true` when the settings of the backup name a custom logo whose file is neither in the backup nor on the server; the logo setting is then reset to the default logo.
+
+A file that cannot be imported is answered with `400` and a message, and nothing is changed: not a backup, a wrong encryption password, an empty file, or an incomplete or damaged ZIP archive (`The backup file is damaged or incomplete. Download it again or use another copy.`).
 
 :::warning
 Import replaces all existing data. All users will be signed out.

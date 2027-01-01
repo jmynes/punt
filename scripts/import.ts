@@ -87,7 +87,10 @@ async function main() {
 
   // File restoration summary
   const totalFiles =
-    result.files.attachmentsRestored + result.files.uploadsRestored + result.files.avatarsRestored
+    result.files.attachmentsRestored +
+    result.files.uploadsRestored +
+    result.files.avatarsRestored +
+    (result.files.logoRestored ? 1 : 0)
   if (totalFiles > 0) {
     console.log('')
     console.log('Files restored:')
@@ -100,6 +103,16 @@ async function main() {
     if (result.files.avatarsRestored > 0) {
       console.log(`  Avatars: ${result.files.avatarsRestored}`)
     }
+    if (result.files.logoRestored) {
+      console.log('  Logo: 1')
+    }
+  }
+
+  if (result.files.logoMissing) {
+    console.log('')
+    console.log(
+      'Warning: the custom logo is not in the backup and not on this server; the default logo is shown',
+    )
   }
 
   const missingFiles =
