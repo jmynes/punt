@@ -183,6 +183,27 @@ SVG files are blocked for security reasons (potential XSS via embedded scripts).
 
 The server log has what the mail server answered, without passwords, email addresses or the links in the message.
 
+### Claude Chat
+
+Users can always use the chat with their own Anthropic API key, which is stored encrypted.
+
+**Allow the Claude CLI provider** (System Settings > Chat) adds a second, experimental provider: users upload their Claude sign-in, and each of their chat messages runs the `claude` program on the PUNT server with it. It is **off by default**. While it is off, PUNT does not offer the provider, accepts no uploads for it and runs nothing; a user who had chosen it is asked to choose the Anthropic API instead, and can remove the stored sign-in.
+
+How the program runs when the provider is on:
+
+- **Tools:** an allow list. It has the tools of PUNT's own MCP server, with the user's MCP API key and so the user's permissions, and no built-in tools. Other MCP servers named in the uploaded file are not connected.
+- **Environment:** the path, language, time zone, proxy and certificate settings of the server. No database address, no secrets. If your proxy address contains a password, the program can see it.
+- **Configuration:** none of the settings, hooks, plugins, skills or `CLAUDE.md` files of the account PUNT runs under. Settings that the machine's administrator enforces for all users (managed settings) still apply.
+- **Files:** a temporary directory for each message, removed afterwards, together with every process it started.
+
+It still runs under the same system account as PUNT, so switch it on only if you trust the people who have an account.
+
+You need:
+
+1. A current version of the Claude CLI (2.1.248 or later) on the `PATH` of the PUNT server. An older one is refused with a message.
+2. `PUNT_API_URL` set to the address of this server, when it is not `http://localhost:3000`.
+3. Users who want Claude to work with their tickets need an MCP API key (**Profile > MCP**). One generated before this version may have to be generated again.
+
 ## Database Operations
 
 Access database operations at `/admin/database` (or via the admin settings page).

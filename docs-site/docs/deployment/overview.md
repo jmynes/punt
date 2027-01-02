@@ -53,6 +53,8 @@ All deployments need certain environment variables:
 | `NEXTAUTH_URL` | [Public URL](#public-url) for email links when `AUTH_URL` is not set. Does not replace `AUTH_TRUST_HOST` or `AUTH_URL` | not set |
 | `TRUST_PROXY` | Trust X-Forwarded-For | `false` |
 | `REAUTH_GRANT_TTL_SECONDS` | Seconds one password confirmation covers bulk changes and undo on the admin Users page (max 900) | `300` |
+| `SESSION_ENCRYPTION_SECRET` | Secret that users' chat credentials (Anthropic API key, Claude CLI sign-in, MCP key) are encrypted with. Can be set later; changing or removing it makes users enter them again | `AUTH_SECRET` |
+| `PUNT_API_URL` | Where the [Claude CLI chat provider](../user-guide/admin.md#claude-chat) reaches this server, from the server itself | `http://localhost:3000` |
 | `NEXT_PUBLIC_DEMO_MODE` | Enable demo mode | `false` |
 | `NEXT_PUBLIC_BASE_PATH` | Subpath deployment (e.g., `/punt`) | `` (root) |
 | `NEXT_PUBLIC_APP_URL` | [Public URL](#public-url) for email links when neither of the two above is set | not set |

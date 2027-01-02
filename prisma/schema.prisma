@@ -105,7 +105,7 @@ model User {
   mcpApiKeyHint      String?         // Last 4 characters of key for user identification
 
   // Claude Chat API access
-  anthropicApiKey        String? // User's own Anthropic API key for embedded chat
+  anthropicApiKey        String? // User's own Anthropic API key for embedded chat, encrypted (src/lib/chat/anthropic-key.ts)
   chatProvider           String? // Preferred chat provider: "anthropic" | "claude-cli"
   claudeSessionEncrypted String? // Encrypted Claude CLI session credentials (experimental)
   enabledMcpServers      Json?   // JSON array of enabled MCP server names from Claude CLI credentials
@@ -724,6 +724,10 @@ model SystemSettings {
   // Board settings
   showAddColumnButton Boolean @default(true)
   storyPointScale     String  @default("sequential") // "sequential" or "fibonacci"
+
+  // Chat: whether users may choose the Claude CLI provider, which runs the
+  // claude program on the server
+  claudeCliChatEnabled Boolean @default(false)
 
   // Default role permissions for new projects (JSON object)
   // Keys: "Owner", "Admin", "Member", "Viewer"

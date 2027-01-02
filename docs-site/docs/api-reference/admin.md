@@ -393,6 +393,7 @@ PATCH /api/admin/settings
 | `allowedImageTypes` | string[] | Allowed image MIME types |
 | `allowedVideoTypes` | string[] | Allowed video MIME types |
 | `allowedDocumentTypes` | string[] | Allowed document MIME types |
+| `claudeCliChatEnabled` | boolean | Whether users may choose the Claude CLI chat provider (default `false`) |
 
 ### Send a Test Email
 

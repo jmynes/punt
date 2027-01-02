@@ -634,6 +634,19 @@ export function SidebarContent({
                         Branding
                       </Button>
                     </Link>
+                    <Link href="/admin/system/chat" onClick={handleLinkClick}>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className={cn(
+                          'w-full justify-start gap-2 text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/50 h-6 text-xs',
+                          pathname === '/admin/system/chat' && 'bg-zinc-800/50 text-zinc-100',
+                        )}
+                      >
+                        <Bot className="h-3 w-3" />
+                        Chat
+                      </Button>
+                    </Link>
                     <Link href="/admin/system/database" onClick={handleLinkClick}>
                       <Button
                         variant="ghost"
