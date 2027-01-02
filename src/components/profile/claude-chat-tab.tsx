@@ -44,6 +44,8 @@ export function ClaudeChatTab({ isDemo }: ClaudeChatTabProps) {
 
   // Chat provider state
   const [chatProvider, setChatProvider] = useState<ChatProvider>('anthropic')
+  // Whether a system admin has switched the Claude CLI provider on
+  const [cliEnabled, setCliEnabled] = useState(false)
   const [providerFetched, setProviderFetched] = useState(false)
   const [providerLoading, setProviderLoading] = useState(false)
 
@@ -89,6 +91,7 @@ export function ClaudeChatTab({ isDemo }: ClaudeChatTabProps) {
         if (res.ok) {
           const data = await res.json()
           setChatProvider(data.provider || 'anthropic')
+          setCliEnabled(data.cliEnabled === true)
           setHasClaudeSession(data.hasSession)
           setAvailableMcpServers(data.availableMcpServers || [])
           setEnabledMcpServers(data.enabledMcpServers || [])
@@ -321,30 +324,59 @@ export function ClaudeChatTab({ isDemo }: ClaudeChatTabProps) {
                 )}
               </label>
 
-              <label
-                htmlFor="claude-cli"
-                className="flex items-start space-x-3 p-3 rounded-lg border border-zinc-700 bg-zinc-800/30 hover:bg-zinc-800/50 transition-colors cursor-pointer"
-              >
-                <RadioGroupItem value="claude-cli" id="claude-cli" className="mt-0.5" />
-                <div className="flex-1">
-                  <span className="text-sm font-medium text-zinc-200 flex items-center gap-2">
-                    Claude CLI
-                    <span className="text-xs px-1.5 py-0.5 bg-amber-500/20 text-amber-400 rounded">
-                      Experimental
+              {cliEnabled && (
+                <label
+                  htmlFor="claude-cli"
+                  className="flex items-start space-x-3 p-3 rounded-lg border border-zinc-700 bg-zinc-800/30 hover:bg-zinc-800/50 transition-colors cursor-pointer"
+                >
+                  <RadioGroupItem value="claude-cli" id="claude-cli" className="mt-0.5" />
+                  <div className="flex-1">
+                    <span className="text-sm font-medium text-zinc-200 flex items-center gap-2">
+                      Claude CLI
+                      <span className="text-xs px-1.5 py-0.5 bg-amber-500/20 text-amber-400 rounded">
+                        Experimental
+                      </span>
                     </span>
-                  </span>
-                  <p className="text-xs text-zinc-500 mt-0.5">
-                    Use your Claude Max subscription (requires session upload)
-                  </p>
-                </div>
-                {hasClaudeSession && (
-                  <span className="text-xs px-2 py-0.5 bg-emerald-500/20 text-emerald-400 rounded">
-                    Configured
-                  </span>
-                )}
-              </label>
+                    <p className="text-xs text-zinc-500 mt-0.5">
+                      Use your Claude Max subscription (requires session upload)
+                    </p>
+                  </div>
+                  {hasClaudeSession && (
+                    <span className="text-xs px-2 py-0.5 bg-emerald-500/20 text-emerald-400 rounded">
+                      Configured
+                    </span>
+                  )}
+                </label>
+              )}
             </RadioGroup>
           </div>
+
+          {/* The CLI provider is switched off for this server */}
+          {providerFetched &&
+            !cliEnabled &&
+            (chatProvider === 'claude-cli' || hasClaudeSession) && (
+              <div className="flex items-start gap-3 px-3 py-2 bg-amber-500/10 border border-amber-500/20 rounded-lg">
+                <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0 mt-0.5" />
+                <div className="text-xs text-amber-400 space-y-2">
+                  <p>
+                    The Claude CLI provider is switched off on this server.
+                    {chatProvider === 'claude-cli' &&
+                      ' Choose the Anthropic API above to use the chat, or ask an administrator to switch it on.'}
+                  </p>
+                  {hasClaudeSession && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="text-zinc-400 hover:text-red-400"
+                      onClick={() => setShowRemoveSessionReauth(true)}
+                    >
+                      <Trash2 className="h-4 w-4 mr-2" />
+                      Remove stored session
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
 
           {/* Anthropic API Key Section */}
           {chatProvider === 'anthropic' && (
@@ -434,7 +466,7 @@ export function ClaudeChatTab({ isDemo }: ClaudeChatTabProps) {
           )}
 
           {/* Claude CLI Session Section */}
-          {chatProvider === 'claude-cli' && (
+          {chatProvider === 'claude-cli' && cliEnabled && (
             <div className="space-y-4 pt-2 border-t border-zinc-800">
               <div className="flex items-center gap-2">
                 <Upload className="h-4 w-4 text-amber-500" />
@@ -481,9 +513,9 @@ export function ClaudeChatTab({ isDemo }: ClaudeChatTabProps) {
                     {availableMcpServers.length > 0 ? (
                       <>
                         <p className="text-xs text-zinc-500">
-                          Your credentials include OAuth tokens for the following MCP servers.
-                          Enable the ones you want available during Claude Chat sessions. Disabled
-                          servers will not have their tokens passed to the Claude CLI.
+                          Your credentials include OAuth tokens for the following MCP servers. PUNT
+                          does not connect to them yet: during a chat Claude has PUNT&apos;s own
+                          tools only, and these tokens are not passed to the Claude CLI.
                         </p>
 
                         {/* Warning for expired tokens */}

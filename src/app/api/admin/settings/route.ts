@@ -37,6 +37,9 @@ const UpdateSettingsSchema = z.object({
   showAddColumnButton: z.boolean().optional(),
   storyPointScale: z.enum(['sequential', 'fibonacci']).optional(),
 
+  // Chat settings
+  claudeCliChatEnabled: z.boolean().optional(),
+
   // Email settings
   emailEnabled: z.boolean().optional(),
   emailProvider: z.enum(['none', 'smtp', 'resend', 'console']).optional(),
@@ -193,6 +196,11 @@ export async function PATCH(request: Request) {
     }
     if (updates.storyPointScale !== undefined) {
       updateData.storyPointScale = updates.storyPointScale
+    }
+
+    // Chat settings
+    if (updates.claudeCliChatEnabled !== undefined) {
+      updateData.claudeCliChatEnabled = updates.claudeCliChatEnabled
     }
 
     // Email settings

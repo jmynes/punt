@@ -1,6 +1,6 @@
 'use client'
 
-import { Database, Mail, Palette, RefreshCw, Upload } from 'lucide-react'
+import { Bot, Database, Mail, Palette, RefreshCw, Upload } from 'lucide-react'
 import { ResponsiveTabs, type TabItem } from '@/components/ui/scrollable-tabs'
 import { useTabCycleShortcut } from '@/hooks/use-tab-cycle-shortcut'
 
@@ -10,6 +10,12 @@ const SYSTEM_TABS: TabItem[] = [
     label: 'Branding',
     href: '/admin/system/branding',
     icon: <Palette className="h-4 w-4" />,
+  },
+  {
+    value: 'chat',
+    label: 'Chat',
+    href: '/admin/system/chat',
+    icon: <Bot className="h-4 w-4" />,
   },
   {
     value: 'database',

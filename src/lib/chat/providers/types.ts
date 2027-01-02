@@ -59,6 +59,12 @@ export interface ChatProvider {
   sendMessage(params: ChatProviderParams): Promise<void>
 
   /**
+   * Why nobody can use this provider at the moment (null: it can be used).
+   * Absent for a provider that is always there.
+   */
+  unavailableReason?(): Promise<string | null>
+
+  /**
    * Check if this provider is configured for a user
    */
   isConfigured(userId: string): Promise<boolean>

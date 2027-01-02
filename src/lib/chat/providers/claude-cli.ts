@@ -1,49 +1,22 @@
 /**
  * Claude Code CLI chat provider (Experimental)
- * Spawns Claude CLI with sandboxing to use user's Max subscription
+ * Runs the Claude CLI on the server with the user's own Claude subscription.
+ * Off until a system admin switches it on; how the program is confined is in
+ * `claude-cli-process.ts`.
  */
 
-import { type ChildProcess, spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { mkdir, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import {
-  type ClaudeCredentials,
-  decryptSession,
-  filterCredentialsMcpServers,
-  validateSessionCredentials,
-} from '@/lib/chat/encryption'
+import { decryptSession, validateSessionCredentials } from '@/lib/chat/encryption'
 import { db } from '@/lib/db'
+import { isClaudeCliChatEnabled } from '@/lib/system-settings'
+import { runClaudeCli } from './claude-cli-process'
 import type { ChatProvider, ChatProviderParams, StreamEvent } from './types'
 
-// Tools to disable for security
-const DISALLOWED_TOOLS = [
-  'Bash',
-  'Edit',
-  'Write',
-  'Read',
-  'Glob',
-  'Grep',
-  'LS',
-  'WebFetch',
-  'WebSearch',
-  'NotebookEdit',
-  'NotebookRead',
-  'Task',
-  'MultiEdit',
-  'TodoWrite',
-  'EnterPlanMode',
-  'ExitPlanMode',
-  'AskUserQuestion',
-].join(',')
+/** What a user is told who has this provider selected, or tries to, while it is off. */
+export const CLAUDE_CLI_DISABLED =
+  'The Claude CLI chat provider is switched off on this server. Choose the Anthropic API in Profile > Claude Chat, or ask an administrator to switch it on.'
 
-// Maximum agentic turns before stopping
-const MAX_TURNS = 20
-
-// Inactivity timeout — resets on each streaming event so long-running
-// operations that are making progress won't be killed (PUNT-332)
-const INACTIVITY_TIMEOUT_MS = 180000 // 3 minutes of silence
+/** The tools at work: id of the call -> name of the tool */
+type RunningTools = Map<string, string>
 
 interface StreamJsonEvent {
   type:
@@ -63,7 +36,10 @@ interface StreamJsonEvent {
     content?: Array<{
       type: string
       text?: string
+      id?: string
       name?: string
+      tool_use_id?: string
+      is_error?: boolean
       input?: unknown
     }>
   }
@@ -83,6 +59,10 @@ export class ClaudeCliProvider implements ChatProvider {
   readonly name = 'Claude CLI (Experimental)'
   readonly experimental = true
 
+  async unavailableReason(): Promise<string | null> {
+    return (await isClaudeCliChatEnabled()) ? null : CLAUDE_CLI_DISABLED
+  }
+
   async isConfigured(userId: string): Promise<boolean> {
     const user = await db.user.findUnique({
       where: { id: userId },
@@ -94,10 +74,16 @@ export class ClaudeCliProvider implements ChatProvider {
   async sendMessage(params: ChatProviderParams): Promise<void> {
     const { messages, userId, systemPrompt, onEvent } = params
 
-    // Get user's encrypted session, MCP key, and enabled external servers
+    const unavailable = await this.unavailableReason()
+    if (unavailable) {
+      onEvent({ type: 'error', error: unavailable })
+      return
+    }
+
+    // Get user's encrypted session and MCP key
     const user = await db.user.findUnique({
       where: { id: userId },
-      select: { claudeSessionEncrypted: true, mcpApiKeyEncrypted: true, enabledMcpServers: true },
+      select: { claudeSessionEncrypted: true, mcpApiKeyEncrypted: true },
     })
 
     if (!user?.claudeSessionEncrypted) {
@@ -140,118 +126,25 @@ export class ClaudeCliProvider implements ChatProvider {
       }
     }
 
-    // Create temporary directory for this session
-    const sessionId = randomUUID()
-    const tempDir = join(tmpdir(), `punt-chat-${sessionId}`)
+    // Track running tools per invocation (not on the singleton instance)
+    // to prevent cross-user state corruption under concurrency.
+    const runningTools: RunningTools = new Map()
+    const textState = { hasEmittedText: false }
 
-    // Get enabled external MCP server names
-    const enabledMcpServers: string[] = Array.isArray(user.enabledMcpServers)
-      ? (user.enabledMcpServers as string[])
-      : []
-
-    try {
-      await this.runClaude({
-        tempDir,
-        credentials,
-        messages,
-        systemPrompt,
-        mcpApiKey,
-        enabledMcpServers,
-        onEvent,
-      })
-    } finally {
-      // Clean up temp directory
-      try {
-        await rm(tempDir, { recursive: true, force: true })
-      } catch {
-        // Ignore cleanup errors
-      }
-    }
-  }
-
-  private async runClaude(params: {
-    tempDir: string
-    credentials: ClaudeCredentials
-    messages: Array<{ role: string; content: string }>
-    systemPrompt: string
-    mcpApiKey: string | null
-    enabledMcpServers: string[]
-    onEvent: (event: StreamEvent) => void
-  }): Promise<void> {
-    const { tempDir, credentials, messages, systemPrompt, mcpApiKey, enabledMcpServers, onEvent } =
-      params
-
-    // Set up temp directory with credentials (restrictive permissions for security)
-    const claudeDir = join(tempDir, '.claude')
-    await mkdir(claudeDir, { recursive: true, mode: 0o700 })
-
-    // Filter credentials to only include OAuth tokens for enabled external MCP servers.
-    // This ensures that disabled servers cannot be accessed during the chat session.
-    const filteredCredentials = filterCredentialsMcpServers(credentials, enabledMcpServers)
-
-    // Write credentials file (note: Claude CLI uses .credentials.json with leading dot)
-    // Use restrictive permissions (owner read/write only) since this contains auth tokens
-    const credentialsPath = join(claudeDir, '.credentials.json')
-    await writeFile(credentialsPath, JSON.stringify(filteredCredentials), { mode: 0o600 })
-
-    // Write MCP config (PUNT server only)
-    const mcpConfig = {
-      mcpServers: mcpApiKey
-        ? {
-            punt: {
-              type: 'stdio',
-              command: 'pnpm',
-              args: ['--dir', join(process.cwd(), 'mcp'), 'exec', 'tsx', 'src/index.ts'],
-              env: {
-                MCP_API_KEY: mcpApiKey,
-                PUNT_API_URL: process.env.PUNT_API_URL || 'http://localhost:3000',
-              },
-            },
-          }
-        : {},
-    }
-    // Write MCP config with restrictive permissions (contains API key)
-    const mcpConfigPath = join(tempDir, '.mcp.json')
-    await writeFile(mcpConfigPath, JSON.stringify(mcpConfig), { mode: 0o600 })
-
-    // Build the prompt with system context and conversation history
-    const fullPrompt = this.buildPrompt(messages, systemPrompt)
-
-    // Spawn Claude CLI with restrictions
-    const claudeConfigDir = join(tempDir, '.claude')
-
-    const proc = spawn(
-      'claude',
-      [
-        '-p',
-        fullPrompt,
-        '--output-format',
-        'stream-json',
-        '--verbose', // Required for stream-json with --print
-        '--disallowedTools',
-        DISALLOWED_TOOLS,
-        '--mcp-config',
-        mcpConfigPath, // Absolute path to MCP config
-        '--strict-mcp-config',
-        '--max-turns',
-        String(MAX_TURNS),
-        '--dangerously-skip-permissions', // Safe because tools are disabled
-      ],
-      {
-        cwd: tempDir,
-        env: {
-          ...process.env,
-          CLAUDE_CONFIG_DIR: claudeConfigDir,
-        },
-        stdio: ['pipe', 'pipe', 'pipe'],
-      },
-    )
-
-    // Close stdin to signal no more input (required for Claude CLI to proceed)
-    proc.stdin?.end()
-
-    // Handle process with timeout
-    await this.processOutput(proc, onEvent)
+    const failure = await runClaudeCli({
+      prompt: this.buildPrompt(messages, systemPrompt),
+      credentials,
+      mcpApiKey,
+      onOutput: (event) =>
+        this.handleStreamEvent(
+          event as unknown as StreamJsonEvent,
+          onEvent,
+          runningTools,
+          textState,
+        ),
+    })
+    if (failure) onEvent({ type: 'error', error: failure })
+    onEvent({ type: 'done' })
   }
 
   private buildPrompt(
@@ -280,105 +173,10 @@ export class ClaudeCliProvider implements ChatProvider {
     return prompt
   }
 
-  private processOutput(proc: ChildProcess, onEvent: (event: StreamEvent) => void): Promise<void> {
-    // Track running tools per invocation (not on the singleton instance)
-    // to prevent cross-user state corruption under concurrency.
-    const runningTools = new Set<string>()
-    const textState = { hasEmittedText: false }
-
-    const handleEvent = (event: StreamJsonEvent) => {
-      this.handleStreamEvent(event, onEvent, runningTools, textState)
-    }
-
-    return new Promise((resolve) => {
-      let buffer = ''
-      let timeoutHandle: NodeJS.Timeout
-
-      // Activity-based timeout: resets on each data event so long-running
-      // operations that are actively streaming won't be killed.
-      // Only triggers after INACTIVITY_TIMEOUT_MS of complete silence.
-      const resetTimeout = () => {
-        clearTimeout(timeoutHandle)
-        timeoutHandle = setTimeout(() => {
-          proc.kill('SIGKILL')
-          onEvent({
-            type: 'error',
-            error: `Request timed out after ${Math.round(INACTIVITY_TIMEOUT_MS / 60000)} minutes of inactivity`,
-          })
-          resolve()
-        }, INACTIVITY_TIMEOUT_MS)
-      }
-      resetTimeout()
-
-      // Handle stdout (streaming JSON)
-      if (proc.stdout) {
-        proc.stdout.setEncoding('utf8')
-      }
-
-      proc.stdout?.on('data', (chunk: Buffer) => {
-        resetTimeout() // Activity detected — reset inactivity timer
-        const chunkStr = chunk.toString()
-        buffer += chunkStr
-
-        // Process complete lines
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || '' // Keep incomplete line in buffer
-
-        for (const line of lines) {
-          if (!line.trim()) continue
-
-          try {
-            const event = JSON.parse(line) as StreamJsonEvent
-            handleEvent(event)
-          } catch {
-            // Non-JSON line, ignore
-          }
-        }
-      })
-
-      // Handle stderr (errors/warnings)
-      proc.stderr?.on('data', (chunk: Buffer) => {
-        const text = chunk.toString().trim()
-        // Only surface meaningful errors to the user
-        if (text && !text.includes('[DEBUG]')) {
-          console.error('[Claude CLI stderr]:', text)
-        }
-      })
-
-      // Handle process exit
-      proc.on('close', (code) => {
-        clearTimeout(timeoutHandle)
-
-        // Process any remaining buffer
-        if (buffer.trim()) {
-          try {
-            const event = JSON.parse(buffer) as StreamJsonEvent
-            handleEvent(event)
-          } catch {
-            // Ignore
-          }
-        }
-
-        if (code !== 0 && code !== null) {
-          onEvent({ type: 'error', error: `Claude CLI exited with code ${code}` })
-        }
-
-        onEvent({ type: 'done' })
-        resolve()
-      })
-
-      proc.on('error', (err) => {
-        clearTimeout(timeoutHandle)
-        onEvent({ type: 'error', error: `Failed to start Claude CLI: ${err.message}` })
-        resolve()
-      })
-    })
-  }
-
   private handleStreamEvent(
     event: StreamJsonEvent,
     onEvent: (event: StreamEvent) => void,
-    runningTools: Set<string>,
+    runningTools: RunningTools,
     textState: { hasEmittedText: boolean },
   ): void {
     switch (event.type) {
@@ -388,15 +186,14 @@ export class ClaudeCliProvider implements ChatProvider {
         break
 
       case 'user':
-        // User event contains tool results - mark all running tools as complete
-        for (const toolName of runningTools) {
-          onEvent({
-            type: 'tool_end',
-            name: toolName,
-            success: true,
-          })
+        // User events contain the tool results, refused and failed ones too
+        if (!Array.isArray(event.message?.content)) break
+        for (const block of event.message.content) {
+          const name = block.tool_use_id && runningTools.get(block.tool_use_id)
+          if (block.type !== 'tool_result' || !name) continue
+          onEvent({ type: 'tool_end', name, success: block.is_error !== true })
+          runningTools.delete(block.tool_use_id as string)
         }
-        runningTools.clear()
         break
 
       case 'assistant':
@@ -412,7 +209,7 @@ export class ClaudeCliProvider implements ChatProvider {
               onEvent({ type: 'text', content: block.text })
               textState.hasEmittedText = true
             } else if (block.type === 'tool_use' && block.name) {
-              runningTools.add(block.name)
+              runningTools.set(block.id ?? block.name, block.name)
               onEvent({
                 type: 'tool_start',
                 name: block.name,
@@ -425,7 +222,7 @@ export class ClaudeCliProvider implements ChatProvider {
 
       case 'result':
         // Final result - mark any remaining tools as complete
-        for (const toolName of runningTools) {
+        for (const toolName of runningTools.values()) {
           onEvent({
             type: 'tool_end',
             name: toolName,
@@ -467,7 +264,7 @@ export class ClaudeCliProvider implements ChatProvider {
         break
 
       case 'done':
-        // Will be sent by processOutput
+        // Sent by sendMessage when the program has ended
         break
     }
   }

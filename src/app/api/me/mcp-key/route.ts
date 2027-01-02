@@ -84,10 +84,7 @@ export async function POST(request: Request) {
 
     // Also store encrypted version for Claude CLI chat feature
     // This allows the chat provider to retrieve the raw key
-    let encryptedKey: string | null = null
-    if (process.env.SESSION_ENCRYPTION_SECRET) {
-      encryptedKey = encryptSession(apiKey)
-    }
+    const encryptedKey = encryptSession(apiKey)
 
     await db.$transaction(async (tx) => {
       // Clear agent attribution on tickets before deleting old agents

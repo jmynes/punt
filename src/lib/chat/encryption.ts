@@ -1,5 +1,6 @@
 /**
- * Encryption utilities for Claude session credentials
+ * Encryption of the chat credentials kept on a user: the Claude CLI session,
+ * the MCP key the CLI uses, and the Anthropic API key (see `anthropic-key.ts`).
  * Uses AES-256-GCM for authenticated encryption
  */
 
@@ -11,16 +12,23 @@ const TAG_LENGTH = 16 // Auth tag length
 const SALT_LENGTH = 16
 
 /**
- * Get encryption key from environment or throw
+ * The secrets a value may be encrypted with, the one for new values first.
+ *
+ * SESSION_ENCRYPTION_SECRET is optional. Without it AUTH_SECRET is used, which
+ * every server has; it stays on the list so that setting
+ * SESSION_ENCRYPTION_SECRET later leaves the older values readable.
  */
-function getEncryptionKey(): Buffer {
-  const secret = process.env.SESSION_ENCRYPTION_SECRET
-  if (!secret) {
-    throw new Error(
-      'SESSION_ENCRYPTION_SECRET environment variable is required for session encryption',
-    )
+function encryptionSecrets(): string[] {
+  const secrets = [process.env.SESSION_ENCRYPTION_SECRET, process.env.AUTH_SECRET].filter(
+    (secret): secret is string => !!secret,
+  )
+  if (secrets.length === 0) {
+    throw new Error('AUTH_SECRET or SESSION_ENCRYPTION_SECRET is required to encrypt credentials')
   }
+  return secrets
+}
 
+function deriveKey(secret: string): Buffer {
   // Derive a 32-byte key using scrypt
   // We use a static salt derived from the secret itself for determinism
   // This is acceptable since we also use random IVs for each encryption
@@ -34,7 +42,7 @@ function getEncryptionKey(): Buffer {
  * @returns Base64-encoded encrypted data (iv:authTag:ciphertext)
  */
 export function encryptSession(plaintext: string): string {
-  const key = getEncryptionKey()
+  const key = deriveKey(encryptionSecrets()[0])
   const iv = randomBytes(IV_LENGTH)
 
   const cipher = createCipheriv(ALGORITHM, key, iv)
@@ -50,9 +58,9 @@ export function encryptSession(plaintext: string): string {
  * Decrypt session credentials
  * @param encryptedData - Base64-encoded encrypted data
  * @returns Decrypted credentials JSON string
+ * @throws when it was encrypted with none of this server's secrets, or is damaged
  */
 export function decryptSession(encryptedData: string): string {
-  const key = getEncryptionKey()
   const combined = Buffer.from(encryptedData, 'base64')
 
   // Extract iv, authTag, and ciphertext
@@ -60,11 +68,19 @@ export function decryptSession(encryptedData: string): string {
   const authTag = combined.subarray(IV_LENGTH, IV_LENGTH + TAG_LENGTH)
   const ciphertext = combined.subarray(IV_LENGTH + TAG_LENGTH)
 
-  const decipher = createDecipheriv(ALGORITHM, key, iv)
-  decipher.setAuthTag(authTag)
-
-  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()])
-  return decrypted.toString('utf8')
+  let failure: unknown
+  for (const secret of encryptionSecrets()) {
+    try {
+      const decipher = createDecipheriv(ALGORITHM, deriveKey(secret), iv, {
+        authTagLength: TAG_LENGTH,
+      })
+      decipher.setAuthTag(authTag)
+      return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8')
+    } catch (error) {
+      failure = error
+    }
+  }
+  throw failure
 }
 
 /**
@@ -123,38 +139,6 @@ export interface ClaudeCredentials {
 }
 
 /**
- * Filter credentials to only include OAuth tokens for the specified MCP servers.
- * This ensures only user-enabled external servers are available when spawning Claude CLI.
- */
-export function filterCredentialsMcpServers(
-  credentials: ClaudeCredentials,
-  enabledServers: string[],
-): ClaudeCredentials {
-  if (!credentials.mcpOAuth || typeof credentials.mcpOAuth !== 'object') {
-    return credentials
-  }
-
-  const enabledSet = new Set(enabledServers)
-  const filteredOAuth: Record<string, unknown> = {}
-
-  for (const [key, value] of Object.entries(credentials.mcpOAuth)) {
-    // Extract friendly server name, matching extractMcpServerDetails logic
-    const keyWithoutId = key.split('|')[0]
-    const serverName = keyWithoutId.startsWith('plugin:')
-      ? (keyWithoutId.split(':').pop() ?? keyWithoutId)
-      : keyWithoutId
-    if (enabledSet.has(serverName)) {
-      filteredOAuth[key] = value
-    }
-  }
-
-  return {
-    ...credentials,
-    mcpOAuth: filteredOAuth,
-  }
-}
-
-/**
  * Details about an external MCP server discovered from credentials
  */
 export interface McpServerInfo {
@@ -204,8 +188,7 @@ export function extractMcpServerDetails(credentials: ClaudeCredentials): McpServ
 
     // Extract token expiry info if available.
     // When multiple keys share a server name (e.g. "github|abc", "github|def"),
-    // we report the first key's expiry (insertion-order). filterCredentialsMcpServers
-    // passes all matching keys through, so this is a display-only approximation.
+    // we report the first key's expiry (insertion-order), as an approximation.
     const tokenData = credentials.mcpOAuth[key]
     let tokenExpiresAt: number | null = null
     let tokenExpired = false

@@ -50,6 +50,8 @@ const DEMO_SYSTEM_SETTINGS: CombinedSystemSettings = {
   // Board settings
   showAddColumnButton: true,
   storyPointScale: 'sequential' as StoryPointScale,
+  // Chat settings
+  claudeCliChatEnabled: false,
   // Email settings
   emailEnabled: false,
   emailProvider: 'none',
@@ -124,6 +126,9 @@ export interface UpdateSystemSettingsParams {
   // Board settings
   showAddColumnButton?: boolean
   storyPointScale?: StoryPointScale
+
+  // Chat settings
+  claudeCliChatEnabled?: boolean
 
   // Email settings
   emailEnabled?: boolean
