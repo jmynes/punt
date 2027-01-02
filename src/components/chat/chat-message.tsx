@@ -40,6 +40,7 @@ export interface ChatMessage {
   role: 'user' | 'assistant'
   content: string
   toolCalls?: ToolCall[]
+  error?: string // Why the answer failed or is incomplete; not part of the conversation
   sentAt?: Date // When message was sent/initiated
   completedAt?: Date // When assistant response finished
 }
@@ -103,6 +104,12 @@ export function ChatMessageComponent({ message, user }: ChatMessageProps) {
         {message.content && (
           <div className="whitespace-pre-wrap text-sm">
             <FormattedText text={message.content} />
+          </div>
+        )}
+
+        {message.error && (
+          <div role="alert" className="whitespace-pre-wrap text-sm text-red-400">
+            {message.error}
           </div>
         )}
 
