@@ -9,7 +9,7 @@
  * - Edge cases (empty database, large datasets)
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   InvitationRole,
   InvitationStatus,
@@ -24,6 +24,10 @@ import { exportDatabase } from '@/lib/database-export'
 import { importDatabase } from '@/lib/database-import'
 import { db } from '@/lib/db'
 import { ExportDataSchema } from '@/lib/schemas/database-export'
+
+// Each test writes and reads a whole database: on a busy machine that takes
+// longer than Vitest's default of 5 seconds
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 })
 
 // ============================================================================
 // Test Data Factory

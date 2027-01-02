@@ -1272,7 +1272,14 @@ export async function importDatabase(
   // `prisma db push` and filled by an import would be left without.
   // The import stands without them, so a failure here is logged, not raised.
   try {
-    await ensureCustomIndexes(db, { info: () => {}, warn: (message) => logger.warn(message) })
+    // Its own warning lists the usernames and email addresses that collide,
+    // which do not belong in the server log
+    const { skipped } = await ensureCustomIndexes(db, { info: () => {}, warn: () => {} })
+    for (const { index, duplicates } of skipped) {
+      logger.warn(
+        `Skipped index ${index} after import: ${duplicates.length} group(s) of accounts differ only in case. Run \`pnpm db:indexes\` to list them.`,
+      )
+    }
   } catch (error) {
     logger.error(
       'Could not create the custom indexes after import; run `pnpm db:indexes`',

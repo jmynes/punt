@@ -4,6 +4,7 @@ import './globals.css'
 import { DemoBanner } from '@/components/demo'
 import { Providers } from '@/components/providers'
 import { Toaster } from '@/components/ui/sonner'
+import { configuredOrigin } from '@/lib/public-url'
 
 const geistSans = Geist({
   variable: '--font-geist-sans',
@@ -19,8 +20,7 @@ const geistMono = Geist_Mono({
 // time, so it must come from env, not request headers. Falls back to
 // Railway's auto-provided domain, then to Next's localhost default.
 const appUrl =
-  process.env.NEXTAUTH_URL ??
-  process.env.NEXT_PUBLIC_APP_URL ??
+  configuredOrigin() ??
   (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : undefined)
 
 export const metadata: Metadata = {

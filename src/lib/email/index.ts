@@ -5,6 +5,7 @@
 import { render } from '@react-email/render'
 import type { ReactElement } from 'react'
 import { logger } from '@/lib/logger'
+import { EMAIL_FAILURE_MESSAGES } from './failure'
 import { ConsoleProvider } from './providers/console-provider'
 import { NoopProvider } from './providers/noop-provider'
 import { ResendProvider } from './providers/resend-provider'
@@ -62,14 +63,9 @@ export async function sendEmail(message: EmailMessage): Promise<SendEmailResult>
     return { success: false, error: `Provider ${provider.name} is not configured` }
   }
 
-  try {
-    const success = await provider.send(message)
-    return { success }
-  } catch (error) {
-    const err = error instanceof Error ? error : new Error('Unknown error')
-    logger.error('Failed to send email', err)
-    return { success: false, error: err.message }
-  }
+  const result = await provider.send(message)
+  if (result.success) return result
+  return { success: false, error: EMAIL_FAILURE_MESSAGES[result.error], cause: result.error }
 }
 
 /**

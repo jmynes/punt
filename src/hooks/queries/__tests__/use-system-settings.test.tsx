@@ -133,11 +133,12 @@ describe('useSendTestEmail', () => {
     expect(showToast.info).toHaveBeenCalledWith('Test email is disabled in demo mode')
   })
 
-  it('toasts on error', async () => {
+  it('hands the cause to the form, which shows it, without a toast', async () => {
     mockApiFetch.mockResolvedValue(fail('smtp down'))
     const { result } = renderHook(() => useSendTestEmail(), { wrapper })
     result.current.mutate('test@example.com')
     await waitFor(() => expect(result.current.isError).toBe(true))
-    expect(showToast.error).toHaveBeenCalledWith('smtp down')
+    expect(result.current.error?.message).toBe('smtp down')
+    expect(showToast.error).not.toHaveBeenCalled()
   })
 })

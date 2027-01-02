@@ -40,6 +40,7 @@ import { Prisma } from '@/generated/prisma/client'
 import { afterResponse } from '@/lib/after-response'
 import { db } from '@/lib/db'
 import { isDemoMode } from '@/lib/demo/demo-config'
+import { loggableError } from '@/lib/loggable-error'
 import { getUploadRoot } from '@/lib/serve-upload'
 import { findStoredUpload } from '@/lib/stored-uploads'
 import { isStoredUploadPath } from '@/lib/upload-paths'
@@ -207,10 +208,13 @@ async function deleteIfUnreferenced(id: string, path: string, cutoff: Date): Pro
     await storage.deleteFile(storage.join(getUploadRoot(), path))
   } catch (error) {
     // Without a row only system admins can open it, and no sweep looks at it again
-    console.error(`[Uploads] The record of ${path} was deleted, but not the file:`, error)
+    console.error(
+      `[Uploads] The record of ${path} was deleted, but not the file:`,
+      loggableError(error),
+    )
     return false
   }
-  // console, not logger: the logger is silent in production, and this is the
+  // console, not logger: logger.info is silent in production, and this is the
   // only trace of a deleted file
   console.info(`[Uploads] Deleted ${path}: nothing has referred to it since ${since.toISOString()}`)
   return true
@@ -268,7 +272,7 @@ export function sweepUploadsIfDue(): void {
   afterResponse(() => {
     sweepUploads().catch((error) => {
       // Housekeeping only: never fail the request that happened to trigger it
-      console.error('[Uploads] Could not clean up unreferenced files:', error)
+      console.error('[Uploads] Could not clean up unreferenced files:', loggableError(error))
     })
   })
 }

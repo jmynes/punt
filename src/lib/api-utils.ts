@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import type { ZodError } from 'zod'
 import { isApiError } from '@/lib/api-errors'
+import { isDatabaseError, loggableError } from '@/lib/loggable-error'
 
 /**
  * Handles common API errors and returns appropriate NextResponse.
@@ -40,7 +41,8 @@ export function handleApiError(error: unknown, action: string): NextResponse {
   }
   // Plain errors with the helpers' messages: kept for callers that still throw
   // them (and tests that mock the helpers with them).
-  if (error instanceof Error) {
+  // Never a database error: its message can quote the text of a ticket.
+  if (error instanceof Error && !isDatabaseError(error)) {
     if (error.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
@@ -48,7 +50,7 @@ export function handleApiError(error: unknown, action: string): NextResponse {
       return NextResponse.json({ error: error.message }, { status: 403 })
     }
   }
-  console.error(`Failed to ${action}:`, error)
+  console.error(`Failed to ${action}:`, loggableError(error))
   return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
 }
 

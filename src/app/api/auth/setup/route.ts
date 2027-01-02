@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
+import { loggableError } from '@/lib/loggable-error'
 import { hashPassword, validatePasswordStrength } from '@/lib/password'
 
 /**
@@ -14,7 +15,7 @@ export async function GET() {
     const userCount = await db.user.count()
     return NextResponse.json({ hasUsers: userCount > 0 })
   } catch (error) {
-    console.error('Setup check error:', error)
+    console.error('Setup check error:', loggableError(error))
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }
@@ -106,7 +107,7 @@ export async function POST(request: Request) {
         { status: 400 },
       )
     }
-    console.error('Setup error:', error)
+    console.error('Setup error:', loggableError(error))
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

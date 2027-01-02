@@ -15,6 +15,7 @@ import {
   TOKEN_EXPIRY,
 } from '@/lib/email'
 import { projectEvents } from '@/lib/events'
+import { loggableError } from '@/lib/loggable-error'
 import { consumeRateLimit } from '@/lib/rate-limit'
 import { requireReauth } from '@/lib/reauth'
 
@@ -153,7 +154,7 @@ export async function PATCH(request: Request) {
         email,
         expiresInMinutes: Math.round(TOKEN_EXPIRY.EMAIL_VERIFICATION / (60 * 1000)),
       }).catch((err) => {
-        console.error('Failed to send verification email:', err)
+        console.error('Failed to send verification email:', loggableError(err))
       })
     }
 

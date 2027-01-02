@@ -4,6 +4,7 @@ import {
   resolveSystemAdmins,
   resolveUserAudience,
 } from '@/lib/event-audience'
+import { loggableError } from '@/lib/loggable-error'
 
 // Connection limit constants
 const MAX_CONNECTIONS_PER_USER = 10
@@ -495,7 +496,7 @@ class ProjectEventEmitter extends EventEmitter {
    */
   private inOrder(deliver: () => Promise<void> | undefined): void {
     const failed = (error: unknown) => {
-      console.error('Failed to deliver a real-time event:', error)
+      console.error('Failed to deliver a real-time event:', loggableError(error))
     }
     const track = (pending: Promise<void>) => {
       this.deliveriesPending++

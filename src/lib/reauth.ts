@@ -348,6 +348,9 @@ function isSecureRequest(request: Request): boolean {
   if (request.url.startsWith('https://')) return true
   const forwardedProto = request.headers.get('x-forwarded-proto')?.split(',')[0].trim()
   if (forwardedProto === 'https') return true
+  // Not `configuredOrigin()`: this follows what Auth.js reads to decide the same
+  // for the session cookie. An https NEXT_PUBLIC_APP_URL says nothing about this
+  // request, and a Secure cookie sent over http would be dropped.
   return (process.env.AUTH_URL ?? process.env.NEXTAUTH_URL ?? '').startsWith('https://')
 }
 

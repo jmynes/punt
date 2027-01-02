@@ -29,6 +29,7 @@ import { isAllowed, isApiError } from '@/lib/api-errors'
 import { type AgentContext, agentColumns, computeTicketChanges } from '@/lib/audit'
 import { requirePermission, requireTicketPermission } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import { loggableError } from '@/lib/loggable-error'
 import { PERMISSIONS } from '@/lib/permissions'
 import { type ProjectViewer, visibleProjectsWhere } from '@/lib/project-visibility'
 import { createTicket as createTicketInProject, createTicketSchema } from '@/lib/ticket-create'
@@ -124,7 +125,7 @@ export async function executeTool(
     // of the API may go there, the text of an unexpected error (a query, a host
     // name) only to the log
     if (isApiError(error)) return { success: false, result: `Error: ${error.message}` }
-    console.error(`[Claude Chat] Tool ${toolName} failed:`, error)
+    console.error(`[Claude Chat] Tool ${toolName} failed:`, loggableError(error))
     return { success: false, result: 'Error: the tool failed unexpectedly' }
   }
 }
