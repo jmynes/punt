@@ -35,6 +35,7 @@ vi.mock('@/lib/auth-helpers', async (importOriginal) => {
   }
 })
 
+import { POST as createTickets } from '../../../batch/route'
 import { POST as createTicket } from '../../../route'
 import { PATCH as updateTicket } from '../../route'
 import { PATCH as updateComment } from '../[commentId]/route'
@@ -195,6 +196,29 @@ describe('a description that embeds such a file', () => {
 
     expect(await projectOf(MINE)).toBe(PROJECT)
     expect(await projectOf(ALICES)).toBeNull()
+  })
+
+  it('gives it to the project when the ticket is pasted (batch create)', async () => {
+    const copy = (description?: string) => ({
+      title: 'A copy',
+      columnId: fixture.todoColumnId,
+      description,
+    })
+    const response = await createTickets(
+      jsonRequest({
+        tickets: [copy(embed(MINE)), copy(), copy(embed(MINE_TOO, ALICES, ELSEWHERE, NOBODYS))],
+      }),
+      { params: Promise.resolve({ projectId: KEY }) },
+    )
+    expect(response.status).toBe(201)
+
+    expect(await projectOf(MINE)).toBe(PROJECT)
+    expect(await canReadUpload(viewer(alice), MINE)).toBe(true)
+    expect(await projectOf(MINE_TOO)).toBe(PROJECT)
+    // Not hers to give
+    expect(await projectOf(ALICES)).toBeNull()
+    expect(await projectOf(ELSEWHERE)).toBe(OTHER_PROJECT)
+    expect(await projectOf(NOBODYS)).toBeNull()
   })
 
   it('gives it to the project when the description of a ticket is edited', async () => {

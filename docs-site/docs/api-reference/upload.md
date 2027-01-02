@@ -18,16 +18,27 @@ GET /api/upload
 
 #### Response
 
+Sizes are in bytes. These are the defaults; an admin changes them under
+**Admin > System Settings > File Uploads**.
+
 ```json
 {
-  "maxImageSize": 5242880,
-  "maxVideoSize": 52428800,
-  "maxDocumentSize": 10485760,
-  "allowedTypes": {
-    "image": ["image/jpeg", "image/png", "image/gif", "image/webp"],
-    "video": ["video/mp4", "video/webm", "video/ogg", "video/quicktime"],
-    "document": ["application/pdf", "text/plain", "text/csv"]
-  }
+  "allowedTypes": [
+    "image/jpeg", "image/png", "image/gif", "image/webp",
+    "video/mp4", "video/webm", "video/ogg", "video/quicktime",
+    "application/pdf",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "text/plain", "text/csv"
+  ],
+  "maxSizes": {
+    "image": 10485760,
+    "video": 104857600,
+    "document": 26214400
+  },
+  "maxAttachmentsPerTicket": 20
 }
 ```
 
@@ -113,33 +124,35 @@ Files are validated against:
 
 ## Allowed File Types
 
+The sizes are the defaults.
+
 ### Images
 
 | Type | Extension | Max Size |
 |------|-----------|----------|
-| JPEG | `.jpg`, `.jpeg` | 5 MB |
-| PNG | `.png` | 5 MB |
-| GIF | `.gif` | 5 MB |
-| WebP | `.webp` | 5 MB |
+| JPEG | `.jpg`, `.jpeg` | 10 MB |
+| PNG | `.png` | 10 MB |
+| GIF | `.gif` | 10 MB |
+| WebP | `.webp` | 10 MB |
 
 ### Videos
 
 | Type | Extension | Max Size |
 |------|-----------|----------|
-| MP4 | `.mp4` | 50 MB |
-| WebM | `.webm` | 50 MB |
-| OGG | `.ogg` | 50 MB |
-| QuickTime | `.mov` | 50 MB |
+| MP4 | `.mp4` | 100 MB |
+| WebM | `.webm` | 100 MB |
+| OGG | `.ogg` | 100 MB |
+| QuickTime | `.mov` | 100 MB |
 
 ### Documents
 
 | Type | Extension | Max Size |
 |------|-----------|----------|
-| PDF | `.pdf` | 10 MB |
-| Word | `.doc`, `.docx` | 10 MB |
-| Excel | `.xls`, `.xlsx` | 10 MB |
-| Text | `.txt` | 10 MB |
-| CSV | `.csv` | 10 MB |
+| PDF | `.pdf` | 25 MB |
+| Word | `.doc`, `.docx` | 25 MB |
+| Excel | `.xls`, `.xlsx` | 25 MB |
+| Text | `.txt` | 25 MB |
+| CSV | `.csv` | 25 MB |
 
 ## Blocked File Types
 

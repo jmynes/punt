@@ -1,5 +1,5 @@
 import { logger } from '@/lib/logger'
-import type { EmailMessage, EmailProvider } from '../types'
+import type { EmailMessage, EmailProvider, ProviderResult } from '../types'
 
 /**
  * Console email provider - logs emails to console
@@ -8,7 +8,7 @@ import type { EmailMessage, EmailProvider } from '../types'
 export class ConsoleProvider implements EmailProvider {
   readonly name = 'console'
 
-  async send(message: EmailMessage): Promise<boolean> {
+  async send(message: EmailMessage): Promise<ProviderResult> {
     const recipients = Array.isArray(message.to) ? message.to.join(', ') : message.to
 
     logger.info('='.repeat(60))
@@ -29,7 +29,7 @@ export class ConsoleProvider implements EmailProvider {
     }
     logger.info('='.repeat(60))
 
-    return true
+    return { success: true }
   }
 
   isConfigured(): boolean {

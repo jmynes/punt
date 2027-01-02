@@ -109,7 +109,7 @@ export async function POST(request: Request) {
 
       // Validate file type
       if (!allowedTypes.includes(file.type)) {
-        logger.warn('File type not allowed', { name: file.name, type: file.type })
+        logger.warn('File type not allowed', { type: file.type })
         return NextResponse.json({ error: `File type not allowed: ${file.type}` }, { status: 400 })
       }
 
@@ -123,7 +123,6 @@ export async function POST(request: Request) {
       const contentCheck = await checkUploadContent(buffer, file.type, allowedTypes)
       if (!contentCheck.ok) {
         logger.warn('File content does not match declared type', {
-          name: file.name,
           declared: file.type,
           detected: contentCheck.detected,
         })
@@ -137,7 +136,7 @@ export async function POST(request: Request) {
       // Validate file size
       const maxSize = getMaxSizeForMimeType(mimeType, settings)
       if (file.size > maxSize) {
-        logger.warn('File too large', { name: file.name, size: file.size, maxSize })
+        logger.warn('File too large', { size: file.size, maxSize })
         return NextResponse.json(
           {
             error: `File too large: ${file.name}. Maximum size is ${Math.round(maxSize / 1024 / 1024)}MB`,

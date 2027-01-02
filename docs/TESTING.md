@@ -127,7 +127,7 @@ const column = createMockColumn({ name: 'To Do' })
 
 ## Debug Logging
 
-PUNT includes a comprehensive debug logging system that is automatically disabled in production builds.
+PUNT includes a debug logging system. In production only warnings and errors are written; they reach the server log, so never pass them a secret or personal data (an email address, a name, the name of an uploaded file).
 
 ### Usage
 
@@ -165,8 +165,9 @@ const result = await logger.measureAsync('fetchTickets', async () => {
 Debug logging is controlled by environment variables:
 
 - **Development**: Enabled by default
-- **Production**: Automatically disabled (`NODE_ENV === 'production'`)
-- **Manual control**: Set `NEXT_PUBLIC_DEBUG=false` to disable, or `NEXT_PUBLIC_DEBUG=true` to enable
+- **Production**: Disabled (`NODE_ENV === 'production'`), whatever `NEXT_PUBLIC_DEBUG` says
+- **Manual control**: Set `NEXT_PUBLIC_DEBUG=false` to disable, or `NEXT_PUBLIC_DEBUG=true` to enable (tests, development)
+- **Warnings and errors**: Always written, everywhere
 
 ### Log Levels
 

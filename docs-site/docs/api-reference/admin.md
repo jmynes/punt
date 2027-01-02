@@ -357,9 +357,9 @@ GET /api/admin/settings
 ```json
 {
   "id": "system-settings",
-  "maxImageSize": 5242880,
-  "maxVideoSize": 52428800,
-  "maxDocumentSize": 10485760,
+  "maxImageSizeMB": 10,
+  "maxVideoSizeMB": 100,
+  "maxDocumentSizeMB": 25,
   "maxAttachmentsPerTicket": 20,
   "allowedImageTypes": ["image/jpeg", "image/png", "image/gif", "image/webp"],
   "allowedVideoTypes": ["video/mp4", "video/webm", "video/ogg", "video/quicktime"],
@@ -379,20 +379,45 @@ PATCH /api/admin/settings
 
 ```json
 {
-  "maxImageSize": 10485760,
+  "maxImageSizeMB": 20,
   "maxAttachmentsPerTicket": 30
 }
 ```
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `maxImageSize` | number | Max image size in bytes |
-| `maxVideoSize` | number | Max video size in bytes |
-| `maxDocumentSize` | number | Max document size in bytes |
+| `maxImageSizeMB` | number | Max image size in MB |
+| `maxVideoSizeMB` | number | Max video size in MB |
+| `maxDocumentSizeMB` | number | Max document size in MB |
 | `maxAttachmentsPerTicket` | number | Max attachments per ticket |
 | `allowedImageTypes` | string[] | Allowed image MIME types |
 | `allowedVideoTypes` | string[] | Allowed video MIME types |
 | `allowedDocumentTypes` | string[] | Allowed document MIME types |
+
+### Send a Test Email
+
+```http
+POST /api/admin/settings/email/test
+```
+
+```json
+{ "email": "you@example.com" }
+```
+
+Sends a message with the saved email settings. `400` when email is not
+configured. When the message could not be sent the answer is `500` with a
+sentence for the admin and the cause:
+
+```json
+{
+  "error": "Connection refused: nothing accepts mail at that address. Check the host and the port.",
+  "cause": "connection_refused"
+}
+```
+
+`cause` is one of `connection_refused`, `host_not_found`, `auth_failed`,
+`certificate_untrusted`, `tls_failed`, `timed_out`, `sender_refused` and
+`other`. What the mail server answered is in the server log only.
 
 ## Database Operations
 

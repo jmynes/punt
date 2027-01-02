@@ -40,7 +40,6 @@ export function EmailSettingsForm() {
   const [emailPasswordReset, setEmailPasswordReset] = useState(true)
   const [emailWelcome, setEmailWelcome] = useState(false)
   const [emailVerification, setEmailVerification] = useState(false)
-  const [emailInvitations, setEmailInvitations] = useState(true)
   const [testEmailAddress, setTestEmailAddress] = useState('')
 
   // Sync form state when settings are loaded
@@ -57,7 +56,6 @@ export function EmailSettingsForm() {
       setEmailPasswordReset(settings.emailPasswordReset)
       setEmailWelcome(settings.emailWelcome)
       setEmailVerification(settings.emailVerification)
-      setEmailInvitations(settings.emailInvitations)
     }
   }, [settings])
 
@@ -73,10 +71,11 @@ export function EmailSettingsForm() {
       smtpSecure !== settings.smtpSecure ||
       emailPasswordReset !== settings.emailPasswordReset ||
       emailWelcome !== settings.emailWelcome ||
-      emailVerification !== settings.emailVerification ||
-      emailInvitations !== settings.emailInvitations)
+      emailVerification !== settings.emailVerification)
 
   const handleSave = () => {
+    // What the last test email said was about the settings before this change
+    sendTestEmail.reset()
     updateSettings.mutate({
       emailEnabled,
       emailProvider,
@@ -89,7 +88,6 @@ export function EmailSettingsForm() {
       emailPasswordReset,
       emailWelcome,
       emailVerification,
-      emailInvitations,
     })
   }
 
@@ -139,7 +137,7 @@ export function EmailSettingsForm() {
             Email Provider
           </CardTitle>
           <CardDescription className="text-zinc-400">
-            Configure how PUNT sends emails for password resets, notifications, and invitations.
+            Configure how PUNT sends emails for password resets and email verification.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
@@ -380,24 +378,6 @@ export function EmailSettingsForm() {
                   className="data-[state=checked]:bg-amber-600"
                 />
               </div>
-
-              <div className="flex items-center justify-between">
-                <div>
-                  <Label htmlFor="emailInvitations" className="text-zinc-400 cursor-not-allowed">
-                    Project Invitations
-                  </Label>
-                  <p className="text-xs text-zinc-500">
-                    Send project invitation emails (coming soon)
-                  </p>
-                </div>
-                <Switch
-                  id="emailInvitations"
-                  checked={emailInvitations}
-                  onCheckedChange={(checked) => setEmailInvitations(checked === true)}
-                  className="data-[state=checked]:bg-amber-600"
-                  disabled
-                />
-              </div>
             </div>
           </CardContent>
         </Card>
@@ -450,6 +430,15 @@ export function EmailSettingsForm() {
                 )}
               </Button>
             </div>
+            {sendTestEmail.isError && !hasChanges && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 px-3 py-2 rounded-md bg-red-950/30 border border-red-900/50"
+              >
+                <AlertCircle className="h-4 w-4 text-red-400 mt-0.5 flex-shrink-0" />
+                <p className="text-sm text-red-300">{sendTestEmail.error.message}</p>
+              </div>
+            )}
             {hasChanges && (
               <p className="text-xs text-amber-400">
                 Save your changes before sending a test email.

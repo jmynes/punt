@@ -30,7 +30,6 @@ function settings(overrides: Record<string, unknown> = {}) {
     emailPasswordReset: true,
     emailWelcome: false,
     emailVerification: true,
-    emailInvitations: true,
     ...overrides,
   }
 }

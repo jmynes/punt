@@ -386,6 +386,25 @@ describe('POST /api/upload: content must match the declared type', () => {
       expect(storedFiles()).toHaveLength(0)
     })
 
+    it('does not write the name a user gave a file to the server log', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+      await uploadAll([{ name: 'my-diagnosis.html', type: 'text/html', content: Buffer.from('x') }])
+      await uploadAll([
+        { name: 'my-diagnosis.pdf', type: 'application/pdf', content: Buffer.from('x') },
+      ])
+      await uploadAll([
+        {
+          name: 'my-diagnosis.txt',
+          type: 'text/plain',
+          content: Buffer.alloc(26 * 1024 * 1024, 97),
+        },
+      ])
+
+      expect(warn).toHaveBeenCalledTimes(3)
+      expect(warn.mock.calls.flat().join('\n')).not.toContain('my-diagnosis')
+    })
+
     it('removes the files already written when a later write fails', async () => {
       const writeFile = storage.writeFile.bind(storage)
       let writes = 0

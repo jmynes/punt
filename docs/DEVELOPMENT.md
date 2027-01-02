@@ -46,11 +46,11 @@ All configuration is done through environment variables in `.env`. See `.env.exa
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `AUTH_TRUST_HOST` | Accept the host name of each request. `pnpm start` signs nobody in without this or `AUTH_URL`; `pnpm dev` needs neither. Any value counts, `false` too | _not set_ (`true` after `pnpm run setup`) |
-| `AUTH_URL` | Fixed public URL for sign-in (e.g., `https://punt.example.com`), instead of `AUTH_TRUST_HOST` | _not set_ |
-| `NEXTAUTH_URL` | Public URL for email links. Does not replace `AUTH_TRUST_HOST` or `AUTH_URL` | _not set_ |
+| `AUTH_URL` | Fixed public URL (e.g., `https://punt.example.com`) for sign-in, instead of `AUTH_TRUST_HOST`, and for email links | _not set_ |
+| `NEXTAUTH_URL` | Public URL for email links when `AUTH_URL` is not set (then `NEXT_PUBLIC_APP_URL`, then `http://localhost:3000`). Does not replace `AUTH_TRUST_HOST` or `AUTH_URL` | _not set_ |
 | `TRUST_PROXY` | Trust `X-Forwarded-For` for rate limiting (only behind a trusted proxy) | `false` |
 | `REAUTH_GRANT_TTL_SECONDS` | How long one password confirmation covers bulk changes and undo on the admin Users page (at most 900) | `300` |
-| `NEXT_PUBLIC_DEBUG` | Enable debug logging in the browser console | `false` |
+| `NEXT_PUBLIC_DEBUG` | Debug logging in development (`false` switches it off). Warnings and errors are always logged, in production too | `false` |
 | `NEXT_PUBLIC_DEMO_MODE` | Run in demo mode (no database) | `false` |
 | `EMAIL_RESEND_API_KEY` | API key for [Resend](https://resend.com) email provider | _not set_ |
 | `EMAIL_SMTP_PASSWORD` | Password for SMTP email provider | _not set_ |

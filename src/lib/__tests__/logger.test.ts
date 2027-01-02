@@ -46,6 +46,40 @@ describe('logging gates', () => {
     expect(infoSpy).not.toHaveBeenCalled()
   })
 
+  it.each(['true', 'false', ''])(
+    'writes warnings and errors in production, and nothing else (NEXT_PUBLIC_DEBUG=%j)',
+    (debug) => {
+      vi.stubEnv('NODE_ENV', 'production')
+      vi.stubEnv('NEXT_PUBLIC_DEBUG', debug)
+      logger.debug('d')
+      logger.info('i')
+      logger.performance('p', 1)
+      logger.warn('w')
+      logger.error('e', new Error('boom'))
+      expect(debugSpy).not.toHaveBeenCalled()
+      expect(infoSpy).not.toHaveBeenCalled()
+      expect(logSpy).not.toHaveBeenCalled()
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+      expect(errorSpy).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('shows an error that is passed as data', () => {
+    const error = Object.assign(new Error('no permission'), { code: 'EACCES' })
+    logger.warn('Could not remove an avatar file', error)
+    expect(warnSpy.mock.calls[0][0]).toContain('no permission')
+    logger.warn('nested', { cause: error })
+    expect(warnSpy.mock.calls[1][0]).toContain('no permission')
+    expect(warnSpy.mock.calls[1][0]).toContain('EACCES')
+  })
+
+  it('never throws over what it is given', () => {
+    const circular: Record<string, unknown> = { size: BigInt(1) }
+    circular.self = circular
+    expect(() => logger.warn('odd data', circular)).not.toThrow()
+    expect(warnSpy.mock.calls[0][0]).toContain('odd data')
+  })
+
   it('includes the error message in the formatted output', () => {
     vi.stubEnv('NEXT_PUBLIC_DEBUG', 'true')
     logger.error('failed', new Error('the cause'))

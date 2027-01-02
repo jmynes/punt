@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { afterResponse } from '@/lib/after-response'
 import { handleApiError, rateLimitExceeded, validationError } from '@/lib/api-utils'
 import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
@@ -12,6 +13,7 @@ import {
   sendPasswordResetEmail,
   TOKEN_EXPIRY,
 } from '@/lib/email'
+import { logger } from '@/lib/logger'
 import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
 
 const forgotPasswordSchema = z.object({
@@ -23,7 +25,9 @@ const forgotPasswordSchema = z.object({
  * Request a password reset email
  *
  * Security considerations:
- * - Same response regardless of whether email exists (prevents enumeration)
+ * - Same response regardless of whether email exists (prevents enumeration),
+ *   and the mail is sent after it: a slow or failing mail server must not make
+ *   the answer for an existing account late or different
  * - Rate limited per email address to prevent abuse
  * - Tokens are hashed before storage
  * - Old tokens for the same user are invalidated
@@ -104,10 +108,20 @@ export async function POST(request: Request) {
       const appUrl = getAppUrl()
       const resetUrl = `${appUrl}/reset-password?token=${token}`
 
-      await sendPasswordResetEmail(user.email, {
-        resetUrl,
-        userName: user.name || undefined,
-        expiresInMinutes: Math.round(TOKEN_EXPIRY.PASSWORD_RESET / (60 * 1000)),
+      const { email: address, name } = user
+      afterResponse(async () => {
+        try {
+          await sendPasswordResetEmail(address, {
+            resetUrl,
+            userName: name || undefined,
+            expiresInMinutes: Math.round(TOKEN_EXPIRY.PASSWORD_RESET / (60 * 1000)),
+          })
+        } catch (error) {
+          logger.error(
+            'Failed to send a password reset email',
+            error instanceof Error ? error : undefined,
+          )
+        }
       })
     }
 

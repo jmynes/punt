@@ -49,7 +49,6 @@ const UpdateSettingsSchema = z.object({
   emailPasswordReset: z.boolean().optional(),
   emailWelcome: z.boolean().optional(),
   emailVerification: z.boolean().optional(),
-  emailInvitations: z.boolean().optional(),
 
   // Repository configuration
   canonicalRepoUrl: z.string().regex(urlRegex, 'Invalid URL format').max(500).optional().nullable(),
@@ -228,9 +227,6 @@ export async function PATCH(request: Request) {
     }
     if (updates.emailVerification !== undefined) {
       updateData.emailVerification = updates.emailVerification
-    }
-    if (updates.emailInvitations !== undefined) {
-      updateData.emailInvitations = updates.emailInvitations
     }
 
     // Repository configuration

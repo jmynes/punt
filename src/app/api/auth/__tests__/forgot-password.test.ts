@@ -79,6 +79,41 @@ describe('Forgot Password API - Email Enumeration Prevention', () => {
     )
   })
 
+  const accountAnswer = async () => {
+    mockDb.user.findFirst.mockResolvedValue({ id: 'u', name: 'Ada', email: 'ada@example.com' })
+    const response = await POST(createRequest({ email: 'ada@example.com' }))
+    return { status: response.status, body: await response.json() }
+  }
+  const noAccountAnswer = async () => {
+    mockDb.user.findFirst.mockResolvedValue(null)
+    const response = await POST(createRequest({ email: 'nobody@example.com' }))
+    return { status: response.status, body: await response.json() }
+  }
+
+  it('answers the same when the mail server fails, and does not name the cause', async () => {
+    const expected = await noAccountAnswer()
+
+    mockSendEmail.mockResolvedValueOnce({
+      success: false,
+      error: 'Connection refused: ...',
+      cause: 'connection_refused',
+    })
+    expect(await accountAnswer()).toEqual(expected)
+
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mockSendEmail.mockRejectedValueOnce(new Error('template broke'))
+    expect(await accountAnswer()).toEqual(expected)
+    await vi.waitFor(() => expect(String(logged.mock.calls[0][0])).toContain('template broke'))
+    expect(String(logged.mock.calls[0][0])).not.toContain('ada@example.com')
+    logged.mockRestore()
+  })
+
+  it('does not wait for the mail server: the time would tell that the account exists', async () => {
+    mockSendEmail.mockReturnValueOnce(new Promise(() => {}))
+    expect((await accountAnswer()).status).toBe(200)
+    expect(mockSendEmail).toHaveBeenCalledTimes(1)
+  })
+
   it('should only send email when user exists', async () => {
     // Test with existing user
     mockDb.user.findFirst.mockResolvedValue({

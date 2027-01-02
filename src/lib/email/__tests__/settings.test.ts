@@ -28,7 +28,6 @@ function settings(overrides: Record<string, unknown> = {}) {
     emailPasswordReset: true,
     emailWelcome: false,
     emailVerification: false,
-    emailInvitations: true,
     ...overrides,
   }
 }
@@ -75,11 +74,10 @@ describe('isEmailFeatureEnabled', () => {
 
   it('reflects the per-feature flags', async () => {
     mockFindUnique.mockResolvedValue(
-      settings({ emailPasswordReset: true, emailWelcome: false, emailInvitations: true }) as never,
+      settings({ emailPasswordReset: true, emailWelcome: false }) as never,
     )
     expect(await isEmailFeatureEnabled('passwordReset')).toBe(true)
     expect(await isEmailFeatureEnabled('welcome')).toBe(false)
-    expect(await isEmailFeatureEnabled('invitations')).toBe(true)
     expect(await isEmailFeatureEnabled('verification')).toBe(false)
   })
 })
@@ -88,12 +86,14 @@ describe('environment helpers', () => {
   afterEach(() => vi.unstubAllEnvs())
 
   it('getAppUrl combines base URL and basePath', () => {
+    vi.stubEnv('AUTH_URL', '')
     vi.stubEnv('NEXTAUTH_URL', 'https://app.example.com')
     vi.stubEnv('NEXT_PUBLIC_BASE_PATH', '/punt')
     expect(getAppUrl()).toBe('https://app.example.com/punt')
   })
 
   it('getAppUrl falls back to localhost', () => {
+    vi.stubEnv('AUTH_URL', '')
     vi.stubEnv('NEXTAUTH_URL', '')
     vi.stubEnv('NEXT_PUBLIC_APP_URL', '')
     vi.stubEnv('NEXT_PUBLIC_BASE_PATH', '')

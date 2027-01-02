@@ -28,7 +28,6 @@ function settings(overrides: Partial<EmailSettings> = {}): EmailSettings {
     emailPasswordReset: true,
     emailWelcome: false,
     emailVerification: false,
-    emailInvitations: true,
     ...overrides,
   }
 }
@@ -53,27 +52,37 @@ describe('ResendProvider configuration', () => {
 })
 
 describe('ResendProvider.send', () => {
-  it('sends and returns true on success', async () => {
+  it('sends and reports success', async () => {
     send.mockResolvedValue({ data: { id: 'rid-1' }, error: null })
     const result = await new ResendProvider(settings()).send(message)
-    expect(result).toBe(true)
+    expect(result).toEqual({ success: true })
     expect(send).toHaveBeenCalledWith(
       expect.objectContaining({ to: ['a@b.com'], from: '"Sender" <from@x.com>' }),
+      expect.objectContaining({ signal: expect.anything() }),
     )
   })
 
-  it('returns false when the client is not configured', async () => {
+  it('reports a failure when the client is not configured', async () => {
     vi.stubEnv('EMAIL_RESEND_API_KEY', '')
-    expect(await new ResendProvider(settings()).send(message)).toBe(false)
+    expect(await new ResendProvider(settings()).send(message)).toEqual({
+      success: false,
+      error: 'other',
+    })
   })
 
-  it('returns false when the Resend API returns an error', async () => {
+  it('reports a failure when the Resend API returns an error', async () => {
     send.mockResolvedValue({ data: null, error: { message: 'rejected' } })
-    expect(await new ResendProvider(settings()).send(message)).toBe(false)
+    expect(await new ResendProvider(settings()).send(message)).toEqual({
+      success: false,
+      error: 'other',
+    })
   })
 
-  it('returns false when send throws', async () => {
+  it('reports a failure when send throws', async () => {
     send.mockRejectedValue(new Error('network'))
-    expect(await new ResendProvider(settings()).send(message)).toBe(false)
+    expect(await new ResendProvider(settings()).send(message)).toEqual({
+      success: false,
+      error: 'other',
+    })
   })
 })

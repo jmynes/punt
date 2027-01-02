@@ -2,6 +2,7 @@
  * Email settings helper for fetching email configuration from database.
  */
 
+import { getPublicUrl } from '@/lib/public-url'
 import { getOrCreateSystemSettingsRow } from '@/lib/system-settings'
 import type { EmailProviderType, EmailSettings } from './types'
 
@@ -18,7 +19,6 @@ const DEFAULT_EMAIL_SETTINGS: EmailSettings = {
   emailPasswordReset: true,
   emailWelcome: false,
   emailVerification: false,
-  emailInvitations: true,
 }
 
 /**
@@ -51,7 +51,6 @@ export async function getEmailSettings(): Promise<EmailSettings> {
     emailPasswordReset: settings.emailPasswordReset,
     emailWelcome: settings.emailWelcome,
     emailVerification: settings.emailVerification,
-    emailInvitations: settings.emailInvitations,
   }
 }
 
@@ -67,7 +66,7 @@ export async function isEmailEnabled(): Promise<boolean> {
  * Check if a specific email feature is enabled
  */
 export async function isEmailFeatureEnabled(
-  feature: 'passwordReset' | 'welcome' | 'verification' | 'invitations',
+  feature: 'passwordReset' | 'welcome' | 'verification',
 ): Promise<boolean> {
   const settings = await getEmailSettings()
 
@@ -82,8 +81,6 @@ export async function isEmailFeatureEnabled(
       return settings.emailWelcome
     case 'verification':
       return settings.emailVerification
-    case 'invitations':
-      return settings.emailInvitations
     default:
       return false
   }
@@ -93,10 +90,7 @@ export async function isEmailFeatureEnabled(
  * Get the application URL from environment, including basePath if configured
  */
 export function getAppUrl(): string {
-  const baseUrl =
-    process.env.NEXTAUTH_URL || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
-  const basePath = process.env.NEXT_PUBLIC_BASE_PATH || ''
-  return `${baseUrl}${basePath}`
+  return getPublicUrl()
 }
 
 /**

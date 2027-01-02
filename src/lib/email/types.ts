@@ -1,3 +1,5 @@
+import type { EmailFailureCause } from './failure'
+
 /**
  * Email message structure for sending
  */
@@ -9,15 +11,18 @@ export interface EmailMessage {
   replyTo?: string
 }
 
+/** What a provider answers: sent, or the cause it was not. */
+export type ProviderResult = { success: true } | { success: false; error: EmailFailureCause }
+
 /**
  * Email provider interface - all providers must implement this
  */
 export interface EmailProvider {
   /**
-   * Send an email
-   * @returns true if sent successfully, false otherwise
+   * Send an email. A provider never throws: it logs what went wrong and
+   * names the cause.
    */
-  send(message: EmailMessage): Promise<boolean>
+  send(message: EmailMessage): Promise<ProviderResult>
 
   /**
    * Check if the provider is properly configured
@@ -106,16 +111,17 @@ export interface EmailSettings {
   emailPasswordReset: boolean
   emailWelcome: boolean
   emailVerification: boolean
-  emailInvitations: boolean
 }
 
 /**
- * Result of sending an email
+ * Result of sending an email. `error` and `cause` are for system admins (the
+ * test email); any other route answers the same whether mail was sent or not.
  */
 export interface SendEmailResult {
   success: boolean
   error?: string
-  messageId?: string
+  /** Set when a provider tried to send and failed */
+  cause?: EmailFailureCause
 }
 
 /**

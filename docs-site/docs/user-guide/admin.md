@@ -132,9 +132,9 @@ Configure file upload limits:
 
 | Setting | Description | Default |
 |---------|-------------|---------|
-| **Max Image Size** | Maximum size for image uploads | 5 MB |
-| **Max Video Size** | Maximum size for video uploads | 50 MB |
-| **Max Document Size** | Maximum size for document uploads | 10 MB |
+| **Max Image Size** | Maximum size for image uploads | 10 MB |
+| **Max Video Size** | Maximum size for video uploads | 100 MB |
+| **Max Document Size** | Maximum size for document uploads | 25 MB |
 | **Max Attachments** | Maximum attachments per ticket | 20 |
 
 ### Allowed File Types
@@ -163,6 +163,25 @@ Control which file types can be uploaded:
 :::note
 SVG files are blocked for security reasons (potential XSS via embedded scripts).
 :::
+
+### Email
+
+**Admin > System Settings > Email** chooses how PUNT sends password reset and verification emails: through your own mail server (SMTP) or the Resend API. The SMTP password and the Resend API key are read from the environment (`EMAIL_SMTP_PASSWORD`, `EMAIL_RESEND_API_KEY`). Links in emails use the [public URL of the deployment](/deployment/overview#public-url).
+
+**Send Test** sends a message with the saved settings. When it fails, the page names the cause:
+
+| Message | What to check |
+|---------|---------------|
+| Connection refused | Host and port |
+| Host not found | Spelling of the host, DNS on the server |
+| Authentication failed | Username, `EMAIL_SMTP_PASSWORD` or `EMAIL_RESEND_API_KEY` |
+| Certificate not trusted | The mail server's certificate is self-signed, expired or for another name. For a private CA set `NODE_EXTRA_CA_CERTS` |
+| No encrypted connection | **Use TLS/SSL** is for port 465. Switch it off for 587 and 25, where the connection is encrypted after it is opened, if the server offers it |
+| Timed out | A firewall, a wrong port, or **Use TLS/SSL** switched off for port 465 |
+| Sender refused | The From address: the server or your Resend account does not allow it |
+| Could not be sent | Anything else: see the server log |
+
+The server log has what the mail server answered, without passwords, email addresses or the links in the message.
 
 ## Database Operations
 

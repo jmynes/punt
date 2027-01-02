@@ -10,8 +10,35 @@ interface LogEntry {
   label?: string
 }
 
+/** JSON for the log: an Error shows its message (plain JSON makes it `{}`), and nothing throws. */
+function formatData(data: unknown): string {
+  try {
+    return JSON.stringify(
+      data,
+      (_key, value) => {
+        if (value instanceof Error) {
+          const { name, message, stack, cause } = value
+          return { ...value, name, message, stack, cause }
+        }
+        return typeof value === 'bigint' ? String(value) : value
+      },
+      2,
+    )
+  } catch {
+    return String(data)
+  }
+}
+
+/**
+ * Warnings and errors are always written, in production too: they end up in
+ * the server log. So never pass them a secret or personal data (an address, a
+ * name, the name of an uploaded file). Everything below that is for
+ * development only.
+ */
 class Logger {
-  private isEnabled(): boolean {
+  private isEnabled(level: LogLevel): boolean {
+    if (level === 'warn' || level === 'error') return true
+
     // Disable in production builds
     if (process.env.NODE_ENV === 'production') {
       return false
@@ -43,14 +70,14 @@ class Logger {
     }
 
     if (data) {
-      logMessage += `\nData: ${JSON.stringify(data, null, 2)}`
+      logMessage += `\nData: ${formatData(data)}`
     }
 
     return logMessage
   }
 
   private log(level: LogLevel, message: string, data?: unknown, error?: Error): void {
-    if (!this.isEnabled()) {
+    if (!this.isEnabled(level)) {
       return
     }
 
@@ -100,7 +127,7 @@ class Logger {
   }
 
   performance(label: string, duration: number, data?: unknown): void {
-    if (!this.isEnabled()) {
+    if (!this.isEnabled('performance')) {
       return
     }
 
