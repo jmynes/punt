@@ -3,6 +3,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { activityKeys } from '@/hooks/queries/use-activity'
+import { invalidateTicketComments } from '@/hooks/queries/use-comments'
 import { roleKeys } from '@/hooks/queries/use-roles'
 import { sprintKeys } from '@/hooks/queries/use-sprints'
 import { columnKeys, labelKeys, ticketKeys } from '@/hooks/queries/use-tickets'
@@ -113,6 +114,11 @@ export function useRealtime(projectId: string, enabled = true): RealtimeStatus {
           // Skip ticket data refetch for same-tab events (optimistically updated)
           if (!isSameTab) {
             queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(projectId) })
+            // A comment added, edited or deleted is announced as an update of
+            // its ticket. Only the comments on screen are fetched again.
+            if (data.type !== 'ticket.deleted' && 'ticketId' in data && data.ticketId) {
+              invalidateTicketComments(queryClient, data.ticketId)
+            }
           }
           // Always invalidate activity timeline - it's created server-side
           if ('ticketId' in data && data.ticketId) {

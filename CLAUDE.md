@@ -25,7 +25,7 @@ pnpm db:studio        # Visual database browser
 # Testing
 pnpm test             # Run tests once
 pnpm test:watch       # Watch mode
-pnpm test -- src/stores/__tests__/board-store.test.ts  # Run single test file
+pnpm test src/stores/__tests__/board-store.test.ts     # Run single test file (no "--" before it: that runs the whole suite)
 
 # Linting (Biome) - enforced via pre-commit hooks
 pnpm lint             # Check for issues
@@ -104,7 +104,7 @@ All data operations go through the `DataProvider` interface, which abstracts whe
 - Every route that confirms a password calls `requireReauth()`; none carries its own copy of the check. API-key clients have no browser session and so no grant: they send the password with the request (the MCP `delete_project` tool takes `confirmPassword`, which the agent asks the user for).
 - A test that mocks `@/lib/rate-limit` uses `mockRateLimitModule()` from `src/__tests__/utils/rate-limit-mock.ts`: its results carry `refund`, which `requireReauth()` calls after a right password.
 
-**Protected routes:** All routes except `/api/auth/*`, `/api/branding`, `/api/webhooks/*`, the auth pages (`/login`, `/register`, `/forgot-password`, `/reset-password`, `/verify-email`, `/setup`) and `/invite/*`. For an unauthenticated request the proxy redirects a page to `/login?callbackUrl={path}` and answers an `/api/*` request with `401 {"error":"Unauthorized"}` (never a redirect). API requests carrying `X-MCP-API-Key` or `X-API-Key` pass the proxy; the route handler validates the key. The proxy only checks that the session cookie decodes: route handlers do the real check with `requireAuth()`. `/uploads/*` is outside the proxy's matcher: its route handler authenticates each request itself (see "Upload access").
+**Protected routes:** All routes except `/api/auth/*`, `/api/branding`, `/api/webhooks/*`, the auth pages (`/login`, `/register`, `/forgot-password`, `/reset-password`, `/verify-email`, `/setup`) and `/invite/*`. For an unauthenticated request the proxy redirects a page to `/login?callbackUrl={path}` and answers an `/api/*` request with `401 {"error":"Unauthorized"}` (never a redirect). API requests carrying `X-MCP-API-Key` or `X-API-Key` pass the proxy; the route handler validates the key. The proxy only checks that the session cookie decodes: route handlers do the real check with `requireAuth()`. A signed-in user is redirected from the auth pages to `/`, except from the links sent by email, `/verify-email?token=` and `/reset-password?token=`: the token names the account, whoever is signed in. `/uploads/*` is outside the proxy's matcher: its route handler authenticates each request itself (see "Upload access").
 
 **Client hooks** (`src/hooks/use-current-user.ts`):
 - `useCurrentUser()` - Returns `UserSummary | null`
@@ -159,7 +159,7 @@ Routes follow RESTful conventions in `src/app/api/`. Key categories:
 Events are broadcast via Server-Sent Events for multi-tab/multi-user sync.
 
 **Event types:**
-- `ticket.created`, `ticket.updated`, `ticket.moved`, `ticket.deleted`
+- `ticket.created`, `ticket.updated`, `ticket.moved`, `ticket.deleted`. Adding, editing or deleting a comment is a `ticket.updated`; a client refetches the comments of the ticket the event names, if they are on screen (`invalidateTicketComments()`: matched by ticket id, because the drawer's query key holds the project key and the event the id)
 - `ticket.link.created`, `ticket.link.deleted` - Ticket relationship changes
 - `label.created`, `label.updated`, `label.deleted` - All but `label.created` also refetch tickets (every ticket embeds its labels)
 - `sprint.created`, `sprint.updated`, `sprint.started`, `sprint.completed`, `sprint.reopened`, `sprint.deleted` - All but `sprint.created` also refetch tickets (tickets move between sprints server-side and embed their sprint's name/status)
@@ -167,7 +167,7 @@ Events are broadcast via Server-Sent Events for multi-tab/multi-user sync.
 - `project.created`, `project.updated`, `project.deleted`
 - `role.created`, `role.updated`, `role.deleted`, `role.reordered` - Role changes. Sent on the project stream (role list) and on the user stream, where every tab refetches the current user's own permissions in that project
 - `member.added`, `member.removed`, `member.role.updated`, `member.overrides.updated` - Project membership changes (`member.overrides.updated`: per-member permission overrides). When the target is the current user, their own permissions and project list are refetched; a removed member is redirected off the project pages
-- `user.updated` - `isActive: false` or `sessionInvalidated` for the current user signs that tab out; `isSystemAdmin` for the current user refreshes the session, project list and permissions
+- `user.updated` - Without `changes`: the user's email address was changed or verified (their tabs refresh the session and the verification banner). `isActive: false` or `sessionInvalidated` for the current user signs that tab out; `isSystemAdmin` for the current user refreshes the session, project list and permissions
 - `branding.updated` - Logo/app name changes
 - `database.wiped` - Full database wipe or import (forces sign out on all tabs)
 - `database.projects.wiped` - All projects wiped (invalidates all queries)
@@ -244,7 +244,7 @@ See `src/lib/prisma-selects.ts` for shared select clauses and `transformTicket()
 
 ### Component Patterns
 
-- **Board**: dnd-kit Kanban with multi-select drag. See `src/components/board/`
+- **Board**: dnd-kit Kanban with multi-select drag. See `src/components/board/`. A column component gets the tickets the sprint and the filters let through (`column.tickets`); an action on the column itself uses all of them (`allColumns`, the board store). Deleting a column names and moves them all; `DELETE .../columns/[columnId]` answers with the ids it moved (`movedTicketIds`, kept in the undo entry) or, without a target, with `400 { error, ticketCount }`, on which the dialog fetches the board and asks for the target
 - **Table**: Unified `TicketTable` shared by backlog/sprints with selection, keyboard nav, drag-and-drop. See `src/components/table/`
 - **Tickets**: `TicketForm` with comprehensive fields, ticket links. See `src/components/tickets/`
 - **Permissions**: `RolesTab` with drag-and-drop ordering, `RoleEditorPanel`. See `src/components/projects/permissions/`

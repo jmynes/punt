@@ -4,6 +4,7 @@ import { type QueryClient, useQueryClient } from '@tanstack/react-query'
 import { useSession } from 'next-auth/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { brandingKeys } from '@/hooks/queries/use-branding'
+import { emailVerificationKeys } from '@/hooks/queries/use-email-verification'
 import { availableUserKeys, memberKeys } from '@/hooks/queries/use-members'
 import { projectKeys } from '@/hooks/queries/use-projects'
 import { ticketKeys } from '@/hooks/queries/use-tickets'
@@ -192,6 +193,14 @@ export function useRealtimeUsers(enabled = true): RealtimeStatus {
           // in another tab or by an admin). Somebody else's are not in it.
           if ((isOwn && profileChanged) || ownAdminFlagChanged) {
             updateSession()
+          }
+
+          // No `changes`: the current user's email address was changed or
+          // verified. The session holds the address, the banner asks for the
+          // verification.
+          if (isOwn && !data.changes) {
+            updateSession()
+            queryClient.invalidateQueries({ queryKey: emailVerificationKeys.status })
           }
 
           // A promotion also adds the user to every project, and each project's

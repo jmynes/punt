@@ -201,6 +201,33 @@ describe('proxy and the session cookie', () => {
     expect(sessionCookiesSet(response)).toEqual([])
   })
 
+  describe('the links that arrive by email (PUNT-501)', () => {
+    const links = ['/verify-email?token=abc123', '/reset-password?token=abc123']
+
+    it.each(links)('%s opens for a signed-in user', async (path) => {
+      expect(passedThrough(await proxy(signedIn(path, await sessionCookie())))).toBe(true)
+    })
+
+    it.each(links)('%s opens without a session', async (path) => {
+      expect(passedThrough(await proxy(request(path)))).toBe(true)
+    })
+
+    it.each([
+      '/verify-email',
+      '/verify-email?token=',
+      '/reset-password',
+      '/login?token=abc123',
+      '/register?token=abc123',
+      '/forgot-password?token=abc123',
+      '/setup?token=abc123',
+    ])('%s sends a signed-in user to the dashboard, without the query', async (path) => {
+      const response = await proxy(signedIn(path, await sessionCookie()))
+
+      expect(response.status).toBe(302)
+      expect(response.headers.get('location')).toBe('http://localhost:3000/')
+    })
+  })
+
   it('still clears a cookie that does not decode', async () => {
     const response = await proxy(signedIn('/projects/PUNT/board', `${SESSION_COOKIE}=not-a-token`))
 

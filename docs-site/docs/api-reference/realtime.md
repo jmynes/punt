@@ -76,7 +76,7 @@ Events are sent as JSON with the following structure:
 | Event | Description | Data |
 |-------|-------------|------|
 | `ticket.created` | New ticket created | Full ticket object |
-| `ticket.updated` | Ticket fields changed | Ticket with changed fields |
+| `ticket.updated` | Ticket fields changed, or a comment on it was added, edited or deleted | Ticket with changed fields |
 | `ticket.moved` | Ticket moved between columns | Ticket with new columnId, order |
 | `ticket.deleted` | Ticket deleted | `{ id: string }` |
 

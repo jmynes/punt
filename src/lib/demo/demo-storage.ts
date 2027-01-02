@@ -6,6 +6,7 @@
  */
 
 import { resolveSprintName } from '@/lib/sprint-utils'
+import { applyPlacements, sortByRank } from '@/lib/ticket-order'
 import type {
   ColumnWithTickets,
   IssueType,
@@ -329,13 +330,31 @@ class DemoStorage {
     return columns[index]
   }
 
-  deleteColumn(projectId: string, columnId: string): void {
+  /**
+   * Delete a column. Its tickets go to the bottom of `moveTicketsTo`, in the
+   * order they had, by the rule the server uses.
+   *
+   * @returns the ids of the tickets it moved
+   */
+  deleteColumn(projectId: string, columnId: string, moveTicketsTo?: string): string[] {
+    const tickets = this.getTickets(projectId)
+    const leaving = sortByRank(tickets.filter((t) => t.columnId === columnId)).map((t) => t.id)
+    if (moveTicketsTo && leaving.length > 0) {
+      const placed = applyPlacements(tickets, [{ ticketIds: leaving, columnId: moveTicketsTo }])
+      const places = new Map(placed.map(({ id, columnId, order }) => [id, { columnId, order }]))
+      localStorage.setItem(
+        KEYS.tickets(projectId),
+        JSON.stringify(tickets.map((t) => ({ ...t, ...places.get(t.id) }))),
+      )
+    }
+
     const columns = this.getColumns(projectId).filter((c) => c.id !== columnId)
     // Reorder remaining columns
     for (let i = 0; i < columns.length; i++) {
       columns[i].order = i
     }
     localStorage.setItem(KEYS.columns(projectId), JSON.stringify(columns))
+    return moveTicketsTo ? leaving : []
   }
 
   reorderColumns(projectId: string, columnIds: string[]): void {

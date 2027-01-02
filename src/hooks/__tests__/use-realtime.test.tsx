@@ -1,10 +1,11 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeEventSource } from '@/__tests__/utils/fake-event-source'
 import { createMockTicket } from '@/__tests__/utils/mocks'
 import { activityKeys } from '@/hooks/queries/use-activity'
+import { commentKeys } from '@/hooks/queries/use-comments'
 import { roleKeys } from '@/hooks/queries/use-roles'
 import { sprintKeys } from '@/hooks/queries/use-sprints'
 import {
@@ -184,7 +185,45 @@ describe('useRealtime', () => {
         source.emit({ type: 'ticket.moved', projectId: P, ticketId: 't1', tabId: OTHER_TAB }),
       )
 
-      expect(invalidated()).toEqual([ticketKeys.byProject(P), activityKeys.forTicket(P, 't1')])
+      expect(invalidated()).toEqual([
+        ticketKeys.byProject(P),
+        commentKeys.all, // narrowed to the ticket: see the next test
+        activityKeys.forTicket(P, 't1'),
+      ])
+    })
+
+    // Adding, editing and deleting a comment are all announced as
+    // ticket.updated. An agent's request names no tab.
+    it.each([OTHER_TAB, undefined])(
+      "another user's comment (tab %s) refetches the comments of that ticket only",
+      async (tabId) => {
+        const fetched: string[] = []
+        const { source } = connect()
+        for (const ticketId of ['t1', 't2']) {
+          // The drawer names the project by its key, the event by its id
+          const queryKey = commentKeys.forTicket('PUNT', ticketId)
+          const queryFn = async () => {
+            fetched.push(ticketId)
+            return []
+          }
+          renderHook(() => useQuery({ queryKey, queryFn }), { wrapper: Wrapper })
+        }
+        await waitFor(() => expect(fetched).toEqual(['t1', 't2']))
+
+        act(() => source.emit({ type: 'ticket.updated', projectId: P, ticketId: 't1', tabId }))
+
+        await waitFor(() => expect(fetched).toEqual(['t1', 't2', 't1']))
+      },
+    )
+
+    it('a deleted ticket has no comments to fetch', () => {
+      const { source, invalidated } = connect()
+
+      act(() =>
+        source.emit({ type: 'ticket.deleted', projectId: P, ticketId: 't1', tabId: OTHER_TAB }),
+      )
+
+      expect(invalidated()).not.toContainEqual(commentKeys.all)
     })
 
     it('a ticket event from this tab only refreshes the activity timeline', () => {

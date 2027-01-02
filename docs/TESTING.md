@@ -38,6 +38,9 @@ src/
 # Run all tests once
 pnpm test
 
+# Run one test file (no "--" before it: that runs the whole suite)
+pnpm test src/stores/__tests__/board-store.test.ts
+
 # Watch mode (re-runs on file changes)
 pnpm test:watch
 

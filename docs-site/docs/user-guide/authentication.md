@@ -25,6 +25,8 @@ New users can register at `/register` with the following requirements:
 - Optional but recommended for password recovery
 - Must be unique if provided
 
+When email verification is switched on, PUNT sends a link to confirm the address. The link works whether or not you are signed in. So does the link for resetting a forgotten password; the page names the account it is for, and the reset signs that account out everywhere.
+
 ## Login
 
 Users can log in at `/login` using either:

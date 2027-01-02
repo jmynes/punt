@@ -11,6 +11,7 @@ import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentList } from '@/components/admin/agent-list'
+import { ColumnMenu } from '@/components/board/column-menu'
 import { ProfileTab } from '@/components/profile/profile-tab'
 import { ReauthDialog } from '@/components/profile/reauth-dialog'
 import { SecurityTab } from '@/components/profile/security-tab'
@@ -26,11 +27,15 @@ import {
 } from '@/hooks/queries/use-members'
 import { useProjectDetail } from '@/hooks/queries/use-projects'
 import { useTicketsByProject } from '@/hooks/queries/use-tickets'
+import { redoColumnDelete, undoColumnDelete } from '@/lib/actions/column-undo'
 import { applyAdminAction } from '@/lib/admin-undo'
 import { getDataProvider } from '@/lib/data-provider'
 import { demoStorage } from '@/lib/demo'
+import { useBoardStore } from '@/stores/board-store'
+import { useUndoStore } from '@/stores/undo-store'
 
-vi.mock('@/lib/toast', () => ({
+vi.mock('@/lib/toast', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/toast')>()),
   showToast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }))
 
@@ -94,6 +99,76 @@ describe('board load', () => {
 
   it('reads the upload limits from the browser', async () => {
     expect(await answer(() => useUploadConfig())).toMatchObject({ maxAttachmentsPerTicket: 20 })
+  })
+})
+
+/** A column's menu on a board whose filters hide every card. */
+function MenuOfEmptyLookingColumn({ columnId }: { columnId: string }) {
+  const { getColumns } = useBoardStore()
+  const all = getColumns(PROJECT)
+  const own = all.find((c) => c.id === columnId)
+  return own ? (
+    <ColumnMenu
+      column={{ ...own, tickets: [] }}
+      projectId={PROJECT}
+      projectKey={KEY}
+      allColumns={all}
+    />
+  ) : null
+}
+
+describe('deleting a column', () => {
+  const columns = () => demoStorage.getColumnsWithTickets(PROJECT)
+  const held = (id: string) =>
+    columns()
+      .find((c) => c.id === id)
+      ?.tickets.map((t) => t.id)
+
+  it('moves every ticket, hidden or not, and undo and redo are stored too', async () => {
+    const before = columns()
+    const [target, doomed] = before
+    const ids = doomed.tickets.map((t) => t.id)
+    expect(ids.length).toBeGreaterThan(1)
+    useBoardStore.setState({ projects: { [PROJECT]: before }, _hasHydrated: true })
+    useUndoStore.setState({ undoStack: [], redoStack: [], isProcessing: false })
+
+    // Radix asks for it; jsdom does not have it
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    const user = userEvent.setup()
+    render(<MenuOfEmptyLookingColumn columnId={doomed.id} />, { wrapper })
+    await user.click(screen.getByRole('button'))
+    await user.click(await screen.findByRole('menuitem', { name: 'Delete column' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog.textContent).toContain(`${ids.length} tickets`)
+    await user.click(screen.getByRole('button', { name: 'Delete column' }))
+
+    await waitFor(() => expect(useUndoStore.getState().undoStack).toHaveLength(1))
+    expect(columns().some((c) => c.id === doomed.id)).toBe(false)
+    const merged = [...target.tickets.map((t) => t.id), ...ids]
+    expect(held(target.id)).toEqual(merged)
+
+    const undo = useUndoStore.getState().popUndo()
+    if (!undo) throw new Error('nothing to undo')
+    expect(await undoColumnDelete(undo, client)).toBe(true)
+    const restored = columns()[1]
+    expect(columns().map((c) => c.name)).toEqual(before.map((c) => c.name))
+    expect(restored.tickets.map((t) => t.id)).toEqual(ids)
+    expect(held(target.id)).toEqual(target.tickets.map((t) => t.id))
+    // The board shows what is stored
+    expect(useBoardStore.getState().getColumns(PROJECT)).toEqual(columns())
+
+    const redo = useUndoStore.getState().popRedo()
+    if (!redo) throw new Error('nothing to redo')
+    expect(await redoColumnDelete(redo, client)).toBe(true)
+    expect(columns()).toHaveLength(before.length - 1)
+    expect(held(target.id)).toEqual(merged)
   })
 })
 

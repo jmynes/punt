@@ -25,8 +25,11 @@ vi.mock('@/lib/email', () => ({
   isTokenExpired: vi.fn().mockReturnValue(false),
 }))
 
+vi.mock('@/lib/events', () => ({ projectEvents: { emitUserEvent: vi.fn() } }))
+
 import { db } from '@/lib/db'
 import { isTokenExpired } from '@/lib/email'
+import { projectEvents } from '@/lib/events'
 import { consumeRateLimit } from '@/lib/rate-limit'
 
 // biome-ignore lint/suspicious/noExplicitAny: partial mock for testing
@@ -166,6 +169,10 @@ describe('Verify Email API - Email Verification (POST)', () => {
 
     expect(response.status).toBe(200)
     expect(data.message).toBe('Email verified successfully')
+    // The user's open tabs stop asking for it
+    expect(projectEvents.emitUserEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'user.updated', userId: 'user-1' }),
+    )
   })
 
   it('should update email when different', async () => {
@@ -201,6 +208,7 @@ describe('Verify Email API - Email Verification (POST)', () => {
 
     expect(response.status).toBe(400)
     expect(data.error).toBe('Email address is already in use')
+    expect(projectEvents.emitUserEvent).not.toHaveBeenCalled()
   })
 
   it('should be rate limited', async () => {

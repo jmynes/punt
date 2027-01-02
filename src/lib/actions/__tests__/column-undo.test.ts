@@ -319,6 +319,58 @@ describe('a column that was deleted', () => {
     expect(entry.action).toMatchObject({ column: { id: 'review-2' } })
   })
 
+  it('undo brings back the tickets the server moved, also those this tab did not know', async () => {
+    useUndoStore.setState({ undoStack: [], redoStack: [] })
+    useUndoStore
+      .getState()
+      .pushColumnDelete(P, column('review', 1, ['c']), 'todo', false, ['c', 'unknown'])
+    fetchMock.mockResolvedValueOnce(created())
+
+    expect(await undoColumnDelete(pop('undo'), queryClient)).toBe(true)
+
+    expect(requests().slice(2)).toEqual([
+      ['PATCH /api/projects/p1/tickets/c', { columnId: 'review-2' }],
+      ['PATCH /api/projects/p1/tickets/unknown', { columnId: 'review-2' }],
+    ])
+  })
+
+  it('undo brings its colour back, and its tickets as they are now', async () => {
+    useUndoStore.setState({ undoStack: [], redoStack: [] })
+    const deleted = { ...column('review', 1, ['c', 'deleted-since']), color: '#112233' }
+    useUndoStore.getState().pushColumnDelete(P, deleted, 'todo')
+    // c was renamed and moved on after the column was deleted
+    const moved = { ...column('doing', 1, ['b', 'c']) }
+    moved.tickets[1].title = 'Renamed since'
+    useBoardStore.setState({ projects: { [P]: [column('todo', 0, ['a']), moved] } })
+    fetchMock.mockResolvedValueOnce(created())
+
+    expect(await undoColumnDelete(pop('undo'), queryClient)).toBe(true)
+
+    expect(requests()[1][1]).toEqual({ color: '#112233', order: 1 })
+    expect(board()).toEqual({ todo: ['a'], review: ['c'], doing: ['b'] })
+    const restored = useBoardStore.getState().getColumns(P)[1].tickets[0]
+    expect(restored).toMatchObject({ title: 'Renamed since', columnId: 'review-2' })
+  })
+
+  it('redo also moves tickets that came into the column since, and undo brings them back', async () => {
+    fetchMock.mockResolvedValueOnce(created())
+    useUndoStore.setState({ undoStack: [], redoStack: [] })
+    useUndoStore.getState().pushColumnDelete(P, column('review', 1), 'todo')
+    await undoColumnDelete(pop('undo'), queryClient)
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValueOnce(ok({ success: true, movedTicketIds: ['new'] }))
+
+    expect(await redoColumnDelete(pop('redo'), queryClient)).toBe(true)
+    expect(requests()).toEqual([
+      ['DELETE /api/projects/p1/columns/review-2?moveTicketsTo=todo', undefined],
+    ])
+
+    fetchMock.mockClear()
+    fetchMock.mockResolvedValueOnce(created())
+    await undoColumnDelete(pop('undo'), queryClient)
+    expect(requests().at(-1)?.[0]).toBe('PATCH /api/projects/p1/tickets/new')
+  })
+
   it('an undo that fails half-way keeps the entry; the retry goes on with the column it created', async () => {
     fetchMock
       .mockResolvedValueOnce(created())

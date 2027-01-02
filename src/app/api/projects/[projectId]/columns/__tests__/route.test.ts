@@ -154,6 +154,8 @@ describe('column routes emit real-time events', () => {
     expect(placeTickets).toHaveBeenCalledWith(db, 'p1', [
       { ticketIds: ['t-first', 't-second'], columnId: 'col-1' },
     ])
+    // For the undo: also the tickets the board did not know about
+    expect(await res.json()).toEqual({ success: true, movedTicketIds: ['t-first', 't-second'] })
     expect(mEmit).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'column.deleted',
@@ -163,6 +165,16 @@ describe('column routes emit real-time events', () => {
         tabId: 'tab-a',
       }),
     )
+  })
+
+  it('DELETE of a column with tickets and no target says how many there are', async () => {
+    vi.mocked(db.column.findFirst).mockResolvedValue({ ...column, _count: { tickets: 2 } } as never)
+
+    const res = await DELETE(request('/api/projects/PUNT/columns/col-9', 'DELETE'), columnParams)
+
+    expect(res.status).toBe(400)
+    expect(await res.json()).toMatchObject({ ticketCount: 2 })
+    expect(mEmit).not.toHaveBeenCalled()
   })
 
   it('DELETE does not emit when the last column cannot be deleted', async () => {
