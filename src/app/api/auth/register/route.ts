@@ -12,6 +12,7 @@ import {
   sendVerificationEmail,
   TOKEN_EXPIRY,
 } from '@/lib/email'
+import { loggableError } from '@/lib/loggable-error'
 import { hashPassword, validatePasswordStrength } from '@/lib/password'
 import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
 
@@ -137,7 +138,7 @@ export async function POST(request: Request) {
             email,
             expiresInMinutes: Math.round(TOKEN_EXPIRY.EMAIL_VERIFICATION / (60 * 1000)),
           }).catch((err) => {
-            console.error('Failed to send verification email:', err)
+            console.error('Failed to send verification email:', loggableError(err))
           })
         }
       }
@@ -158,7 +159,7 @@ export async function POST(request: Request) {
       throw dbError
     }
   } catch (error) {
-    console.error('Registration error:', error)
+    console.error('Registration error:', loggableError(error))
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
   }
 }

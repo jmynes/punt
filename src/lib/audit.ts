@@ -5,6 +5,7 @@
  */
 
 import { db } from '@/lib/db'
+import { loggableError } from '@/lib/loggable-error'
 
 /** A single field change to log. */
 export interface FieldChange {
@@ -97,7 +98,7 @@ export async function logTicketActivity(
     return entry.id
   } catch (error) {
     // Log but don't throw - audit logging should never block the main operation
-    console.error('Failed to log ticket activity:', error)
+    console.error('Failed to log ticket activity:', loggableError(error))
     return null
   }
 }
@@ -192,7 +193,7 @@ export async function logBatchChanges(
     // Note: createMany doesn't return IDs, but we can delete by groupId
     return { activityIds: [], groupId }
   } catch (error) {
-    console.error('Failed to log batch ticket activities:', error)
+    console.error('Failed to log batch ticket activities:', loggableError(error))
     return { activityIds: [], groupId: null }
   }
 }

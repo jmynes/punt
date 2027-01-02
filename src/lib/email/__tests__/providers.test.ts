@@ -17,7 +17,7 @@ describe('ConsoleProvider', () => {
     const provider = new ConsoleProvider()
     expect(provider.name).toBe('console')
     expect(provider.isConfigured()).toBe(true)
-    expect(await provider.send(message)).toBe(true)
+    expect(await provider.send(message)).toEqual({ success: true })
   })
 
   it('handles an array of recipients and a reply-to', async () => {
@@ -27,7 +27,7 @@ describe('ConsoleProvider', () => {
       to: ['a@b.com', 'c@d.com'],
       replyTo: 'reply@b.com',
     })
-    expect(result).toBe(true)
+    expect(result).toEqual({ success: true })
   })
 })
 
@@ -36,6 +36,6 @@ describe('NoopProvider', () => {
     const provider = new NoopProvider()
     expect(provider.name).toBe('noop')
     expect(provider.isConfigured()).toBe(false)
-    expect(await provider.send(message)).toBe(false)
+    expect(await provider.send(message)).toEqual({ success: false, error: 'other' })
   })
 })

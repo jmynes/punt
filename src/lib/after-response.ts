@@ -12,7 +12,7 @@ import { after } from 'next/server'
  * Outside a request (tests, scripts) there is no response to wait for, and the
  * task runs at once.
  */
-export function afterResponse(task: () => void): void {
+export function afterResponse(task: () => void | Promise<void>): void {
   try {
     after(task)
   } catch {

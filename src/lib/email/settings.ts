@@ -2,6 +2,7 @@
  * Email settings helper for fetching email configuration from database.
  */
 
+import { getPublicUrl } from '@/lib/public-url'
 import { getOrCreateSystemSettingsRow } from '@/lib/system-settings'
 import type { EmailProviderType, EmailSettings } from './types'
 
@@ -16,9 +17,7 @@ const DEFAULT_EMAIL_SETTINGS: EmailSettings = {
   smtpUsername: '',
   smtpSecure: true,
   emailPasswordReset: true,
-  emailWelcome: false,
   emailVerification: false,
-  emailInvitations: true,
 }
 
 /**
@@ -49,41 +48,44 @@ export async function getEmailSettings(): Promise<EmailSettings> {
     smtpUsername: settings.smtpUsername || DEFAULT_EMAIL_SETTINGS.smtpUsername,
     smtpSecure: settings.smtpSecure,
     emailPasswordReset: settings.emailPasswordReset,
-    emailWelcome: settings.emailWelcome,
     emailVerification: settings.emailVerification,
-    emailInvitations: settings.emailInvitations,
   }
+}
+
+/**
+ * True when the settings name a way to send mail. The console provider is one
+ * in development only: in production it sends nothing, so nothing may wait for
+ * a mail from it (a verification link, a password reset).
+ */
+function canSendEmail({ emailEnabled, emailProvider }: EmailSettings): boolean {
+  if (!emailEnabled || emailProvider === 'none') return false
+  return emailProvider !== 'console' || process.env.NODE_ENV !== 'production'
 }
 
 /**
  * Check if email is configured and enabled
  */
 export async function isEmailEnabled(): Promise<boolean> {
-  const settings = await getEmailSettings()
-  return settings.emailEnabled && settings.emailProvider !== 'none'
+  return canSendEmail(await getEmailSettings())
 }
 
 /**
  * Check if a specific email feature is enabled
  */
 export async function isEmailFeatureEnabled(
-  feature: 'passwordReset' | 'welcome' | 'verification' | 'invitations',
+  feature: 'passwordReset' | 'verification',
 ): Promise<boolean> {
   const settings = await getEmailSettings()
 
-  if (!settings.emailEnabled || settings.emailProvider === 'none') {
+  if (!canSendEmail(settings)) {
     return false
   }
 
   switch (feature) {
     case 'passwordReset':
       return settings.emailPasswordReset
-    case 'welcome':
-      return settings.emailWelcome
     case 'verification':
       return settings.emailVerification
-    case 'invitations':
-      return settings.emailInvitations
     default:
       return false
   }
@@ -93,10 +95,7 @@ export async function isEmailFeatureEnabled(
  * Get the application URL from environment, including basePath if configured
  */
 export function getAppUrl(): string {
-  const baseUrl =
-    process.env.NEXTAUTH_URL || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
-  const basePath = process.env.NEXT_PUBLIC_BASE_PATH || ''
-  return `${baseUrl}${basePath}`
+  return getPublicUrl()
 }
 
 /**

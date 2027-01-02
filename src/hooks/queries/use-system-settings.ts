@@ -62,9 +62,7 @@ const DEMO_SYSTEM_SETTINGS: CombinedSystemSettings = {
   smtpUsername: '',
   smtpSecure: true,
   emailPasswordReset: true,
-  emailWelcome: false,
   emailVerification: false,
-  emailInvitations: true,
   // Repository configuration
   canonicalRepoUrl: 'https://github.com/jmynes/punt/',
   repoHostingProvider: 'github',
@@ -140,9 +138,7 @@ export interface UpdateSystemSettingsParams {
   smtpUsername?: string
   smtpSecure?: boolean
   emailPasswordReset?: boolean
-  emailWelcome?: boolean
   emailVerification?: boolean
-  emailInvitations?: boolean
 
   // Repository configuration
   canonicalRepoUrl?: string | null
@@ -340,7 +336,9 @@ export function useDeleteLogo() {
 }
 
 /**
- * Send a test email to verify email configuration
+ * Send a test email to verify email configuration. The form shows `error`, which
+ * names the cause, until the next attempt: no toast, which would be gone before
+ * the setting is corrected.
  */
 export function useSendTestEmail() {
   return useMutation({
@@ -368,9 +366,6 @@ export function useSendTestEmail() {
       if (!isDemoMode() && data.success !== false) {
         showToast.success('Test email sent successfully')
       }
-    },
-    onError: (err) => {
-      showToast.error(err.message)
     },
   })
 }

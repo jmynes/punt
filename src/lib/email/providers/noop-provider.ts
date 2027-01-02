@@ -1,4 +1,4 @@
-import type { EmailMessage, EmailProvider } from '../types'
+import type { EmailMessage, EmailProvider, ProviderResult } from '../types'
 
 /**
  * No-op email provider - silently discards emails
@@ -7,9 +7,9 @@ import type { EmailMessage, EmailProvider } from '../types'
 export class NoopProvider implements EmailProvider {
   readonly name = 'noop'
 
-  async send(_message: EmailMessage): Promise<boolean> {
+  async send(_message: EmailMessage): Promise<ProviderResult> {
     // Silently discard - email not configured
-    return false
+    return { success: false, error: 'other' }
   }
 
   isConfigured(): boolean {

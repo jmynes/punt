@@ -49,15 +49,23 @@ All deployments need certain environment variables:
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `AUTH_TRUST_HOST` | Accept the host name of each request. `pnpm start` signs nobody in without this or `AUTH_URL`. Any value counts, `false` too | not set (`true` after `pnpm run setup`) |
-| `AUTH_URL` | Fixed public URL for sign-in (e.g., `https://punt.example.com`, no path), instead of `AUTH_TRUST_HOST` | not set |
-| `NEXTAUTH_URL` | Public URL for email links. Does not replace `AUTH_TRUST_HOST` or `AUTH_URL` | not set |
+| `AUTH_URL` | Fixed [public URL](#public-url) (e.g., `https://punt.example.com`, no path) for sign-in, instead of `AUTH_TRUST_HOST`, and for email links | not set |
+| `NEXTAUTH_URL` | [Public URL](#public-url) for email links when `AUTH_URL` is not set. Does not replace `AUTH_TRUST_HOST` or `AUTH_URL` | not set |
 | `TRUST_PROXY` | Trust X-Forwarded-For | `false` |
 | `REAUTH_GRANT_TTL_SECONDS` | Seconds one password confirmation covers bulk changes and undo on the admin Users page (max 900) | `300` |
 | `SESSION_ENCRYPTION_SECRET` | Secret that users' chat credentials (Anthropic API key, Claude CLI sign-in, MCP key) are encrypted with. Can be set later; changing or removing it makes users enter them again | `AUTH_SECRET` |
 | `PUNT_API_URL` | Where the [Claude CLI chat provider](../user-guide/admin.md#claude-chat) reaches this server, from the server itself | `http://localhost:3000` |
 | `NEXT_PUBLIC_DEMO_MODE` | Enable demo mode | `false` |
 | `NEXT_PUBLIC_BASE_PATH` | Subpath deployment (e.g., `/punt`) | `` (root) |
-| `NEXT_PUBLIC_APP_URL` | Public URL for email links | `http://localhost:3000` |
+| `NEXT_PUBLIC_APP_URL` | [Public URL](#public-url) for email links when neither of the two above is set | not set |
+| `EMAIL_SMTP_PASSWORD` | Password for the mail server (**Admin > System Settings > Email**) | not set |
+| `EMAIL_RESEND_API_KEY` | API key for [Resend](https://resend.com) | not set |
+
+### Public URL
+
+Links in emails (password reset, email verification) cannot use the address of a request, because the client chooses it. They use the first of `AUTH_URL`, `NEXTAUTH_URL` and `NEXT_PUBLIC_APP_URL` that is set; an empty value counts as not set. Without any of them the links point at `http://localhost:3000`, so set one before you switch email on.
+
+Links use only the scheme, host and port. Leave the path out of `AUTH_URL`: sign-in reads it, and on a subpath a value like `https://example.com/punt/api/auth` breaks it. For a [subpath deployment](/deployment/self-hosted#subpath-deployment) the path comes from `NEXT_PUBLIC_BASE_PATH`.
 
 ### Generating AUTH_SECRET
 
@@ -314,7 +322,7 @@ curl http://localhost:3000/
 
 ### Logs
 
-Application logs are written to stdout. Use your platform's log aggregation:
+Application logs are written to stdout and stderr (warnings and errors). Use your platform's log aggregation:
 
 - **Railway**: Built-in log viewer
 - **Docker**: `docker logs <container>`

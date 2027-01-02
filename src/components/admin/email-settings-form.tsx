@@ -38,9 +38,7 @@ export function EmailSettingsForm() {
   const [smtpUsername, setSmtpUsername] = useState('')
   const [smtpSecure, setSmtpSecure] = useState(true)
   const [emailPasswordReset, setEmailPasswordReset] = useState(true)
-  const [emailWelcome, setEmailWelcome] = useState(false)
   const [emailVerification, setEmailVerification] = useState(false)
-  const [emailInvitations, setEmailInvitations] = useState(true)
   const [testEmailAddress, setTestEmailAddress] = useState('')
 
   // Sync form state when settings are loaded
@@ -55,9 +53,7 @@ export function EmailSettingsForm() {
       setSmtpUsername(settings.smtpUsername)
       setSmtpSecure(settings.smtpSecure)
       setEmailPasswordReset(settings.emailPasswordReset)
-      setEmailWelcome(settings.emailWelcome)
       setEmailVerification(settings.emailVerification)
-      setEmailInvitations(settings.emailInvitations)
     }
   }, [settings])
 
@@ -72,11 +68,11 @@ export function EmailSettingsForm() {
       smtpUsername !== settings.smtpUsername ||
       smtpSecure !== settings.smtpSecure ||
       emailPasswordReset !== settings.emailPasswordReset ||
-      emailWelcome !== settings.emailWelcome ||
-      emailVerification !== settings.emailVerification ||
-      emailInvitations !== settings.emailInvitations)
+      emailVerification !== settings.emailVerification)
 
   const handleSave = () => {
+    // What the last test email said was about the settings before this change
+    sendTestEmail.reset()
     updateSettings.mutate({
       emailEnabled,
       emailProvider,
@@ -87,9 +83,7 @@ export function EmailSettingsForm() {
       smtpUsername,
       smtpSecure,
       emailPasswordReset,
-      emailWelcome,
       emailVerification,
-      emailInvitations,
     })
   }
 
@@ -139,7 +133,7 @@ export function EmailSettingsForm() {
             Email Provider
           </CardTitle>
           <CardDescription className="text-zinc-400">
-            Configure how PUNT sends emails for password resets, notifications, and invitations.
+            Configure how PUNT sends emails for password resets and email verification.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
@@ -193,10 +187,14 @@ export function EmailSettingsForm() {
                     'Use your own mail server. Set SMTP password via EMAIL_SMTP_PASSWORD env var.'}
                   {emailProvider === 'resend' &&
                     'Use Resend API. Set API key via EMAIL_RESEND_API_KEY env var.'}
-                  {emailProvider === 'console' &&
-                    'Logs emails to server console. For development only.'}
                   {emailProvider === 'none' && 'Email functionality is disabled.'}
                 </p>
+                {emailProvider === 'console' && (
+                  <p role="note" className="text-xs text-amber-400">
+                    For development only. A production server sends nothing with this provider and
+                    behaves as if email were switched off.
+                  </p>
+                )}
               </div>
 
               {/* Sender Information */}
@@ -351,21 +349,6 @@ export function EmailSettingsForm() {
 
               <div className="flex items-center justify-between">
                 <div>
-                  <Label htmlFor="emailWelcome" className="text-zinc-300 cursor-pointer">
-                    Welcome Emails
-                  </Label>
-                  <p className="text-xs text-zinc-500">Send welcome emails to new users</p>
-                </div>
-                <Switch
-                  id="emailWelcome"
-                  checked={emailWelcome}
-                  onCheckedChange={(checked) => setEmailWelcome(checked === true)}
-                  className="data-[state=checked]:bg-amber-600"
-                />
-              </div>
-
-              <div className="flex items-center justify-between">
-                <div>
                   <Label htmlFor="emailVerification" className="text-zinc-300 cursor-pointer">
                     Email Verification
                   </Label>
@@ -378,24 +361,6 @@ export function EmailSettingsForm() {
                   checked={emailVerification}
                   onCheckedChange={(checked) => setEmailVerification(checked === true)}
                   className="data-[state=checked]:bg-amber-600"
-                />
-              </div>
-
-              <div className="flex items-center justify-between">
-                <div>
-                  <Label htmlFor="emailInvitations" className="text-zinc-400 cursor-not-allowed">
-                    Project Invitations
-                  </Label>
-                  <p className="text-xs text-zinc-500">
-                    Send project invitation emails (coming soon)
-                  </p>
-                </div>
-                <Switch
-                  id="emailInvitations"
-                  checked={emailInvitations}
-                  onCheckedChange={(checked) => setEmailInvitations(checked === true)}
-                  className="data-[state=checked]:bg-amber-600"
-                  disabled
                 />
               </div>
             </div>
@@ -450,6 +415,15 @@ export function EmailSettingsForm() {
                 )}
               </Button>
             </div>
+            {sendTestEmail.isError && !hasChanges && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 px-3 py-2 rounded-md bg-red-950/30 border border-red-900/50"
+              >
+                <AlertCircle className="h-4 w-4 text-red-400 mt-0.5 flex-shrink-0" />
+                <p className="text-sm text-red-300">{sendTestEmail.error.message}</p>
+              </div>
+            )}
             {hasChanges && (
               <p className="text-xs text-amber-400">
                 Save your changes before sending a test email.

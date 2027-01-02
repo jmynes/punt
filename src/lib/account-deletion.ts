@@ -9,6 +9,7 @@ import { removeAvatarFile } from '@/lib/avatar-file'
 import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import { recordDeletedUser } from '@/lib/deleted-users'
+import { loggableError } from '@/lib/loggable-error'
 import { lockProjectMemberships, OWNER_ROLE } from '@/lib/project-owners'
 import { isLastActiveSystemAdmin, lockActiveSystemAdmins } from '@/lib/system-admins'
 
@@ -258,7 +259,7 @@ export async function deleteUserAccount(
     return result
   } catch (error) {
     if (isForeignKeyError(error)) {
-      console.error('Account deletion blocked by a foreign key:', error)
+      console.error('Account deletion blocked by a foreign key:', loggableError(error))
       return { deleted: false, reason: 'still-referenced' }
     }
     if (isRecordNotFoundError(error) || isUniqueConstraintError(error)) {

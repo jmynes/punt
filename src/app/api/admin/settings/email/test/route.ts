@@ -17,7 +17,9 @@ const TestEmailSchema = z.object({
 /**
  * POST /api/admin/settings/email/test
  * Send a test email to verify email configuration
- * Requires system admin
+ * Requires system admin. A failure names its cause: `error` is a sentence,
+ * `cause` one of `EmailFailureCause`. What the mail server said is in the
+ * server log only.
  */
 export async function POST(request: Request) {
   try {
@@ -49,7 +51,7 @@ export async function POST(request: Request) {
 
     if (!result.success) {
       return NextResponse.json(
-        { error: result.error || 'Failed to send test email' },
+        { error: result.error ?? 'Failed to send test email', cause: result.cause },
         { status: 500 },
       )
     }

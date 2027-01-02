@@ -42,8 +42,7 @@ import {
   nextTicketOrder,
   TICKET_ALLOCATION_TRANSACTION_OPTIONS,
 } from '@/lib/ticket-number'
-import { claimEmbeddedUploads, keepUploads } from '@/lib/upload-access'
-import { extractUploadPaths } from '@/lib/upload-paths'
+import { claimEmbeddedUploads } from '@/lib/upload-access'
 import { type IssueType, type Priority, RESOLUTIONS } from '@/types'
 
 type Tx = Prisma.TransactionClient
@@ -340,10 +339,13 @@ export async function insertTickets(
   let nextOrder = await nextTicketOrder(tx, projectId)
 
   // Files the descriptions embed (a pasted ticket repeats the ones of the
-  // original) are in use again
-  await keepUploads(
+  // original) are in use again, and the ones the creator uploaded without a
+  // project become this project's
+  await claimEmbeddedUploads(
     tx,
-    items.flatMap((item) => extractUploadPaths(item.description)),
+    items.map((item) => item.description ?? '').join('\n'),
+    user.id,
+    projectId,
   )
 
   const created: CreatedTicket[] = []
@@ -445,9 +447,6 @@ export async function createTicket(
   // or there are too many) leaves no ticket behind
   const ticket = await db.$transaction(async (tx) => {
     const [newTicket] = await insertTickets(tx, user, projectId, [data])
-    // A file the creator uploaded without a project and embeds in the
-    // description becomes this project's
-    await claimEmbeddedUploads(tx, data.description, user.id, projectId)
     if (!uploads) return newTicket
     await attachUploads(tx, newTicket.id, uploads, user.id)
     return tx.ticket.findUniqueOrThrow({

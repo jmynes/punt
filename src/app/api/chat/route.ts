@@ -12,6 +12,7 @@ import { requireAuth } from '@/lib/auth-helpers'
 import { buildSystemPrompt } from '@/lib/chat/context'
 import { getUserProvider, type StreamEvent } from '@/lib/chat/providers'
 import { db } from '@/lib/db'
+import { loggableError } from '@/lib/loggable-error'
 import { type ProjectViewer, visibleProjectsWhere } from '@/lib/project-visibility'
 import type { ChatToolCall } from '@/types'
 
@@ -241,7 +242,7 @@ export async function POST(request: Request) {
             })
           }
         } catch (error) {
-          console.error('[Claude Chat] Chat failed:', error)
+          console.error('[Claude Chat] Chat failed:', loggableError(error))
           onEvent({ type: 'error', error: 'Something went wrong. Please try again.' })
         } finally {
           clearInterval(keepalive)

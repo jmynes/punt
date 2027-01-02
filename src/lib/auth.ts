@@ -5,6 +5,7 @@ import { authConfig } from '@/lib/auth.config'
 import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
+import { loggableError } from '@/lib/loggable-error'
 import { verifyPassword } from '@/lib/password'
 import { clearRateLimit, consumeRateLimit, getClientIp } from '@/lib/rate-limit'
 import { verifyAndConsumeSecondFactor } from '@/lib/second-factor'
@@ -310,7 +311,7 @@ export async function renewCurrentSession(renewal: SessionRenewal): Promise<void
   try {
     await withSessionRenewal(renewal, () => nextAuth.unstable_update({}))
   } catch (error) {
-    console.warn('Could not renew the session after signing out the others:', error)
+    console.warn('Could not renew the session after signing out the others:', loggableError(error))
   }
 }
 

@@ -322,7 +322,7 @@ export async function POST(request: Request, { params }: RouteParams) {
       nextSprint,
     })
   } catch (error) {
-    if (error instanceof Error && error.message.includes('Target sprint')) {
+    if (error instanceof Error && error.message.startsWith('Target sprint')) {
       return badRequestError(error.message)
     }
     return handleApiError(error, 'complete sprint')

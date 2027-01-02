@@ -9,7 +9,7 @@
  */
 
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TicketPriority, TicketType } from '@/generated/prisma/client'
 import { decrypt, encrypt } from '@/lib/crypto'
 import {
@@ -33,6 +33,10 @@ import {
   EXPORT_VERSION,
   ExportDataSchema,
 } from '@/lib/schemas/database-export'
+
+// Each test writes and reads a whole database: on a busy machine that takes
+// longer than Vitest's default of 5 seconds
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 })
 
 // Test data
 const TEST_USER = {

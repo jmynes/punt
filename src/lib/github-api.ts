@@ -2,6 +2,8 @@
  * GitHub API helpers for fetching release and commit information
  */
 
+import { loggableError } from '@/lib/loggable-error'
+
 export interface GitHubRelease {
   tag_name: string
   name: string
@@ -94,7 +96,7 @@ export async function getLatestRelease(repoUrl: string): Promise<GitHubRelease |
 
     return response.json()
   } catch (error) {
-    console.error('Failed to fetch latest release:', error)
+    console.error('Failed to fetch latest release:', loggableError(error))
     return null
   }
 }
@@ -130,7 +132,7 @@ export async function getLatestCommit(
 
     return response.json()
   } catch (error) {
-    console.error('Failed to fetch latest commit:', error)
+    console.error('Failed to fetch latest commit:', loggableError(error))
     return null
   }
 }
@@ -189,7 +191,7 @@ export async function compareCommits(
       status: data.status as 'ahead' | 'behind' | 'identical' | 'diverged',
     }
   } catch (error) {
-    console.error('Failed to compare commits:', error)
+    console.error('Failed to compare commits:', loggableError(error))
     return null
   }
 }

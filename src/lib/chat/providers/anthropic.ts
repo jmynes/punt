@@ -8,6 +8,7 @@ import { readAnthropicKey } from '@/lib/chat/anthropic-key'
 import { executeTool } from '@/lib/chat/executor'
 import { type ChatToolName, chatTools } from '@/lib/chat/tools'
 import { db } from '@/lib/db'
+import { loggableError } from '@/lib/loggable-error'
 import type { ChatMessage, ChatProvider, ChatProviderParams } from './types'
 
 type Message = Anthropic.Beta.BetaMessage
@@ -120,7 +121,7 @@ function logFailure(error: unknown) {
       requestID,
     })
   } else {
-    console.error('[Claude Chat] Chat failed:', error)
+    console.error('[Claude Chat] Chat failed:', loggableError(error))
   }
 }
 

@@ -3,6 +3,7 @@ import { isApiError } from '@/lib/api-errors'
 import { handleApiError } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
+import { loggableError } from '@/lib/loggable-error'
 import { requireReauth } from '@/lib/reauth'
 
 export async function POST(request: Request) {
@@ -37,7 +38,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ verified: true })
   } catch (error) {
     if (isApiError(error)) return handleApiError(error, 'verify credentials')
-    console.error('Verify credentials error:', error)
+    console.error('Verify credentials error:', loggableError(error))
     return NextResponse.json({ error: 'Failed to verify credentials' }, { status: 500 })
   }
 }

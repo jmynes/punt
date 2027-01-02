@@ -1,3 +1,5 @@
+import { loggableError } from './loggable-error'
+
 type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'performance'
 
 interface LogEntry {
@@ -10,8 +12,37 @@ interface LogEntry {
   label?: string
 }
 
+/** JSON for the log: an Error shows its message (plain JSON makes it `{}`), and nothing throws. */
+function formatData(data: unknown): string {
+  try {
+    return JSON.stringify(
+      data,
+      (_key, value) => {
+        const safe = loggableError(value)
+        if (safe instanceof Error) {
+          const { name, message, stack, cause } = safe
+          return { ...safe, name, message, stack, cause }
+        }
+        if (safe !== value) return safe
+        return typeof value === 'bigint' ? String(value) : value
+      },
+      2,
+    )
+  } catch {
+    return String(data)
+  }
+}
+
+/**
+ * Warnings and errors are always written, in production too: they end up in
+ * the server log. So never pass them a secret or personal data (an address, a
+ * name, the name of an uploaded file). Everything below that is for
+ * development only.
+ */
 class Logger {
-  private isEnabled(): boolean {
+  private isEnabled(level: LogLevel): boolean {
+    if (level === 'warn' || level === 'error') return true
+
     // Disable in production builds
     if (process.env.NODE_ENV === 'production') {
       return false
@@ -36,21 +67,26 @@ class Logger {
     }
 
     if (error) {
-      logMessage += `\nError: ${error.message}`
-      if (error.stack) {
-        logMessage += `\nStack: ${error.stack}`
+      const safe = loggableError(error)
+      if (safe === error) {
+        logMessage += `\nError: ${error.message}`
+        if (error.stack) {
+          logMessage += `\nStack: ${error.stack}`
+        }
+      } else {
+        logMessage += `\nError: ${formatData(safe)}`
       }
     }
 
     if (data) {
-      logMessage += `\nData: ${JSON.stringify(data, null, 2)}`
+      logMessage += `\nData: ${formatData(data)}`
     }
 
     return logMessage
   }
 
   private log(level: LogLevel, message: string, data?: unknown, error?: Error): void {
-    if (!this.isEnabled()) {
+    if (!this.isEnabled(level)) {
       return
     }
 
@@ -100,7 +136,7 @@ class Logger {
   }
 
   performance(label: string, duration: number, data?: unknown): void {
-    if (!this.isEnabled()) {
+    if (!this.isEnabled('performance')) {
       return
     }
 
