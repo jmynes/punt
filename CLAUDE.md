@@ -128,6 +128,15 @@ All data operations go through the `DataProvider` interface, which abstracts whe
 
 **Status codes from the helpers:** they throw typed errors (`src/lib/api-errors.ts`) and `handleApiError(error, action)` answers with the error's status: 401 not signed in, 404 unknown project, 403 signed in but not a member or lacking the permission (in that order, so only signed-in users can tell a missing project from one they cannot see). End a route's `catch` with `handleApiError`; do not match on `error.message`. Throw a typed error, never a plain `Error`, for anything that is the caller's fault.
 
+### Chat providers
+
+`POST /api/chat` answers through the provider the user chose (`src/lib/chat/providers/`): the Anthropic API with the user's own key, or the Claude CLI.
+
+- **Anthropic API key**: `User.anthropicApiKey` is encrypted. Write it with `encryptAnthropicKey()` and read it with `readAnthropicKey()` (`src/lib/chat/anthropic-key.ts`), never directly. Values from before the encryption are still read; `pnpm db:push` (`prisma/encrypt-anthropic-keys.ts`, idempotent) and the import of an older backup convert them. Chat credentials are encrypted with `SESSION_ENCRYPTION_SECRET`, or `AUTH_SECRET` when it is not set (`src/lib/chat/encryption.ts`); a value encrypted with another server's secret counts as missing and the user enters it again.
+- **Claude CLI** (experimental): off until a system admin switches it on (`SystemSettings.claudeCliChatEnabled`, default false; Admin > System > Chat). Every entry point asks `isClaudeCliChatEnabled()`: the chat (`unavailableReason()` of the provider), and in `/api/me/claude-session` the upload, the choice of the provider and its MCP servers (403). Leaving the provider and removing the stored session always work.
+- **How the CLI runs** (`src/lib/chat/providers/claude-cli-process.ts`, the only place it is started): an allow list of tools (`--tools=` for no built-in ones, `--allowedTools=mcp__punt__*`, `dontAsk`), never a deny list and never an option that skips permissions; the tools it reports at startup are checked again and the run is stopped if there are others. Its environment is built from `PASSED_ON`, so a new server variable does not reach it. Prompt and secrets go through stdin, the environment or files with mode 0600, never through an argument. Only the sign-in fields of the uploaded credentials are written to disk; nothing uploaded may end up in the MCP configuration, where it could name a command. Home and configuration directory are temporary, and the process group and the directory are removed however the run ends. PUNT's MCP server gets `PUNT_API_KEY` and `PUNT_API_URL`, and with both set does not read `.env`.
+- After changing the options, check them against the installed CLI (`claude --help`) with a local fake of the API (`ANTHROPIC_BASE_URL`), an empty `CLAUDE_CONFIG_DIR` and a made-up token.
+
 ### API Routes
 
 Routes follow RESTful conventions in `src/app/api/`. Key categories:
@@ -228,7 +237,7 @@ Types generated to `@/generated/prisma/client`, re-exported with relations from 
 - Connection URL parameters are read by node-postgres at runtime but by Prisma's own engine in the CLI, and they disagree: the app uses TLS only when `sslmode` is set (and verifies the certificate), ignores `?schema=` (always `public`), and ignores `connection_limit`/`pool_timeout`/`connect_timeout`. The pool is 10 connections per process. Details are in `.env.example`.
 - Unique-constraint errors still have `code === 'P2002'`, but `meta.target` is gone (details are under `meta.driverAdapterError`). Check the code only.
 - Stay on the 7.x line: `prisma@latest` is Prisma 8, a rewrite with a different query API.
-- `pnpm db:push` also runs the idempotent data scripts in `prisma/` (indexes, sprint and ticket numbers, upload records, ticket order, owner role names). `prisma/backfill-upload-records.ts` does its work once per database (`SystemSettings.uploadRecordsBackfilledAt`): repeating it later would let a pasted `/uploads/` URL claim a file nobody owns.
+- `pnpm db:push` also runs the idempotent data scripts in `prisma/` (indexes, sprint and ticket numbers, upload records, encryption of Anthropic keys, ticket order, owner role names). `prisma/backfill-upload-records.ts` does its work once per database (`SystemSettings.uploadRecordsBackfilledAt`): repeating it later would let a pasted `/uploads/` URL claim a file nobody owns.
 - Tests sync the schema with a plain `prisma db push`, then create the custom indexes with `prisma/create-indexes.ts` and remove the users, projects and rate limit counters an interrupted run left behind (`src/__tests__/global-setup.ts`, `removeLeftoverTestData()`); do not start two test runs against one test database at the same time. Prisma 7 refuses to run `db push --accept-data-loss` or `migrate reset` for an AI agent without the user's explicit consent; do not work around that. If the test database blocks a schema change, ask the user to reset it.
 
 See `src/lib/prisma-selects.ts` for shared select clauses and `transformTicket()` helper.
@@ -410,6 +419,7 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 | `src/lib/upload-paths.ts` | Pure helpers: public upload folders, stored-file name check, `extractUploadPaths()` from text |
 | `src/lib/upload-backfill.ts` | `backfillUploadRecords()` for files that predate the `Upload` table (also run by database import) |
 | `src/lib/user-directory.ts` | Who sees other accounts: `directoryModeFor()`, `memberUserSelect()`, `findUserToAdd()` |
+| `src/lib/chat/anthropic-key.ts` | The stored Anthropic API key: `encryptAnthropicKey()`, `readAnthropicKey()`, `encryptStoredAnthropicKeys()` |
 | `src/lib/registration.ts` | `isRegistrationOpen()` (always true: no registration switch yet) |
 | `src/lib/account-deletion.ts` | `deleteUserAccount()`: permanent user deletion in one transaction, `accountDeletionRefused()` |
 | `src/lib/deleted-users.ts` | Records of deleted accounts: `recordDeletedUser()`, `loadDeletedUserNames()`, `withDeletedAuthor()`, `withDeletedCreators()`; labels in `src/lib/deleted-user-label.ts` |

@@ -25,6 +25,13 @@ const BCRYPT_TEST_ROUNDS = 4
 
 const session = vi.hoisted(() => ({ userId: 'punt456-rl-user' }))
 
+// The upload of Claude CLI credentials is refused before the password is asked
+// for, unless a system admin has switched that provider on
+vi.mock('@/lib/system-settings', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/system-settings')>()),
+  isClaudeCliChatEnabled: async () => true,
+}))
+
 vi.mock('@/lib/auth-helpers', () => {
   const user = () => ({
     id: session.userId,

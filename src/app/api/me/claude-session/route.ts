@@ -5,7 +5,7 @@
 
 import { z } from 'zod/v4'
 import { Prisma } from '@/generated/prisma/client'
-import { isApiError } from '@/lib/api-errors'
+import { ForbiddenError, isApiError } from '@/lib/api-errors'
 import { handleApiError } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
 import {
@@ -15,8 +15,10 @@ import {
   type McpServerInfo,
   validateSessionCredentials,
 } from '@/lib/chat/encryption'
+import { CLAUDE_CLI_DISABLED } from '@/lib/chat/providers/claude-cli'
 import { db } from '@/lib/db'
 import { requireReauth } from '@/lib/reauth'
+import { isClaudeCliChatEnabled } from '@/lib/system-settings'
 
 const sessionUploadSchema = z.object({
   credentials: z.string().min(1, 'Credentials are required'),
@@ -30,6 +32,11 @@ const deleteSessionSchema = z.object({
   totpCode: z.string().optional(),
   isRecoveryCode: z.boolean().optional(),
 })
+
+/** Refuses what only makes sense with the Claude CLI provider while that is off. */
+async function requireClaudeCliEnabled() {
+  if (!(await isClaudeCliChatEnabled())) throw new ForbiddenError(CLAUDE_CLI_DISABLED)
+}
 
 /**
  * GET /api/me/claude-session
@@ -70,6 +77,7 @@ export async function GET() {
       : []
 
     return Response.json({
+      cliEnabled: await isClaudeCliChatEnabled(),
       hasSession: !!user?.claudeSessionEncrypted,
       provider: user?.chatProvider || 'anthropic',
       availableMcpServers,
@@ -89,6 +97,7 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const currentUser = await requireAuth()
+    await requireClaudeCliEnabled()
 
     const body = await request.json()
     const result = sessionUploadSchema.safeParse(body)
@@ -127,17 +136,6 @@ export async function POST(request: Request) {
             'Invalid credentials format. Ensure you are uploading the contents of ~/.claude/.credentials.json',
         },
         { status: 400 },
-      )
-    }
-
-    // Check for encryption secret
-    if (!process.env.SESSION_ENCRYPTION_SECRET) {
-      return Response.json(
-        {
-          error:
-            'Server is not configured for session storage. Contact your administrator to set SESSION_ENCRYPTION_SECRET.',
-        },
-        { status: 500 },
       )
     }
 
@@ -227,6 +225,11 @@ export async function PATCH(request: Request) {
 
     const body = await request.json()
     const { provider, enabledMcpServers } = body
+
+    // Going back to the Anthropic API is always possible
+    if (provider === 'claude-cli' || enabledMcpServers !== undefined) {
+      await requireClaudeCliEnabled()
+    }
 
     const updateData: { chatProvider?: string; enabledMcpServers?: string[] } = {}
 

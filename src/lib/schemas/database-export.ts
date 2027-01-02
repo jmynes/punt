@@ -53,6 +53,8 @@ export const SystemSettingsSchema = z.object({
   // Board settings
   showAddColumnButton: z.boolean().optional(),
   storyPointScale: z.string().optional(),
+  // Chat (optional: absent from older backups)
+  claudeCliChatEnabled: z.boolean().optional(),
   // Default role permissions (native JSON or legacy string)
   defaultRolePermissions: z.union([z.string(), z.record(z.string(), z.unknown())]).nullable(),
   // Repository configuration (global defaults)
