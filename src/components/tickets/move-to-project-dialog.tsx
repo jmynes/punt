@@ -12,8 +12,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { useProjects } from '@/hooks/queries/use-projects'
-import { getTabId } from '@/hooks/use-realtime'
-import { apiFetch } from '@/lib/base-path'
+import { useMoveTicketToProject } from '@/hooks/queries/use-tickets'
 import { showToast } from '@/lib/toast'
 import { useBoardStore } from '@/stores/board-store'
 import type { TicketWithRelations } from '@/types'
@@ -38,6 +37,7 @@ export function MoveToProjectDialog({
 
   const { data: projects = [] } = useProjects()
   const { removeTicket } = useBoardStore()
+  const moveTicket = useMoveTicketToProject(projectKey)
 
   // Filter out the current project
   const availableProjects = useMemo(() => {
@@ -51,28 +51,16 @@ export function MoveToProjectDialog({
 
     setIsMoving(true)
     try {
-      const tabId = getTabId()
-      const res = await apiFetch(`/api/projects/${projectKey}/tickets/${ticket.id}/move`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(tabId ? { 'X-Tab-Id': tabId } : {}),
-        },
-        body: JSON.stringify({ targetProjectId: selectedProjectKey }),
+      const { ticket: moved } = await moveTicket.mutateAsync({
+        ticketId: ticket.id,
+        targetProjectId: selectedProjectKey,
       })
-
-      if (!res.ok) {
-        const error = await res.json().catch(() => ({ error: 'Failed to move ticket' }))
-        throw new Error(error.error || 'Failed to move ticket')
-      }
-
-      const data = await res.json()
 
       // Remove ticket from current project's board
       removeTicket(projectId, ticket.id)
 
       showToast.success('Ticket moved', {
-        description: `${projectKey}-${ticket.number} moved to ${selectedProjectKey}-${data.ticket.number}`,
+        description: `${projectKey}-${ticket.number} moved to ${selectedProjectKey}-${moved.number}`,
         duration: 5000,
       })
 

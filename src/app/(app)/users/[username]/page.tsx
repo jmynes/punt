@@ -65,7 +65,13 @@ import { useAdminUndo, useAdminUndoShortcuts } from '@/hooks/use-admin-undo'
 import { useCurrentUser, useIsSystemAdmin } from '@/hooks/use-current-user'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
-import { HttpError } from '@/lib/http-error'
+import {
+  type AvailableProject,
+  getDataProvider,
+  type UserMembership,
+  type UserProfile,
+} from '@/lib/data-provider'
+import { refuseUserManagementInDemo } from '@/lib/demo/read-only-users'
 import { showToast } from '@/lib/toast'
 import { cn, getAvatarColor, getInitials } from '@/lib/utils'
 import { type MemberSnapshot, useAdminUndoStore } from '@/stores/admin-undo-store'
@@ -74,54 +80,8 @@ import { type MemberSnapshot, useAdminUndoStore } from '@/stores/admin-undo-stor
 // Types
 // ============================================================================
 
-interface ProjectRole {
-  id: string
-  name: string
-  position: number
-}
-
-interface ProjectMembership {
-  id: string
-  roleId: string
-  role: {
-    id: string
-    name: string
-  }
-  project: {
-    id: string
-    name: string
-    key: string
-    color: string | null
-    roles?: ProjectRole[]
-  }
-}
-
-interface UserDetails {
-  id: string
-  username: string
-  email: string | null
-  name: string
-  avatar: string | null
-  avatarColor: string | null
-  isSystemAdmin: boolean
-  isActive: boolean
-  createdAt: string
-  updatedAt: string
-  projects: ProjectMembership[]
-  _count: {
-    projects: number
-  }
-  isSelf: boolean
-  isViewerAdmin: boolean
-}
-
-interface AvailableProject {
-  id: string
-  name: string
-  key: string
-  color: string | null
-  roles: ProjectRole[]
-}
+type ProjectMembership = UserMembership
+type UserDetails = UserProfile
 
 // ============================================================================
 // Sub-components
@@ -243,14 +203,7 @@ function AddToProjectDialog({
 
   const { data: availableProjects, isLoading: projectsLoading } = useQuery<AvailableProject[]>({
     queryKey: ['admin', 'user', username, 'available-projects'],
-    queryFn: async () => {
-      const res = await apiFetch(`/api/admin/users/${username}/available-projects`)
-      if (!res.ok) {
-        const data = await res.json()
-        throw new HttpError(res.status, data.error || 'Failed to fetch available projects')
-      }
-      return res.json()
-    },
+    queryFn: () => getDataProvider().getAvailableProjects(username),
     enabled: open,
   })
 
@@ -288,21 +241,10 @@ function AddToProjectDialog({
 
     setIsSubmitting(true)
     try {
-      const res = await apiFetch(`/api/projects/${selectedProject.key}/members`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Tab-Id': getTabId(),
-        },
-        body: JSON.stringify({ userId, roleId: selectedRoleId }),
+      const data = await getDataProvider(getTabId()).addMember(selectedProject.key, {
+        userId,
+        roleId: selectedRoleId,
       })
-
-      if (!res.ok) {
-        const data = await res.json()
-        throw new Error(data.error || 'Failed to add member')
-      }
-
-      const data = await res.json()
       const roleName = selectedProject.roles.find((r) => r.id === selectedRoleId)?.name ?? 'Member'
 
       queryClient.invalidateQueries({ queryKey: ['user', username] })
@@ -708,14 +650,7 @@ function UserProfileContent() {
     error,
   } = useQuery<UserDetails>({
     queryKey: ['user', username],
-    queryFn: async () => {
-      const res = await apiFetch(`/api/users/${username}`)
-      if (!res.ok) {
-        const data = await res.json()
-        throw new HttpError(res.status, data.error || 'Failed to fetch user')
-      }
-      return res.json()
-    },
+    queryFn: () => getDataProvider().getUserProfile(username),
     enabled: !!currentUser,
   })
 
@@ -889,20 +824,7 @@ function UserProfileContent() {
     })
 
     try {
-      const res = await apiFetch(`/api/projects/${projectId}/members/${membershipId}`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Tab-Id': getTabId(),
-        },
-        body: JSON.stringify({ roleId: newRoleId }),
-      })
-
-      if (!res.ok) {
-        queryClient.setQueryData(['user', username], previousUser)
-        const data = await res.json()
-        throw new Error(data.error || 'Failed to update role')
-      }
+      await getDataProvider(getTabId()).updateMember(projectId, membershipId, { roleId: newRoleId })
 
       pushMemberRoleChange({
         membershipId,
@@ -919,6 +841,7 @@ function UserProfileContent() {
         onUndo: handleUndo,
       })
     } catch (err) {
+      queryClient.setQueryData(['user', username], previousUser)
       showToast.error(err instanceof Error ? err.message : 'Failed to update role')
     }
   }
@@ -955,19 +878,7 @@ function UserProfileContent() {
     setRemovingMembership(null)
 
     try {
-      const res = await apiFetch(
-        `/api/projects/${membership.project.key}/members/${membership.id}`,
-        {
-          method: 'DELETE',
-          headers: { 'X-Tab-Id': getTabId() },
-        },
-      )
-
-      if (!res.ok) {
-        invalidateUserQueries()
-        const data = await res.json()
-        throw new Error(data.error || 'Failed to remove member')
-      }
+      await getDataProvider(getTabId()).removeMember(membership.project.key, membership.id)
 
       queryClient.invalidateQueries({
         queryKey: ['admin', 'user', username, 'available-projects'],
@@ -977,6 +888,7 @@ function UserProfileContent() {
 
       showToast.success(`Removed from ${membership.project.name} (Ctrl+Z to undo)`)
     } catch (err) {
+      invalidateUserQueries()
       showToast.error(err instanceof Error ? err.message : 'Failed to remove from project')
     }
   }
@@ -1165,8 +1077,12 @@ function UserProfileContent() {
         {isViewerAdmin && (
           <AdminControlsCard
             user={user}
-            onToggleAdmin={() => setShowAdminReauthDialog(true)}
-            onToggleActive={() => setShowActiveReauthDialog(true)}
+            onToggleAdmin={() => {
+              if (!refuseUserManagementInDemo()) setShowAdminReauthDialog(true)
+            }}
+            onToggleActive={() => {
+              if (!refuseUserManagementInDemo()) setShowActiveReauthDialog(true)
+            }}
           />
         )}
       </div>

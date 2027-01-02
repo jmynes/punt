@@ -84,7 +84,11 @@ describe('getProjectDetail', () => {
   beforeEach(() => {
     store.getProjects.mockReturnValue(projects as never)
     store.getTickets.mockReturnValue([createMockTicket(), createMockTicket()])
-    store.getMembers.mockReturnValue([{ userId: 'u1' }, { userId: 'u2' }, { userId: 'u3' }])
+    store.getMembers.mockReturnValue([
+      { userId: 'u1' },
+      { userId: 'u2' },
+      { userId: 'u3' },
+    ] as never)
   })
 
   it('finds the project by its key, the way pages name it, and answers what the API would', async () => {

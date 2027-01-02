@@ -1219,3 +1219,37 @@ export function getDemoRolesForProject(projectId: string) {
     memberCount: members.filter((m) => m.roleId === role.id).length,
   }))
 }
+
+// ============================================================================
+// Uploads
+// ============================================================================
+
+/**
+ * The upload limits the demo shows (the server's defaults). Nothing can be
+ * uploaded in demo mode: there is no server to keep the files on.
+ */
+export const DEMO_UPLOAD_CONFIG = {
+  allowedTypes: [
+    'image/jpeg',
+    'image/png',
+    'image/gif',
+    'image/webp',
+    'video/mp4',
+    'video/webm',
+    'video/ogg',
+    'video/quicktime',
+    'application/pdf',
+    'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/vnd.ms-excel',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'text/plain',
+    'text/csv',
+  ],
+  maxSizes: {
+    image: 10 * 1024 * 1024,
+    video: 100 * 1024 * 1024,
+    document: 25 * 1024 * 1024,
+  },
+  maxAttachmentsPerTicket: 20,
+}

@@ -10,6 +10,7 @@ import type {
   ColumnWithTickets,
   IssueType,
   LabelSummary,
+  Permission,
   Priority,
   SprintSummary,
   SprintSystemDefaults,
@@ -230,6 +231,20 @@ export interface ExtendSprintInput {
   newEndDate: Date
 }
 
+/**
+ * A person to add to a project, named by `userId` (picked from a list, or an
+ * undo) or by `identifier`: their exact username or exact email address.
+ */
+export type AddMemberInput = { roleId: string } & (
+  | { userId: string; identifier?: never }
+  | { identifier: string; userId?: never }
+)
+
+export interface UpdateMemberInput {
+  roleId?: string
+  overrides?: Permission[] | null
+}
+
 // ============================================================================
 // Output Types (returned from operations)
 // ============================================================================
@@ -284,6 +299,90 @@ export interface MemberSummary {
   projectId: string
   role: string
   user: UserSummary
+}
+
+/** The membership that adding a member or changing their role answers with. */
+export interface MembershipResult {
+  /** The id of the membership: what a later change or removal names */
+  id: string
+  userId: string
+  roleId: string
+  user: { name: string }
+}
+
+/** A ticket after its move to another project: same id, new number. */
+export interface MovedTicket {
+  ticket: TicketWithRelations
+  sourceProjectId: string
+  targetProjectId: string
+}
+
+/** What may be uploaded, as GET /api/upload answers. */
+export interface UploadConfig {
+  allowedTypes: string[]
+  /** In bytes */
+  maxSizes: {
+    image: number
+    video: number
+    document: number
+  }
+  maxAttachmentsPerTicket: number
+}
+
+/** The current user's two-factor state, as GET /api/me/2fa/status answers. */
+export interface TwoFactorStatus {
+  enabled: boolean
+  recoveryCodesRemaining: number
+}
+
+export interface ProjectRoleOption {
+  id: string
+  name: string
+  position: number
+}
+
+/** One project of a user, on that user's page. */
+export interface UserMembership {
+  id: string
+  roleId: string
+  role: { id: string; name: string }
+  project: {
+    id: string
+    name: string
+    key: string
+    color: string | null
+    /** The roles to choose from; only sent to system admins */
+    roles?: ProjectRoleOption[]
+  }
+}
+
+/** A user's page, as GET /api/users/[username] answers. */
+export interface UserProfile {
+  id: string
+  username: string
+  email: string | null
+  name: string
+  avatar: string | null
+  avatarColor: string | null
+  isSystemAdmin: boolean
+  isActive: boolean
+  createdAt: string
+  updatedAt: string
+  projects: UserMembership[]
+  _count: {
+    projects: number
+  }
+  isSelf: boolean
+  isViewerAdmin: boolean
+}
+
+/** A project a user can be added to. */
+export interface AvailableProject {
+  id: string
+  name: string
+  key: string
+  color: string | null
+  roles: ProjectRoleOption[]
 }
 
 export interface RoleSummary {
@@ -403,6 +502,17 @@ export interface DataProvider {
    * Throws `TicketBatchError` when refused.
    */
   restoreTickets(projectId: string, undoTokens: string[]): Promise<RestoredTickets>
+  /**
+   * Move a ticket to another project, where it gets a new number and goes to
+   * the bottom of the first column. It loses what belongs to the project it
+   * leaves (sprint, labels, parent, subtasks, links, resolution). Projects are
+   * named by key or id.
+   */
+  moveTicketToProject(
+    projectId: string,
+    ticketId: string,
+    targetProjectId: string,
+  ): Promise<MovedTicket>
 
   // Labels
   getLabels(projectId: string): Promise<LabelSummary[]>
@@ -429,8 +539,27 @@ export interface DataProvider {
   getSprintSettings(projectId: string): Promise<SprintSettings>
   updateSprintSettings(projectId: string, data: Partial<SprintSettings>): Promise<SprintSettings>
 
-  // Members (read-only in demo mode)
+  // Members. Changes throw `HttpError` with the status when refused.
   getProjectMembers(projectId: string): Promise<UserSummary[]>
+  addMember(projectId: string, data: AddMemberInput): Promise<MembershipResult>
+  updateMember(
+    projectId: string,
+    memberId: string,
+    data: UpdateMemberInput,
+  ): Promise<MembershipResult>
+  removeMember(projectId: string, memberId: string): Promise<void>
+
+  // Users
+  /** A user's page. Throws `HttpError` with the status when there is no such user. */
+  getUserProfile(username: string): Promise<UserProfile>
+  /** The projects a user is not a member of (system admins) */
+  getAvailableProjects(username: string): Promise<AvailableProject[]>
+
+  // The current user's account
+  getTwoFactorStatus(): Promise<TwoFactorStatus>
+
+  // Uploads
+  getUploadConfig(): Promise<UploadConfig>
 
   // Burndown
   getBurndownData(projectId: string, sprintId: string, unit?: BurndownUnit): Promise<BurndownData>

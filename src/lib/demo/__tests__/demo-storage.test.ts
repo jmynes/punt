@@ -538,15 +538,127 @@ describe('members and roles', () => {
     const otherRole = demoStorage.getRoles(PROJECT_ID).find((r) => r.id !== member.roleId)
     if (otherRole) {
       demoStorage.updateMember(PROJECT_ID, member.id, { roleId: otherRole.id })
-      const after = demoStorage
-        .getMembers(PROJECT_ID)
-        .find((m: { id: string }) => m.id === member.id)
-      expect(after.roleId).toBe(otherRole.id)
+      const after = demoStorage.getMembers(PROJECT_ID).find((m) => m.id === member.id)
+      // The list shows the role's name: it changes along with the id
+      expect(after).toMatchObject({
+        roleId: otherRole.id,
+        role: { id: otherRole.id, name: otherRole.name },
+      })
     }
     demoStorage.removeMember(PROJECT_ID, member.id)
     expect(
       demoStorage.getMembers(PROJECT_ID).find((m: { id: string }) => m.id === member.id),
     ).toBeUndefined()
+  })
+
+  it('a member who is added back has the person and the role the list shows', () => {
+    const [member] = demoStorage.getMembers(PROJECT_ID)
+    demoStorage.removeMember(PROJECT_ID, member.id)
+
+    const added = demoStorage.addMember(PROJECT_ID, member)
+
+    expect(demoStorage.getMembers(PROJECT_ID)).toContainEqual(
+      expect.objectContaining({ id: added?.id, user: member.user, role: member.role }),
+    )
+  })
+
+  it('repairs rows written by an older version: no person, or the name of the previous role', () => {
+    const [member] = demoStorage.getMembers(PROJECT_ID)
+    const role = demoStorage.getRoles(PROJECT_ID)[2]
+    localStorage.setItem(
+      `punt-demo-members-${PROJECT_ID}`,
+      JSON.stringify([{ id: 'old', userId: member.userId, roleId: role.id, roleName: 'Owner' }]),
+    )
+
+    expect(demoStorage.getMembers(PROJECT_ID)).toMatchObject([
+      { id: 'old', user: { id: member.userId, name: member.user.name }, role: { name: role.name } },
+    ])
+  })
+})
+
+describe('moveTicketToProject', () => {
+  const OTHER = 'demo-project-2'
+
+  it('gives the ticket the next number at the bottom of the first column, and keeps its content', () => {
+    const source = demoStorage.getTickets(PROJECT_ID)
+    const ticket = source[0]
+    demoStorage.createComment(PROJECT_ID, ticket.id, { content: 'Goes along' })
+    const before = demoStorage.getTickets(OTHER)
+    const highest = Math.max(...before.map((t) => t.number))
+
+    const moved = demoStorage.moveTicketToProject(PROJECT_ID, ticket.id, OTHER)
+
+    expect(moved).toMatchObject({
+      id: ticket.id,
+      title: ticket.title,
+      description: ticket.description,
+      projectId: OTHER,
+      number: highest + 1,
+      columnId: demoStorage.getColumns(OTHER)[0].id,
+      order: Math.max(...before.map((t) => t.order)) + 1,
+      labels: [],
+      sprintId: null,
+      sprint: null,
+      parentId: null,
+      resolution: null,
+      resolvedAt: null,
+    })
+    expect(demoStorage.getTicket(PROJECT_ID, ticket.id)).toBeNull()
+    expect(demoStorage.getTicket(OTHER, ticket.id)).not.toBeNull()
+    expect(demoStorage.getComments(OTHER, ticket.id).map((c) => c.content)).toEqual(['Goes along'])
+    expect(demoStorage.getComments(PROJECT_ID, ticket.id)).toEqual([])
+  })
+
+  it('never gives the number it leaves behind to another ticket', () => {
+    const highest = demoStorage
+      .getTickets(PROJECT_ID)
+      .reduce((a, b) => (a.number > b.number ? a : b))
+
+    demoStorage.moveTicketToProject(PROJECT_ID, highest.id, OTHER)
+
+    const next = demoStorage.createTicket(PROJECT_ID, highest.columnId, { title: 'Next' })
+    expect(next.number).toBe(highest.number + 1)
+  })
+
+  it('removes its links and detaches its subtasks', () => {
+    const [parent, child, other] = demoStorage.getTickets(PROJECT_ID)
+    demoStorage.updateTicket(PROJECT_ID, child.id, { parentId: parent.id })
+    for (const [sourceTicketId, targetTicketId] of [
+      [parent.id, other.id],
+      [other.id, child.id],
+    ]) {
+      demoStorage.createTicketLink(PROJECT_ID, {
+        sourceTicketId,
+        targetTicketId,
+        linkType: 'blocks',
+      })
+    }
+
+    demoStorage.moveTicketToProject(PROJECT_ID, parent.id, OTHER)
+
+    expect(demoStorage.getTicket(PROJECT_ID, child.id)?.parentId).toBeNull()
+    expect(demoStorage.getTicketLinks(PROJECT_ID, parent.id)).toEqual([])
+    expect(demoStorage.getTicketLinks(PROJECT_ID, other.id)).toHaveLength(1)
+  })
+
+  it('drops an assignee and watchers who are not members of the target', () => {
+    const [ticket] = demoStorage.getTickets(PROJECT_ID)
+    const [stays, leaves] = demoStorage.getMembers(OTHER).slice(1)
+    demoStorage.updateTicket(PROJECT_ID, ticket.id, {
+      assigneeId: leaves.userId,
+      assignee: leaves.user,
+      watchers: [stays.user, leaves.user],
+    })
+    demoStorage.removeMember(OTHER, leaves.id)
+
+    const moved = demoStorage.moveTicketToProject(PROJECT_ID, ticket.id, OTHER)
+
+    expect(moved).toMatchObject({ assigneeId: null, assignee: null })
+    expect(moved?.watchers.map((w) => w.id)).toEqual([stays.userId])
+  })
+
+  it('answers null for a ticket that is not there', () => {
+    expect(demoStorage.moveTicketToProject(PROJECT_ID, 'gone', OTHER)).toBeNull()
   })
 })
 

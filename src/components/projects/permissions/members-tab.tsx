@@ -51,7 +51,7 @@ import {
   useRoleAssigner,
 } from '@/hooks/use-permissions'
 import { getTabId } from '@/hooks/use-realtime'
-import { apiFetch } from '@/lib/base-path'
+import { getDataProvider } from '@/lib/data-provider'
 import { PERMISSIONS } from '@/lib/permissions'
 import { assignableRoles, canAssignRolePosition } from '@/lib/permissions/role-rank'
 import { showToast } from '@/lib/toast'
@@ -252,14 +252,7 @@ export function MembersTab({ projectId, projectKey }: MembersTabProps) {
     }
 
     try {
-      const res = await apiFetch(`/api/projects/${projectId}/members/${removingMember.id}`, {
-        method: 'DELETE',
-        headers: { 'X-Tab-Id': getTabId() },
-      })
-      if (!res.ok) {
-        const error = await res.json()
-        throw new Error(error.error || 'Failed to remove member')
-      }
+      await getDataProvider(getTabId()).removeMember(projectId, removingMember.id)
       queryClient.invalidateQueries({ queryKey: memberKeys.byProject(projectId) })
       queryClient.invalidateQueries({ queryKey: ['roles', 'project', projectId] })
       queryClient.invalidateQueries({ queryKey: availableUserKeys.byProject(projectId) })
@@ -298,16 +291,9 @@ export function MembersTab({ projectId, projectKey }: MembersTabProps) {
 
     try {
       await Promise.all(
-        [...selectedIds].map(async (memberId) => {
-          const res = await apiFetch(`/api/projects/${projectId}/members/${memberId}`, {
-            method: 'DELETE',
-            headers: { 'X-Tab-Id': getTabId() },
-          })
-          if (!res.ok) {
-            const error = await res.json()
-            throw new Error(error.error || 'Failed to remove member')
-          }
-        }),
+        [...selectedIds].map((memberId) =>
+          getDataProvider(getTabId()).removeMember(projectId, memberId),
+        ),
       )
       queryClient.invalidateQueries({ queryKey: memberKeys.byProject(projectId) })
       queryClient.invalidateQueries({ queryKey: ['roles', 'project', projectId] })
@@ -353,20 +339,9 @@ export function MembersTab({ projectId, projectKey }: MembersTabProps) {
 
     try {
       await Promise.all(
-        [...selectedIds].map(async (memberId) => {
-          const res = await apiFetch(`/api/projects/${projectId}/members/${memberId}`, {
-            method: 'PATCH',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Tab-Id': getTabId(),
-            },
-            body: JSON.stringify({ roleId }),
-          })
-          if (!res.ok) {
-            const error = await res.json()
-            throw new Error(error.error || 'Failed to update role')
-          }
-        }),
+        [...selectedIds].map((memberId) =>
+          getDataProvider(getTabId()).updateMember(projectId, memberId, { roleId }),
+        ),
       )
       queryClient.invalidateQueries({ queryKey: memberKeys.byProject(projectId) })
       queryClient.invalidateQueries({ queryKey: ['roles', 'project', projectId] })

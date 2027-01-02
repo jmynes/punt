@@ -11,6 +11,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { apiFetch } from '@/lib/base-path'
+import { isDemoMode } from '@/lib/demo/demo-config'
 import { HttpError } from '@/lib/http-error'
 import { showToast } from '@/lib/toast'
 import { getAvatarColor, getInitials } from '@/lib/utils'
@@ -183,6 +184,9 @@ export function AgentList() {
   } = useQuery<Agent[]>({
     queryKey: ['admin', 'agents'],
     queryFn: async () => {
+      // Agents are registered with an API key, which demo mode does not have:
+      // the list is empty, and with it every action on an agent out of reach
+      if (isDemoMode()) return []
       const res = await apiFetch('/api/admin/agents')
       if (!res.ok) {
         throw new HttpError(res.status, 'Failed to fetch agents')

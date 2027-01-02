@@ -40,6 +40,7 @@ In demo mode:
 - All data is stored in `localStorage` (prefixed with `punt-demo-`)
 - No database connection is required
 - Data persists across page refreshes but is browser-specific
+- The app makes no requests to its API
 
 ### Auto-Authentication
 
@@ -61,6 +62,8 @@ PUNT uses a DataProvider abstraction that automatically switches between:
 | Demo | `DemoDataProvider` | localStorage |
 
 Components use React Query hooks that internally call the appropriate provider.
+
+As a safeguard, `apiFetch()` does not send requests to `/api/*` in demo mode. It logs the attempted call to the browser console and fails, so a feature without a demo implementation is noticed during development.
 
 ## Demo Data
 
@@ -93,7 +96,13 @@ Demo mode has some differences from production:
 | Multi-user | Yes | Single user only |
 | Real-time sync | SSE across tabs/users | localStorage events only |
 | Data persistence | Database | Browser localStorage |
-| File uploads | Server filesystem | Not supported |
+| File uploads | Server filesystem | Not supported (images can be added by URL) |
+| Profile picture | Upload | Not supported |
+| Name, email, avatar color | Saved to your account | Shown until the page is reloaded |
+| User accounts (admin) | Full management | Read-only; project memberships and roles can be changed |
+| Claude chat, MCP API keys, agents | Yes | Not available |
+| Two-factor authentication | Yes | Not available |
+| Sign-in, registration, log out | Yes | None: these pages lead to the dashboard |
 | Multiple projects | Unlimited | Pre-configured demo |
 
 ## Use Cases

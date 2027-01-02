@@ -13,14 +13,17 @@ import type {
   Priority,
   SprintSummary,
   TicketWithRelations,
+  UserSummary,
 } from '@/types'
 import { DEMO_STORAGE_PREFIX, DEMO_TEAM_MEMBERS, DEMO_USER } from './demo-config'
 import {
   DEMO_COLUMNS,
   DEMO_LABELS,
   DEMO_PROJECTS,
+  DEMO_ROLE_MEMBER,
   DEMO_ROLES,
   DEMO_SPRINTS,
+  DEMO_TEAM_SUMMARIES,
   DEMO_TICKETS,
   DEMO_USER_SUMMARY,
   type DemoColumn,
@@ -77,6 +80,28 @@ export interface ProjectSummary {
   description?: string | null
   color: string
   role: string
+}
+
+/** A membership as stored: the role is named by id, its details come from the roles */
+interface StoredMember {
+  id: string
+  userId: string
+  roleId: string
+}
+
+/** A membership as the members list shows it. */
+export interface DemoMember extends StoredMember {
+  overrides: null
+  role: (typeof DEMO_ROLES)[number]
+  user: UserSummary
+}
+
+/** @returns null when the demo has no such user */
+function toDemoMember({ id, userId, roleId }: StoredMember): DemoMember | null {
+  const user = [DEMO_USER_SUMMARY, ...DEMO_TEAM_SUMMARIES].find((u) => u.id === userId)
+  if (!user) return null
+  const role = DEMO_ROLES.find((r) => r.id === roleId) ?? DEMO_ROLE_MEMBER
+  return { id, userId, roleId: role.id, overrides: null, role, user }
 }
 
 /**
@@ -454,6 +479,81 @@ class DemoStorage {
     ticket.columnId = place.columnId
     ticket.order = place.order
     localStorage.setItem(KEYS.tickets(projectId), JSON.stringify(tickets))
+  }
+
+  /**
+   * Move a ticket to another project, by the rules of the server's move route:
+   * it keeps its id, content and comments, gets the target's next number, and
+   * goes to the bottom of the target's first column. What belongs to the
+   * project it leaves is cleared (sprint, labels, parent, links, resolution),
+   * and so are an assignee and watchers who are not members of the target.
+   *
+   * @returns the ticket as it is now; null when there is no such ticket
+   */
+  moveTicketToProject(
+    sourceProjectId: string,
+    ticketId: string,
+    targetProjectId: string,
+  ): TicketWithRelations | null {
+    const sourceTickets = this.getTickets(sourceProjectId)
+    const ticket = sourceTickets.find((t) => t.id === ticketId)
+    const columns = this.getColumns(targetProjectId).sort((a, b) => a.order - b.order)
+    if (!ticket || columns.length === 0) return null
+
+    // The number it leaves behind is never given to another ticket
+    this.retireTicketNumber(sourceProjectId, ticket.number)
+    const members = new Set(this.getMembers(targetProjectId).map((m) => m.userId))
+    const targetTickets = this.getTickets(targetProjectId)
+    const assigned = ticket.assigneeId !== null && members.has(ticket.assigneeId)
+    const moved: TicketWithRelations = {
+      ...ticket,
+      projectId: targetProjectId,
+      number: this.getNextTicketNumber(targetProjectId),
+      columnId: columns[0].id,
+      order: Math.max(-1, ...targetTickets.map((t) => t.order)) + 1,
+      sprintId: null,
+      sprint: null,
+      parentId: null,
+      labels: [],
+      assigneeId: assigned ? ticket.assigneeId : null,
+      assignee: assigned ? ticket.assignee : null,
+      watchers: ticket.watchers.filter((watcher) => members.has(watcher.id)),
+      isCarriedOver: false,
+      carriedFromSprintId: null,
+      carriedFromSprint: null,
+      carriedOverCount: 0,
+      resolution: null,
+      resolvedAt: null,
+      updatedAt: new Date(),
+    }
+
+    localStorage.setItem(
+      KEYS.tickets(sourceProjectId),
+      JSON.stringify(
+        sourceTickets
+          .filter((t) => t.id !== ticketId)
+          // Its subtasks stay behind and lose their parent
+          .map((t) => (t.parentId === ticketId ? { ...t, parentId: null } : t)),
+      ),
+    )
+    localStorage.setItem(KEYS.tickets(targetProjectId), JSON.stringify([...targetTickets, moved]))
+
+    localStorage.setItem(
+      KEYS.ticketLinks(sourceProjectId),
+      JSON.stringify(
+        this.getAllTicketLinks(sourceProjectId).filter(
+          (l) => l.sourceTicketId !== ticketId && l.targetTicketId !== ticketId,
+        ),
+      ),
+    )
+
+    // Comments are stored per project and ticket
+    const comments = localStorage.getItem(KEYS.comments(sourceProjectId, ticketId))
+    if (comments !== null) {
+      localStorage.setItem(KEYS.comments(targetProjectId, ticketId), comments)
+      localStorage.removeItem(KEYS.comments(sourceProjectId, ticketId))
+    }
+    return moved
   }
 
   /**
@@ -843,59 +943,46 @@ class DemoStorage {
   // Members (all demo users with varied roles)
   // ============================================================================
 
-  getMembers(projectId: string) {
+  getMembers(projectId: string): DemoMember[] {
     if (!this.isClient) return []
     const data = localStorage.getItem(KEYS.members(projectId))
-    if (!data) {
-      // Fallback: return generated members if not in storage
-      return getDemoMembersForProject(projectId)
-    }
-    return JSON.parse(data)
+    // Fallback: the seeded members if there are none in storage
+    if (!data) return getDemoMembersForProject(projectId)
+
+    // The person and the role are looked up by id, not read from the row: a
+    // row written by an older version may lack them or hold the previous role
+    const stored: StoredMember[] = JSON.parse(data)
+    return stored.flatMap((member) => toDemoMember(member) ?? [])
   }
 
-  addMember(projectId: string, data: { userId: string; roleId: string }): void {
+  /**
+   * @returns the new membership (the existing one when the user already is a
+   *   member); null when the demo has no such user
+   */
+  addMember(projectId: string, data: { userId: string; roleId: string }): DemoMember | null {
     const members = this.getMembers(projectId)
-    // Check if already a member
-    if (members.find((m: { userId: string }) => m.userId === data.userId)) return
+    const existing = members.find((m) => m.userId === data.userId)
+    if (existing) return existing
 
-    // Find user info
-    const allUsers = [DEMO_USER, ...DEMO_TEAM_MEMBERS]
-    const user = allUsers.find((u) => u.id === data.userId)
-    if (!user) return
+    const member = toDemoMember({ id: uniqueDemoId('demo-member', members), ...data })
+    if (!member) return null
+    localStorage.setItem(KEYS.members(projectId), JSON.stringify([...members, member]))
+    return member
+  }
 
-    const roles = getDemoRolesForProject(projectId)
-    const role = roles.find((r) => r.id === data.roleId) || roles[roles.length - 1]
-
-    members.push({
-      id: uniqueDemoId('demo-member', members),
-      userId: user.id,
-      username: user.username,
-      name: user.name,
-      email: user.email,
-      avatar: user.avatar,
-      avatarColor: null,
-      roleId: role.id,
-      roleName: role.name,
-      joinedAt: new Date().toISOString(),
-    })
+  /** @returns the membership as it is now; null when there is none with this id */
+  updateMember(projectId: string, memberId: string, data: { roleId: string }): DemoMember | null {
+    const members = this.getMembers(projectId).map((member) =>
+      member.id === memberId
+        ? (toDemoMember({ ...member, roleId: data.roleId }) ?? member)
+        : member,
+    )
     localStorage.setItem(KEYS.members(projectId), JSON.stringify(members))
-  }
-
-  updateMember(projectId: string, memberId: string, data: { roleId: string }): void {
-    const members = this.getMembers(projectId)
-    const index = members.findIndex((m: { id: string }) => m.id === memberId)
-    if (index === -1) return
-
-    const roles = getDemoRolesForProject(projectId)
-    const role = roles.find((r: { id: string }) => r.id === data.roleId)
-    if (role) {
-      members[index] = { ...members[index], roleId: role.id, roleName: role.name }
-      localStorage.setItem(KEYS.members(projectId), JSON.stringify(members))
-    }
+    return members.find((member) => member.id === memberId) ?? null
   }
 
   removeMember(projectId: string, memberId: string): void {
-    const members = this.getMembers(projectId).filter((m: { id: string }) => m.id !== memberId)
+    const members = this.getMembers(projectId).filter((m) => m.id !== memberId)
     localStorage.setItem(KEYS.members(projectId), JSON.stringify(members))
   }
 
@@ -909,7 +996,7 @@ class DemoStorage {
     const members = this.getMembers(projectId)
     const rolesWithCounts = getDemoRolesForProject(projectId).map((role) => ({
       ...role,
-      memberCount: members.filter((m: { roleId: string }) => m.roleId === role.id).length,
+      memberCount: members.filter((m) => m.roleId === role.id).length,
     }))
     return rolesWithCounts
   }

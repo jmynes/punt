@@ -17,6 +17,7 @@ import { SidebarToggleIcon } from '@/components/ui/sidebar-toggle-icon'
 import { useBranding } from '@/hooks/queries/use-branding'
 import { useCurrentUser } from '@/hooks/use-current-user'
 import { useIsDesktop } from '@/hooks/use-media-query'
+import { isDemoMode } from '@/lib/demo/demo-config'
 import { logOut } from '@/lib/session-expiry'
 import { getAvatarColor, getInitials } from '@/lib/utils'
 import { useUIStore } from '@/stores/ui-store'
@@ -130,14 +131,19 @@ export function Header() {
                   </Link>
                 </DropdownMenuItem>
               )}
-              <DropdownMenuSeparator className="bg-zinc-800" />
-              <DropdownMenuItem
-                onClick={handleLogout}
-                className="text-red-400 focus:bg-red-950/50 focus:text-red-300 cursor-pointer"
-              >
-                <LogOut className="mr-2 h-4 w-4" />
-                <span>Log out</span>
-              </DropdownMenuItem>
+              {/* Demo mode has no session to end and no login page to go to */}
+              {!isDemoMode() && (
+                <>
+                  <DropdownMenuSeparator className="bg-zinc-800" />
+                  <DropdownMenuItem
+                    onClick={handleLogout}
+                    className="text-red-400 focus:bg-red-950/50 focus:text-red-300 cursor-pointer"
+                  >
+                    <LogOut className="mr-2 h-4 w-4" />
+                    <span>Log out</span>
+                  </DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         )}

@@ -14,7 +14,7 @@ import {
 import { LoadingButton } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { apiFetch } from '@/lib/base-path'
+import { getDataProvider } from '@/lib/data-provider'
 
 interface ReauthDialogProps {
   open: boolean
@@ -47,10 +47,10 @@ export function ReauthDialog({
   useEffect(() => {
     if (open) {
       setRequires2fa(null) // Reset to loading state
-      apiFetch('/api/me/2fa/status')
-        .then((res) => res.json())
-        .then((data) => {
-          setRequires2fa(data.enabled ?? false)
+      getDataProvider()
+        .getTwoFactorStatus()
+        .then((status) => {
+          setRequires2fa(status.enabled ?? false)
         })
         .catch(() => {
           setRequires2fa(false) // Default to no 2FA on error

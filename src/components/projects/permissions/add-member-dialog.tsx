@@ -37,7 +37,8 @@ import { availableUserKeys, memberKeys, useAvailableUsers } from '@/hooks/querie
 import { useProjectRoles } from '@/hooks/queries/use-roles'
 import { useRoleAssigner } from '@/hooks/use-permissions'
 import { getTabId } from '@/hooks/use-realtime'
-import { apiFetch } from '@/lib/base-path'
+import { getDataProvider } from '@/lib/data-provider'
+import { serverMessage } from '@/lib/http-error'
 import { assignableRoles } from '@/lib/permissions/role-rank'
 import { showToast } from '@/lib/toast'
 import { cn, getAvatarColor } from '@/lib/utils'
@@ -153,23 +154,14 @@ export function AddMemberDialog({ projectId, trigger }: AddMemberDialogProps) {
     const getRoleName = (roleId: string) => roles?.find((r) => r.id === roleId)?.name || 'Member'
 
     try {
-      // Add all members in parallel (direct API calls to avoid per-member toasts)
+      // Add all members in parallel (not through the hook, to avoid per-member toasts)
       const results = await Promise.all(
         pendingMembers.map(async (member) => {
-          const res = await apiFetch(`/api/projects/${projectId}/members`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Tab-Id': getTabId(),
-            },
-            body: JSON.stringify({ userId: member.user.id, roleId: member.roleId }),
+          const { id } = await getDataProvider(getTabId()).addMember(projectId, {
+            userId: member.user.id,
+            roleId: member.roleId,
           })
-          if (!res.ok) {
-            const error = await res.json()
-            throw new Error(error.error || 'Failed to add member')
-          }
-          const data = await res.json()
-          return { member, membershipId: data.id }
+          return { member, membershipId: id }
         }),
       )
 
@@ -209,22 +201,11 @@ export function AddMemberDialog({ projectId, trigger }: AddMemberDialogProps) {
     setIsSubmitting(true)
     setExactError(null)
     try {
-      const res = await apiFetch(`/api/projects/${projectId}/members`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Tab-Id': getTabId(),
-        },
-        body: JSON.stringify({ identifier: named, roleId }),
+      const data = await getDataProvider(getTabId()).addMember(projectId, {
+        identifier: named,
+        roleId,
       })
-      if (!res.ok) {
-        const error = await res.json().catch(() => ({}))
-        // Shown next to the field: the same answer whatever was wrong with the name
-        setExactError(error.error || 'Failed to add member')
-        return
-      }
-      const data = await res.json()
-      const userName: string = data.user?.name ?? named
+      const userName = data.user?.name ?? named
 
       queryClient.invalidateQueries({ queryKey: memberKeys.byProject(projectId) })
       queryClient.invalidateQueries({ queryKey: ['roles', 'project', projectId] })
@@ -242,8 +223,9 @@ export function AddMemberDialog({ projectId, trigger }: AddMemberDialogProps) {
       showToast.success(`Added ${userName} (Ctrl+Z to undo)`)
       setAddedNames((prev) => [...prev, userName])
       setIdentifier('')
-    } catch {
-      setExactError('Failed to add member')
+    } catch (error) {
+      // Shown next to the field: the same answer whatever was wrong with the name
+      setExactError(serverMessage(error) ?? 'Failed to add member')
     } finally {
       setIsSubmitting(false)
     }

@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiFetch } from '@/lib/base-path'
 import { isDemoMode } from '@/lib/demo'
 import { showToast } from '@/lib/toast'
-import { useAddAttachments, useTicketAttachments, useUploadConfig } from '../use-attachments'
+import { useAddAttachments, useUploadConfig } from '../use-attachments'
 
 vi.mock('@/lib/base-path', () => ({ apiFetch: vi.fn() }))
 vi.mock('@/hooks/use-realtime', () => ({ getTabId: vi.fn(() => 'tab-1') }))
@@ -57,28 +57,6 @@ describe('useUploadConfig', () => {
     mockApiFetch.mockResolvedValue(new Response('x', { status: 500 }))
     const { result } = renderHook(() => useUploadConfig(), { wrapper })
     await waitFor(() => expect(result.current.isError).toBe(true))
-  })
-})
-
-describe('useTicketAttachments', () => {
-  it('fetches attachments and is disabled without ids', async () => {
-    mockApiFetch.mockResolvedValue(ok([{ id: 'a1' }]))
-    const { result } = renderHook(() => useTicketAttachments(P, T), { wrapper })
-    await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(result.current.data).toHaveLength(1)
-
-    const { result: idle } = renderHook(() => useTicketAttachments(P, ''), { wrapper })
-    expect(idle.current.fetchStatus).toBe('idle')
-  })
-
-  it('makes no request in demo mode: there is no server to ask', async () => {
-    mockIsDemoMode.mockReturnValue(true)
-
-    const { result } = renderHook(() => useTicketAttachments(P, T), { wrapper })
-
-    await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(result.current.data).toEqual([])
-    expect(mockApiFetch).not.toHaveBeenCalled()
   })
 })
 

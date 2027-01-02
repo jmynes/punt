@@ -59,25 +59,6 @@ export function useProjectRoles(projectId: string) {
 }
 
 /**
- * Fetch a single role
- */
-export function useRole(projectId: string, roleId: string) {
-  return useQuery<RoleWithPermissions>({
-    queryKey: roleKeys.single(projectId, roleId),
-    queryFn: async () => {
-      const res = await apiFetch(`/api/projects/${projectId}/roles/${roleId}`)
-      if (!res.ok) {
-        const error = await res.json()
-        throw new HttpError(res.status, error.error || 'Failed to fetch role')
-      }
-      return res.json()
-    },
-    enabled: !!projectId && !!roleId,
-    staleTime: 1000 * 60,
-  })
-}
-
-/**
  * Fetch the system admin default role configuration for a project.
  * Used to compare current roles against defaults (e.g. to disable "Reset to Defaults" button).
  */

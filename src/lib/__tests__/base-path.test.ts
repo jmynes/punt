@@ -34,6 +34,40 @@ describe('base-path with no NEXT_PUBLIC_BASE_PATH', () => {
   })
 })
 
+describe('apiFetch in demo mode', () => {
+  beforeEach(() => {
+    vi.stubEnv('NEXT_PUBLIC_DEMO_MODE', 'true')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('ok')))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
+  it("never sends a request to the app's own API, and names the call in the console", async () => {
+    const failure = await apiFetch('/api/projects/ONE', { method: 'PATCH' }).catch((e) => e)
+
+    expect(fetch).not.toHaveBeenCalled()
+    expect(failure).toMatchObject({ status: 403, message: 'This is not available in demo mode' })
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('PATCH /api/projects/ONE was not sent'),
+    )
+  })
+
+  it('refuses an absolute URL of this origin too', async () => {
+    await expect(apiFetch(new URL('/api/me', window.location.origin))).rejects.toThrow()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('leaves requests to other servers and to files alone', async () => {
+    await apiFetch('https://example.com/api/x')
+    await apiFetch('/logo.svg')
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(console.error).not.toHaveBeenCalled()
+  })
+})
+
 describe('base-path with NEXT_PUBLIC_BASE_PATH set', () => {
   // basePath is read into a module-level const at import time, so we reset
   // modules and re-import after stubbing the env.

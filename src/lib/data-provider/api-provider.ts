@@ -9,6 +9,8 @@ import { apiFetch } from '@/lib/base-path'
 import { HttpError } from '@/lib/http-error'
 import type { ColumnWithTickets, LabelSummary, SprintSummary, TicketWithRelations } from '@/types'
 import {
+  type AddMemberInput,
+  type AvailableProject,
   type BrandingSettings,
   type BurndownData,
   type BurndownUnit,
@@ -23,6 +25,8 @@ import {
   type DataProvider,
   type DeletedTicketReceipt,
   type ExtendSprintInput,
+  type MembershipResult,
+  type MovedTicket,
   type ProjectDetail,
   type ProjectSummary,
   type ProjectWithDetails,
@@ -31,10 +35,14 @@ import {
   type SprintSettings,
   type StartSprintInput,
   TicketBatchError,
+  type TwoFactorStatus,
   type UpdateLabelInput,
+  type UpdateMemberInput,
   type UpdateProjectInput,
   type UpdateSprintInput,
   type UpdateTicketInput,
+  type UploadConfig,
+  type UserProfile,
   type UserSummary,
 } from './types'
 
@@ -54,7 +62,7 @@ export class APIDataProvider implements DataProvider {
 
     const res = await apiFetch(url, { ...options, headers })
     if (!res.ok) {
-      const error = await res.json().catch(() => ({ error: 'Request failed' }))
+      const error = await res.json().catch(() => ({ error: `Request failed (${res.status})` }))
       // Carries the status, so a query is not retried after a 4xx
       throw new HttpError(res.status, error.error || `HTTP ${res.status}`)
     }
@@ -224,6 +232,17 @@ export class APIDataProvider implements DataProvider {
     }
   }
 
+  async moveTicketToProject(
+    projectId: string,
+    ticketId: string,
+    targetProjectId: string,
+  ): Promise<MovedTicket> {
+    return this.fetchJson(`/api/projects/${projectId}/tickets/${ticketId}/move`, {
+      method: 'POST',
+      body: JSON.stringify({ targetProjectId }),
+    })
+  }
+
   // ============================================================================
   // Labels
   // ============================================================================
@@ -389,6 +408,52 @@ export class APIDataProvider implements DataProvider {
       `/api/projects/${projectId}/members`,
     )
     return members.map((m) => m.user)
+  }
+
+  async addMember(projectId: string, data: AddMemberInput): Promise<MembershipResult> {
+    return this.fetchJson(`/api/projects/${projectId}/members`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    })
+  }
+
+  async updateMember(
+    projectId: string,
+    memberId: string,
+    data: UpdateMemberInput,
+  ): Promise<MembershipResult> {
+    return this.fetchJson(`/api/projects/${projectId}/members/${memberId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    })
+  }
+
+  async removeMember(projectId: string, memberId: string): Promise<void> {
+    await this.fetchJson(`/api/projects/${projectId}/members/${memberId}`, { method: 'DELETE' })
+  }
+
+  // ============================================================================
+  // Users
+  // ============================================================================
+
+  async getUserProfile(username: string): Promise<UserProfile> {
+    return this.fetchJson(`/api/users/${username}`)
+  }
+
+  async getAvailableProjects(username: string): Promise<AvailableProject[]> {
+    return this.fetchJson(`/api/admin/users/${username}/available-projects`)
+  }
+
+  async getTwoFactorStatus(): Promise<TwoFactorStatus> {
+    return this.fetchJson('/api/me/2fa/status')
+  }
+
+  // ============================================================================
+  // Uploads
+  // ============================================================================
+
+  async getUploadConfig(): Promise<UploadConfig> {
+    return this.fetchJson('/api/upload')
   }
 
   // ============================================================================
