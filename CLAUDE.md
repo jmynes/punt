@@ -161,7 +161,7 @@ Events are broadcast via Server-Sent Events for multi-tab/multi-user sync.
 **Event types:**
 - `ticket.created`, `ticket.updated`, `ticket.moved`, `ticket.deleted`
 - `ticket.link.created`, `ticket.link.deleted` - Ticket relationship changes
-- `label.created`, `label.deleted`
+- `label.created`, `label.updated`, `label.deleted` - All but `label.created` also refetch tickets (every ticket embeds its labels)
 - `sprint.created`, `sprint.updated`, `sprint.started`, `sprint.completed`, `sprint.reopened`, `sprint.deleted` - All but `sprint.created` also refetch tickets (tickets move between sprints server-side and embed their sprint's name/status)
 - `column.created`, `column.updated`, `column.deleted`, `column.reordered` - Board column changes (`column.deleted` also refetches tickets, which move to another column)
 - `project.created`, `project.updated`, `project.deleted`
@@ -464,6 +464,8 @@ PUNT includes an MCP server for conversational ticket management. See `mcp/READM
 - A label, column or sprint named to a tool is found by `mcp/src/resolve-name.ts` only: the exact name ignoring case, else the one name it is a part of, else an error that lists the candidates and changes nothing; an empty name matches nothing; `#5` names a sprint by its number. Filters use `itemsNamed()` and may match several
 - A person named on a ticket (assignee, reporter) is looked up among the project's members, which any member's key can read
 - The API decides what a key's user may see: member tools show email addresses and the full user list only with a system admin's key; `add_member` takes an exact username or email address
+- Ticket keys are read by `parseTicketKey()` (`mcp/src/utils.ts`) only, which accepts the project keys the app accepts (any 1 to 10 characters); `mcp/src/api-client.ts` encodes the key in every URL (guard: `src/lib/__tests__/mcp-ticket-key.test.ts`)
+- `update_label` changes the label in place (PATCH `labels/[labelId]`), never by delete and create: the label stays on its tickets
 - `add_attachment` uploads for the ticket's project; file URLs need a session or `X-MCP-API-Key`
 - Per-user API keys via **Profile > MCP API Key** in web UI
 - 52 tools across tickets, activity, comments, links, projects, sprints, members, labels, columns, attachments, repository, account

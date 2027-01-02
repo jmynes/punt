@@ -85,6 +85,7 @@ Events are sent as JSON with the following structure:
 | Event | Description | Data |
 |-------|-------------|------|
 | `label.created` | New label created | Full label object |
+| `label.updated` | Label renamed or recolored | `{ labelId: string }` |
 | `label.deleted` | Label deleted | `{ id: string }` |
 
 ### Project Events

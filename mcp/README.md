@@ -84,6 +84,18 @@ An empty name matches nothing. Sprints can share a name, and then the name alone
 is not enough: give the sprint's number as `#5`. Two columns of one name have to
 be told apart by renaming one on the board. Labels cannot share a name.
 
+`update_label` changes the label in place (`PATCH /api/projects/[key]/labels/[labelId]`,
+needs `labels.manage`): it stays on its tickets. A name another label has is refused
+with the API's 409 and nothing is changed.
+
+### Ticket keys
+
+Every tool reads ticket keys with one parser, `parseTicketKey()` in `src/utils.ts`.
+It accepts the project keys the app accepts: any 1 to 10 characters, in upper or
+lower case, such as `AB2-15`, `2B-1` or `MY-APP-3`. The ticket number is what follows
+the last hyphen. Do not match ticket keys with a pattern of your own, and encode the
+project key in a URL (`src/api-client.ts` does).
+
 A filter of `list_tickets` may cover several: the part of a name selects every
 label, column or sprint it fits, and the answer says which.
 
@@ -233,7 +245,7 @@ mcp/
 │   ├── config.ts         # Cross-platform config directory resolution
 │   ├── credentials.ts    # Credential file reading and server resolution
 │   ├── resolve-name.ts   # Which label, column or sprint a name means
-│   ├── utils.ts          # Formatting helpers (markdown output)
+│   ├── utils.ts          # parseTicketKey(), formatting helpers (markdown output)
 │   └── tools/
 │       ├── tickets.ts    # Ticket CRUD tools
 │       ├── projects.ts   # Project/member/column tools

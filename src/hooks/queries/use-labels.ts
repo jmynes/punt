@@ -1,6 +1,7 @@
 'use client'
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { ticketKeys } from '@/hooks/queries/use-tickets'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { getDataProvider } from '@/lib/data-provider'
@@ -130,6 +131,8 @@ export function useUpdateLabel(projectId: string) {
       showToast.success('Label updated')
       queryClient.invalidateQueries({ queryKey: labelKeys.byProject(projectId) })
       queryClient.invalidateQueries({ queryKey: labelKeys.byProjectWithCounts(projectId) })
+      // Tickets embed their labels, and this tab skips the event of its own change
+      queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(projectId) })
     },
     onError: (err) => {
       showToast.error(err.message)
@@ -153,6 +156,8 @@ export function useDeleteLabel(projectId: string) {
       showToast.success('Label deleted')
       queryClient.invalidateQueries({ queryKey: labelKeys.byProject(projectId) })
       queryClient.invalidateQueries({ queryKey: labelKeys.byProjectWithCounts(projectId) })
+      // Tickets embed their labels, and this tab skips the event of its own change
+      queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(projectId) })
     },
     onError: (err) => {
       showToast.error(err.message)

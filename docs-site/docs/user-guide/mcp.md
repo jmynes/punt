@@ -503,7 +503,8 @@ Create a new label.
 
 #### update_label
 
-Update a label.
+Change the name or color of a label. The label stays on its tickets. A name that
+another label of the project already has is refused, and nothing is changed.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|

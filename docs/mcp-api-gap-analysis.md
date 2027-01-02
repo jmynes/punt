@@ -85,17 +85,10 @@ The MCP server currently exposes 31 tools covering tickets, projects, sprints, m
 |------|-------------|--------------|
 | `list_labels` | List labels | GET /api/projects/[projectId]/labels |
 | `create_label` | Create label | POST /api/projects/[projectId]/labels |
+| `update_label` | Update label (name, color) | PATCH /api/projects/[projectId]/labels/[labelId] |
 | `delete_label` | Delete label | DELETE /api/projects/[projectId]/labels/[labelId] |
 | `add_label_to_ticket` | Add label to ticket | PATCH /api/projects/[projectId]/tickets/[ticketId] |
 | `remove_label_from_ticket` | Remove from ticket | PATCH /api/projects/[projectId]/tickets/[ticketId] |
-
-#### Missing MCP Coverage
-
-| API Endpoint | Priority | Description |
-|--------------|----------|-------------|
-| PATCH /api/projects/[projectId]/labels/[labelId] | Medium | Update label (name, color) - API exists but MCP uses delete+recreate workaround |
-
-**Note:** The MCP `update_label` tool currently deletes and recreates the label, which loses the label ID and any ticket associations. A proper API-based update should be implemented.
 
 ---
 
@@ -251,13 +244,9 @@ The following MCP tools bypass the API and query the database directly:
 
 **Risk:** Bypasses API authorization checks. Should be refactored to use API endpoints consistently.
 
-### 2. Label Update Workaround
+### 2. Label Update Workaround (resolved)
 
-The `update_label` MCP tool deletes and recreates labels instead of using a proper PATCH endpoint. This causes:
-- Loss of label ID (tickets need to be re-linked)
-- Potential data inconsistency during the delete/create window
-
-**Recommendation:** Add PATCH /api/projects/[projectId]/labels/[labelId] endpoint.
+`update_label` uses PATCH /api/projects/[projectId]/labels/[labelId] since PUNT-498.
 
 ### 3. Missing API for Direct Ticket Fetch by Number
 
@@ -356,7 +345,7 @@ Or the existing endpoint could support query params:
 - [projectId]/columns/[columnId] (GET, PATCH, DELETE)
 - [projectId]/events (GET - SSE)
 - [projectId]/labels (GET, POST)
-- [projectId]/labels/[labelId] (DELETE)
+- [projectId]/labels/[labelId] (GET, PATCH, DELETE)
 - [projectId]/members (GET, POST)
 - [projectId]/members/[memberId] (PATCH, DELETE)
 - [projectId]/my-permissions (GET)
