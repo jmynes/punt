@@ -77,6 +77,7 @@ export type EnvDecision =
  * `changes` are touched. Express setup never replaces a database URL that was
  * in use: it only fills in a missing AUTH_SECRET and turns a demo
  * configuration into a full one (the user has just chosen a full install).
+ * It does not edit an existing file only to add AUTH_TRUST_HOST either.
  */
 export function decideEnvUpdate(input: {
   express: boolean
@@ -87,6 +88,9 @@ export function decideEnvUpdate(input: {
   if (existing === null) return 'write'
   if (changes.length === 0) return 'unchanged'
   if (!express) return 'ask'
+  // A working configuration is not edited unasked for the sake of one
+  // optional line: the closing text says what `pnpm start` needs
+  if (changes.every((change) => change.key === 'AUTH_TRUST_HOST')) return 'unchanged'
 
   const values = readEnv(existing)
   const wasDemo = values.NEXT_PUBLIC_DEMO_MODE === 'true'

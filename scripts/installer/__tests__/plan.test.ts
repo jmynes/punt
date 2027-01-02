@@ -104,6 +104,17 @@ describe('decideEnvUpdate', () => {
     )
   })
 
+  it('express setup does not touch an existing file just to add AUTH_TRUST_HOST', () => {
+    const trust: EnvChange = { key: 'AUTH_TRUST_HOST', kind: 'set', note: '' }
+    expect(decideEnvUpdate({ express: true, existing: full, changes: [trust] })).toBe('unchanged')
+    // With a custom setup it is a question like any other line
+    expect(decideEnvUpdate({ express: false, existing: full, changes: [trust] })).toBe('ask')
+    // and it goes along when express setup updates the file anyway
+    expect(
+      decideEnvUpdate({ express: true, existing: demo, changes: [urlChange, demoOff, trust] }),
+    ).toBe('update')
+  })
+
   it('express setup fills in a missing secret and turns a demo file into a full one', () => {
     expect(
       decideEnvUpdate({ express: true, existing: 'CUSTOM=1\n', changes: [urlChange, secret] }),

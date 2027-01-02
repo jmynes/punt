@@ -4,8 +4,8 @@ import { parse } from 'dotenv'
 import { describe, expect, it } from 'vitest'
 import {
   describeEnvChanges,
+  hostTrust,
   isUsableSecret,
-  lacksTrustedHost,
   planEnvFile,
   planTestEnvFile,
 } from '../env-file'
@@ -75,6 +75,7 @@ describe('planEnvFile with an existing .env', () => {
     "AUTH_SECRET='kept/secret+with=signs'",
     'MY_CUSTOM_SETTING=hello world',
     'EMAIL_PROVIDER=smtp',
+    'AUTH_URL="https://punt.example.com"',
     '',
   ].join('\n')
 
@@ -168,7 +169,7 @@ describe('planEnvFile with an existing .env', () => {
 
   it('updates every active assignment of a key and no commented one', () => {
     const content =
-      '# DATABASE_URL="comment"\nDATABASE_URL=one\nAUTH_SECRET=s3cret-value\nDATABASE_URL=two\n'
+      '# DATABASE_URL="comment"\nDATABASE_URL=one\nAUTH_SECRET=s3cret-value\nAUTH_TRUST_HOST=false\nDATABASE_URL=two\n'
     const plan = planEnvFile({
       mode: 'full',
       existing: content,
@@ -177,7 +178,7 @@ describe('planEnvFile with an existing .env', () => {
       generateSecret: newSecret,
     })
     expect(plan.content).toBe(
-      `# DATABASE_URL="comment"\nDATABASE_URL="${URL_A}"\nAUTH_SECRET=s3cret-value\nDATABASE_URL="${URL_A}"\n`,
+      `# DATABASE_URL="comment"\nDATABASE_URL="${URL_A}"\nAUTH_SECRET=s3cret-value\nAUTH_TRUST_HOST=false\nDATABASE_URL="${URL_A}"\n`,
     )
   })
 
@@ -198,6 +199,54 @@ describe('planEnvFile with an existing .env', () => {
   })
 })
 
+describe('AUTH_TRUST_HOST in a full install', () => {
+  const plan = (existing: string | null) =>
+    planEnvFile({
+      mode: 'full',
+      existing,
+      template: example,
+      databaseUrl: URL_A,
+      generateSecret: newSecret,
+    })
+  const base = `DATABASE_URL="${URL_A}"\nAUTH_SECRET=s3cret\n`
+
+  it('is set to true in a new file, on the line the example keeps for it', () => {
+    const result = plan(null)
+    expect(parse(result.content).AUTH_TRUST_HOST).toBe('true')
+    expect(result.content).toMatch(/^AUTH_TRUST_HOST=true$/m)
+    expect(result.content).not.toMatch(/^# AUTH_TRUST_HOST=true$/m)
+    expect(result.content.split('\n').length).toBe(example.split('\n').length)
+    expect(result.changes.map((change) => change.key)).toContain('AUTH_TRUST_HOST')
+    expect(result.trustHost).toBe('set')
+  })
+
+  it('is added to an existing file that says nothing about the host', () => {
+    const result = plan(base)
+    expect(result.content).toBe(`${base}AUTH_TRUST_HOST=true\n`)
+    expect(result.changes.map((change) => change.key)).toEqual(['AUTH_TRUST_HOST'])
+  })
+
+  it.each([
+    ['AUTH_TRUST_HOST=false', 'AUTH_TRUST_HOST=false\n'],
+    ['AUTH_TRUST_HOST=true', 'AUTH_TRUST_HOST=true\n'],
+    ['an empty AUTH_TRUST_HOST', 'AUTH_TRUST_HOST=\n'],
+    ['AUTH_URL', 'AUTH_URL="https://punt.example.com"\n'],
+    ['NEXTAUTH_URL', 'NEXTAUTH_URL="https://punt.example.com"\n'],
+    ['an empty AUTH_URL', 'AUTH_URL=\n'],
+    ['an empty NEXTAUTH_URL', 'NEXTAUTH_URL=\n'],
+  ])('leaves a file with %s exactly as it is', (_label, line) => {
+    const result = plan(`${base}${line}`)
+    expect(result.content).toBe(`${base}${line}`)
+    expect(result.changes).toEqual([])
+    expect(result.trustHost).toBe('kept')
+  })
+
+  it('takes no notice of a commented-out line', () => {
+    const result = plan(`${base}# AUTH_URL="https://punt.example.com"\n# AUTH_TRUST_HOST=false\n`)
+    expect(parse(result.content).AUTH_TRUST_HOST).toBe('true')
+  })
+})
+
 describe('isUsableSecret', () => {
   it('refuses nothing, blanks and the placeholder', () => {
     expect(isUsableSecret(undefined)).toBe(false)
@@ -207,23 +256,22 @@ describe('isUsableSecret', () => {
   })
 })
 
-describe('lacksTrustedHost', () => {
-  it('is true for the full-mode file the installer writes from the example', () => {
-    const plan = planEnvFile({
-      mode: 'full',
-      existing: null,
-      template: example,
-      databaseUrl: URL_A,
-      generateSecret: newSecret,
-    })
-    expect(lacksTrustedHost(plan.content)).toBe(true)
+describe('hostTrust', () => {
+  it('reads how Auth.js will treat the host outside pnpm dev', () => {
+    expect(hostTrust('AUTH_SECRET=x\n')).toBe('untrusted')
+    expect(hostTrust('AUTH_TRUST_HOST=true\n')).toBe('trusted')
+    expect(hostTrust('AUTH_URL="https://punt.example.com"\n')).toBe('trusted')
+    expect(hostTrust('AUTH_TRUST_HOST=\n')).toBe('untrusted')
+    // Auth.js does not read the value
+    expect(hostTrust('AUTH_TRUST_HOST=false\n')).toBe('trusted')
   })
 
-  it('is false once the host is trusted or the URL is given', () => {
-    expect(lacksTrustedHost('AUTH_TRUST_HOST=true\n')).toBe(false)
-    expect(lacksTrustedHost('NEXTAUTH_URL="https://punt.example.com"\n')).toBe(false)
-    expect(lacksTrustedHost('AUTH_URL="https://punt.example.com"\n')).toBe(false)
-    expect(lacksTrustedHost('AUTH_TRUST_HOST=false\n')).toBe(true)
+  it('knows that an empty AUTH_URL hides AUTH_TRUST_HOST', () => {
+    expect(hostTrust('AUTH_URL=\nAUTH_TRUST_HOST=true\n')).toBe('untrusted')
+  })
+
+  it('knows that NEXTAUTH_URL alone does not make the host trusted', () => {
+    expect(hostTrust('NEXTAUTH_URL="https://punt.example.com"\n')).toBe('untrusted')
   })
 })
 

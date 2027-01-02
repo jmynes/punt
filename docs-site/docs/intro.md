@@ -42,7 +42,7 @@ pnpm run setup
 The installer walks you through:
 1. **PostgreSQL detection** with platform-specific install instructions
 2. **Database setup** (user and database creation)
-3. **Environment configuration** (`.env` file with `AUTH_SECRET`)
+3. **Environment configuration** (`.env` file with `AUTH_SECRET`, and `AUTH_TRUST_HOST=true` so that `pnpm start` can sign people in)
 4. **Prisma schema push** and client generation
 5. **Admin user creation** with secure password
 

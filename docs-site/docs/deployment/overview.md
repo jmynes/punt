@@ -48,7 +48,9 @@ All deployments need certain environment variables:
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `AUTH_TRUST_HOST` | Trust proxy headers | `false` |
+| `AUTH_TRUST_HOST` | Accept the host name of each request. `pnpm start` signs nobody in without this or `AUTH_URL`. Any value counts, `false` too | not set (`true` after `pnpm run setup`) |
+| `AUTH_URL` | Fixed public URL for sign-in (e.g., `https://punt.example.com`, no path), instead of `AUTH_TRUST_HOST` | not set |
+| `NEXTAUTH_URL` | Public URL for email links. Does not replace `AUTH_TRUST_HOST` or `AUTH_URL` | not set |
 | `TRUST_PROXY` | Trust X-Forwarded-For | `false` |
 | `REAUTH_GRANT_TTL_SECONDS` | Seconds one password confirmation covers bulk changes and undo on the admin Users page (max 900) | `300` |
 | `NEXT_PUBLIC_DEMO_MODE` | Enable demo mode | `false` |
@@ -81,7 +83,7 @@ This interactively configures PostgreSQL, generates `.env`, pushes the database 
 
 The installer can be run again at any time. It keeps an existing `.env` (changing only the lines you agree to, never `AUTH_SECRET`), and shows every command that needs `sudo` before asking whether to run it. Express setup does not run those commands: it prints them.
 
-After `pnpm build`, `pnpm start` signs nobody in until `.env` has `AUTH_TRUST_HOST=true` (local use, or behind your own reverse proxy) or `NEXTAUTH_URL`; the installer reminds you when neither is set.
+`pnpm start` signs nobody in until `.env` has `AUTH_TRUST_HOST=true` or `AUTH_URL`. A full install sets `AUTH_TRUST_HOST=true` for you, unless `.env` already has a line for `AUTH_TRUST_HOST`, `AUTH_URL` or `NEXTAUTH_URL`: those are never changed. Express setup does not add it to an existing `.env` that already works; the closing text then says what is missing. Behind a proxy with a fixed public URL you can set `AUTH_URL` instead.
 
 :::tip
 `pnpm setup` is a built-in pnpm command. Always use `pnpm run setup` to run the PUNT installer.
@@ -285,7 +287,7 @@ secret nor the opt-in, because its webhooks are then being rejected.
 Before deploying to production:
 
 - [ ] Generate a strong `AUTH_SECRET`
-- [ ] Set `AUTH_TRUST_HOST=true` only behind trusted proxy
+- [ ] On a public server, keep `AUTH_TRUST_HOST=true` only behind a proxy that sets the `Host` header, or remove it and set `AUTH_URL` to the public URL
 - [ ] Set `TRUST_PROXY=true` only behind trusted proxy
 - [ ] Enable HTTPS (via reverse proxy or directly)
 - [ ] Configure firewall rules

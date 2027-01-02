@@ -2,8 +2,9 @@
  * What the installer writes to `.env` and for the tests. Pure: the caller
  * reads and writes the files.
  *
- * The installer owns three keys: DATABASE_URL, NEXT_PUBLIC_DEMO_MODE and, only
- * while it has no usable value, AUTH_SECRET. An existing `.env` is edited in
+ * The installer owns these keys: DATABASE_URL, NEXT_PUBLIC_DEMO_MODE, and two
+ * it only ever fills in, never changes: AUTH_SECRET while there is no usable
+ * value, and AUTH_TRUST_HOST (see `planEnvFile`). An existing `.env` is edited in
  * place, one line per key, so every other line survives. AUTH_SECRET is never
  * replaced: sessions are signed with it and two-factor secrets are encrypted
  * with a key derived from it.
@@ -54,6 +55,11 @@ export interface EnvPlan {
   content: string
   /** Whether the file's AUTH_SECRET is the one it had or a new one */
   authSecret: 'kept' | 'generated'
+  /**
+   * `set` when this plan adds AUTH_TRUST_HOST=true, `kept` when the file
+   * already says something about the host (or the plan is for demo mode)
+   */
+  trustHost: 'set' | 'kept'
   /** The keys whose value changes compared with the existing file (all of them for a new file) */
   changes: EnvChange[]
 }
@@ -80,15 +86,20 @@ export function isUsableDatabaseUrl(value: string | undefined): value is string 
 }
 
 /**
- * True when `pnpm start` would refuse to sign anyone in with this `.env`:
- * outside `pnpm dev`, Auth.js answers only for a host it was told to trust
- * (AUTH_TRUST_HOST) or for the URL it was given (NEXTAUTH_URL / AUTH_URL).
+ * How Auth.js treats the request's host outside `pnpm dev` with this `.env`.
+ * It answers only for a host it was told to trust: `AUTH_TRUST_HOST` or
+ * `AUTH_URL` with any value (it does not read the value of AUTH_TRUST_HOST, so
+ * `false` trusts too). It looks at AUTH_URL first, and an empty `AUTH_URL=`
+ * hides AUTH_TRUST_HOST. `NEXTAUTH_URL` alone is not enough. Untrusted, every `/api/auth` request of
+ * `pnpm start` fails and nobody can sign in.
  */
-export function lacksTrustedHost(content: string): boolean {
+export function hostTrust(content: string): 'trusted' | 'untrusted' {
   const values = readEnv(content)
-  const trusted = values.AUTH_TRUST_HOST === 'true' || values.AUTH_TRUST_HOST === '1'
-  return !trusted && !values.NEXTAUTH_URL && !values.AUTH_URL
+  return (values.AUTH_URL ?? values.AUTH_TRUST_HOST) ? 'trusted' : 'untrusted'
 }
+
+/** Any active line for one of these means the host has been decided on. */
+const HOST_KEYS = ['AUTH_TRUST_HOST', 'AUTH_URL', 'NEXTAUTH_URL']
 
 export function readEnv(content: string): Record<string, string> {
   return parse(content)
@@ -128,6 +139,9 @@ export function setEnvValue(content: string, key: string, value: string): string
 /**
  * The `.env` the installer wants, from the one that exists (or none).
  *
+ * A full install also gets AUTH_TRUST_HOST=true when the file has no active
+ * line for any of AUTH_TRUST_HOST, AUTH_URL and NEXTAUTH_URL.
+ *
  * @returns the new text, and which keys change. `content` equals `existing`
  * when nothing does.
  */
@@ -138,6 +152,7 @@ export function planEnvFile(input: EnvPlanInput): EnvPlan {
   let content =
     existing ?? (mode === 'demo' ? DEMO_TEMPLATE : (input.template ?? FALLBACK_TEMPLATE))
 
+  let trustHost: EnvPlan['trustHost'] = 'kept'
   const set = (key: string, value: string, note: string, kind: EnvChange['kind'] = 'set') => {
     content = setEnvValue(content, key, value)
     changes.push({ key, kind, note })
@@ -150,6 +165,13 @@ export function planEnvFile(input: EnvPlanInput): EnvPlan {
     }
     if (before.NEXT_PUBLIC_DEMO_MODE === 'true') {
       set('NEXT_PUBLIC_DEMO_MODE', 'false', 'set to false (demo mode off)')
+    }
+    // Without it `pnpm build` + `pnpm start` signs nobody in. Only for a file
+    // that says nothing about the host yet: an active line with any value, an
+    // empty one included, is the owner's decision
+    if (HOST_KEYS.every((key) => before[key] === undefined)) {
+      set('AUTH_TRUST_HOST', 'true', 'set to true (so that "pnpm start" can sign people in)')
+      trustHost = 'set'
     }
   } else {
     if (before.NEXT_PUBLIC_DEMO_MODE !== 'true') {
@@ -169,7 +191,7 @@ export function planEnvFile(input: EnvPlanInput): EnvPlan {
     authSecret = 'generated'
   }
 
-  return { content, authSecret, changes }
+  return { content, authSecret, trustHost, changes }
 }
 
 /** One line per change, for the question "update these lines?". */

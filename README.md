@@ -46,6 +46,8 @@ pnpm dev
 
 Open [http://localhost:3000](http://localhost:3000) and log in with the credentials you created.
 
+For the faster production server, run `pnpm build` and `pnpm start` instead. `pnpm start` needs `AUTH_TRUST_HOST=true` or `AUTH_URL` in `.env` to sign people in; the installer sets the first in a full install.
+
 **Recommended for MCP / Claude Code workflow:**
 - [GitHub CLI (`gh`)](https://cli.github.com/) -- for PR creation, merging, and issue management from the terminal
 

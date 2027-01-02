@@ -44,7 +44,7 @@ import {
 } from './installer/database'
 import {
   describeEnvChanges,
-  lacksTrustedHost,
+  hostTrust,
   planEnvFile,
   planTestEnvFile,
   readEnv,
@@ -930,13 +930,14 @@ function generateAuthSecret(): string {
  * by line, after showing which lines; AUTH_SECRET and every line the
  * installer does not own stay as they are.
  *
- * @returns false when the file was left saying something else than this run chose
+ * @returns `applied`: false when the file was left saying something else than
+ * this run chose; `trustHostSet`: true when AUTH_TRUST_HOST=true was written
  */
 async function configureEnvFile(
   prompt: Prompter,
   options: { mode: 'full' | 'demo'; databaseUrl?: string; express: boolean },
   issues: string[],
-): Promise<boolean> {
+): Promise<{ applied: boolean; trustHostSet: boolean }> {
   const envPath = join(ROOT, '.env')
   const existing = readIfExists(envPath)
   const plan = planEnvFile({
@@ -952,12 +953,16 @@ async function configureEnvFile(
     writeFileSync(envPath, plan.content, { encoding: 'utf-8', mode: 0o600 })
     success(options.mode === 'demo' ? 'Wrote .env for demo mode.' : 'Wrote .env file.')
     info('AUTH_SECRET generated.')
-    return true
+    return { applied: true, trustHostSet: plan.trustHost === 'set' }
   }
 
   if (decision === 'unchanged') {
-    success('.env already has these settings: left as it is.')
-    return true
+    success(
+      plan.changes.length === 0
+        ? '.env already has these settings: left as it is.'
+        : '.env already has the database settings: left as it is.',
+    )
+    return { applied: true, trustHostSet: false }
   }
 
   info('.env already exists. These lines differ from what this run chose:')
@@ -974,7 +979,7 @@ async function configureEnvFile(
   if (update) {
     writeFileSync(envPath, plan.content, { encoding: 'utf-8', mode: 0o600 })
     success(`Updated .env (${plan.changes.map((change) => change.key).join(', ')}).`)
-    return true
+    return { applied: true, trustHostSet: plan.trustHost === 'set' }
   }
 
   warn('Keeping .env as it is.')
@@ -989,7 +994,7 @@ async function configureEnvFile(
         `in .env, or run "pnpm run setup" again ${options.express ? 'without express setup' : 'and let it update that line'}`,
     )
   }
-  return false
+  return { applied: false, trustHostSet: false }
 }
 
 /** Tell the tests where their database is, without touching the tracked `.env.test`. */
@@ -1119,7 +1124,8 @@ async function main(): Promise<number> {
   // ----------------------------------------------------------
   stepHeader(3, TOTAL_STEPS, 'Environment Configuration')
 
-  await configureEnvFile(prompt, { mode: 'full', databaseUrl, express }, issues)
+  const envResult = await configureEnvFile(prompt, { mode: 'full', databaseUrl, express }, issues)
+  const trustHostSet = envResult.trustHostSet
 
   if (databases.length > 1) {
     configureTestEnv(buildDatabaseUrl({ ...settings, database: testDbName }))
@@ -1202,7 +1208,7 @@ async function main(): Promise<number> {
   // ----------------------------------------------------------
   // Done
   // ----------------------------------------------------------
-  printCompletionBanner(issues, databaseReady)
+  printCompletionBanner(issues, databaseReady, trustHostSet)
   prompt.close()
   return databaseReady ? 0 : 1
 }
@@ -1211,7 +1217,8 @@ async function setupDemoMode(prompt: Prompter) {
   stepHeader(1, 3, 'Demo Mode Configuration')
 
   const demoIssues: string[] = []
-  const demoOn = await configureEnvFile(prompt, { mode: 'demo', express: false }, demoIssues)
+  const demoOn = (await configureEnvFile(prompt, { mode: 'demo', express: false }, demoIssues))
+    .applied
 
   stepHeader(2, 3, 'Install Dependencies')
 
@@ -1438,7 +1445,7 @@ async function createAdminUser(prompt: Prompter, issues: string[]) {
   }
 }
 
-function printCompletionBanner(issues: string[], databaseReady: boolean) {
+function printCompletionBanner(issues: string[], databaseReady: boolean, trustHostSet: boolean) {
   console.log('')
   if (!databaseReady) {
     console.log(fmt.yellow(`  ========================================`))
@@ -1482,12 +1489,19 @@ function printCompletionBanner(issues: string[], databaseReady: boolean) {
   info('Production (recommended — significantly faster):')
   console.log(`    ${fmt.dim('pnpm build')}           Build for production`)
   console.log(`    ${fmt.dim('pnpm start')}           Start production server`)
-  if (lacksTrustedHost(readIfExists(join(ROOT, '.env')) ?? '')) {
-    console.log(
-      `    ${fmt.dim('pnpm start signs nobody in until .env has AUTH_TRUST_HOST=true (this machine,')}`,
+  const env = readIfExists(join(ROOT, '.env')) ?? ''
+  if (trustHostSet) {
+    info(
+      'AUTH_TRUST_HOST=true was set in .env so that "pnpm start" can sign people in; ' +
+        'behind a proxy with a fixed public URL you can set AUTH_URL instead.',
     )
-    console.log(
-      `    ${fmt.dim('or behind your own reverse proxy) or NEXTAUTH_URL (see the notes in .env).')}`,
+  } else if (hostTrust(env) === 'untrusted') {
+    warn(
+      readEnv(env).AUTH_URL === ''
+        ? '"pnpm start" signs nobody in with this .env: AUTH_URL is empty. Give it the public ' +
+            'URL, or remove that line and set AUTH_TRUST_HOST=true.'
+        : '"pnpm start" signs nobody in with this .env: add AUTH_TRUST_HOST=true, ' +
+            'or AUTH_URL with the public URL (NEXTAUTH_URL alone is not enough).',
     )
   }
   console.log('')

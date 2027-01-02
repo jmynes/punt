@@ -45,8 +45,9 @@ All configuration is done through environment variables in `.env`. See `.env.exa
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `AUTH_TRUST_HOST` | Trust the host header (set `true` behind a reverse proxy or with `pnpm start`) | _not set_ |
-| `NEXTAUTH_URL` | Canonical app URL in production (e.g., `https://punt.example.com`) | _auto-detected_ |
+| `AUTH_TRUST_HOST` | Accept the host name of each request. `pnpm start` signs nobody in without this or `AUTH_URL`; `pnpm dev` needs neither. Any value counts, `false` too | _not set_ (`true` after `pnpm run setup`) |
+| `AUTH_URL` | Fixed public URL for sign-in (e.g., `https://punt.example.com`), instead of `AUTH_TRUST_HOST` | _not set_ |
+| `NEXTAUTH_URL` | Public URL for email links. Does not replace `AUTH_TRUST_HOST` or `AUTH_URL` | _not set_ |
 | `TRUST_PROXY` | Trust `X-Forwarded-For` for rate limiting (only behind a trusted proxy) | `false` |
 | `REAUTH_GRANT_TTL_SECONDS` | How long one password confirmation covers bulk changes and undo on the admin Users page (at most 900) | `300` |
 | `NEXT_PUBLIC_DEBUG` | Enable debug logging in the browser console | `false` |
@@ -119,7 +120,7 @@ pnpm build
 pnpm start
 ```
 
-Set `AUTH_TRUST_HOST=true` when running with `pnpm start` or behind a reverse proxy.
+`pnpm start` needs `AUTH_TRUST_HOST=true` or `AUTH_URL` in `.env`, or nobody can sign in. `pnpm run setup` sets `AUTH_TRUST_HOST=true` in a full install; if you wrote `.env` yourself, add one of them.
 
 ### One process only
 
