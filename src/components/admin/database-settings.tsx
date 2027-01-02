@@ -21,16 +21,17 @@ import { useCallback, useMemo, useRef, useState } from 'react'
 import { Accordion } from '@/components/ui/accordion'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
   checkIfExportEncrypted,
-  type ExportSizeEstimate,
   fileToBase64,
   isZipContent,
   useDatabaseStats,
   useExportEstimate,
 } from '@/hooks/queries/use-database-backup'
+import { estimatedExportSize } from '@/lib/export-estimate'
 import { DatabaseExportDialog } from './database-export-dialog'
 import { DatabaseImportDialog } from './database-import-dialog'
 import { DatabaseWipeDialog } from './database-wipe-dialog'
@@ -85,44 +86,6 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`
 }
 
-/**
- * Calculate estimated export size based on current options.
- * Uses pre-calculated byte estimates from the API for each category.
- */
-function calculateEstimatedSize(
-  estimate: ExportSizeEstimate | undefined,
-  options: {
-    includeAttachments: boolean
-    includeComments: boolean
-    includeActivities: boolean
-    excludeProjectIds: Set<string>
-  },
-): number {
-  if (!estimate) return 0
-
-  let total = estimate.global.estimatedBytes + estimate.global.avatarSizeBytes
-
-  for (const project of estimate.projects) {
-    if (options.excludeProjectIds.has(project.id)) continue
-
-    total += project.baseEstimatedBytes
-
-    if (options.includeAttachments) {
-      total += project.attachmentSizeBytes
-    }
-
-    if (options.includeComments) {
-      total += project.commentEstimatedBytes
-    }
-
-    if (options.includeActivities) {
-      total += project.activityEstimatedBytes
-    }
-  }
-
-  return total
-}
-
 export function DatabaseSettings() {
   const { data: stats } = useDatabaseStats()
   const { data: estimate } = useExportEstimate()
@@ -132,6 +95,8 @@ export function DatabaseSettings() {
   const [exportPassword, setExportPassword] = useState('')
   const [confirmExportPassword, setConfirmExportPassword] = useState('')
   const [showExportPassword, setShowExportPassword] = useState(false)
+  // Encryption is the default; a plain export has to be chosen
+  const [exportUnencrypted, setExportUnencrypted] = useState(false)
   const [includeAttachments, setIncludeAttachments] = useState(true)
   const [includeComments, setIncludeComments] = useState(true)
   const [includeActivities, setIncludeActivities] = useState(true)
@@ -153,6 +118,7 @@ export function DatabaseSettings() {
   const handleExportComplete = () => {
     setExportPassword('')
     setConfirmExportPassword('')
+    setExportUnencrypted(false)
     setIncludeAttachments(true)
     setIncludeComments(true)
     setIncludeActivities(true)
@@ -230,7 +196,7 @@ export function DatabaseSettings() {
   // Calculate estimated export size
   const estimatedSize = useMemo(
     () =>
-      calculateEstimatedSize(estimate, {
+      estimatedExportSize(estimate, {
         includeAttachments,
         includeComments,
         includeActivities,
@@ -241,6 +207,20 @@ export function DatabaseSettings() {
 
   const totalProjects = estimate?.projects.length ?? 0
   const allProjectsExcluded = totalProjects > 0 && excludeProjectIds.size >= totalProjects
+
+  // The server refuses a plain export when accounts have 2FA, so the choice
+  // is not offered then
+  const plainExport = exportUnencrypted && !totpRequiresPassword
+  const exportBlocked =
+    (!plainExport && (!exportPassword || confirmExportPassword !== exportPassword)) ||
+    allProjectsExcluded
+
+  const handlePlainExportChange = (checked: boolean) => {
+    setExportUnencrypted(checked)
+    // A password typed before is not kept around for an export that does not use it
+    setExportPassword('')
+    setConfirmExportPassword('')
+  }
 
   // Check if any advanced option differs from default
   const hasCustomOptions =
@@ -271,13 +251,7 @@ export function DatabaseSettings() {
           <form
             onSubmit={(e) => {
               e.preventDefault()
-              const isDisabled =
-                (totpRequiresPassword && !exportPassword) ||
-                (exportPassword || confirmExportPassword
-                  ? confirmExportPassword !== exportPassword
-                  : false) ||
-                allProjectsExcluded
-              if (!isDisabled) handleExportClick()
+              if (!exportBlocked) handleExportClick()
             }}
             className="space-y-5"
           >
@@ -392,11 +366,17 @@ export function DatabaseSettings() {
                   <div className="grid gap-2 max-h-48 overflow-y-auto pr-1">
                     {estimate.projects.map((project) => {
                       const isIncluded = !excludeProjectIds.has(project.id)
-                      const projectSize = calculateEstimatedSize(
+                      const projectSize = estimatedExportSize(
                         {
                           ...estimate,
                           projects: [project],
-                          global: { ...estimate.global, estimatedBytes: 0, avatarSizeBytes: 0 },
+                          global: {
+                            ...estimate.global,
+                            estimatedBytes: 0,
+                            avatarSizeBytes: 0,
+                            unassignedFileSizeBytes: 0,
+                            logoSizeBytes: 0,
+                          },
                         },
                         {
                           includeAttachments,
@@ -453,96 +433,135 @@ export function DatabaseSettings() {
             {/* Encryption */}
             <div className="space-y-3">
               <h4 className="text-xs font-medium uppercase tracking-wider text-zinc-500">
-                Encryption {totpRequiresPassword ? '(Required)' : '(Optional)'}
+                Encryption
               </h4>
-              {totpRequiresPassword && !exportPassword && (
-                <div className="flex items-start gap-2 p-3 bg-amber-900/20 border border-amber-800/50 rounded-lg">
-                  <Info className="h-4 w-4 text-amber-400 flex-shrink-0 mt-0.5" />
-                  <p className="text-xs text-amber-400">
+              <div
+                data-testid="export-contents-warning"
+                className="flex items-start gap-2 p-3 bg-amber-900/20 border border-amber-800/50 rounded-lg"
+              >
+                <AlertTriangle className="h-4 w-4 text-amber-400 flex-shrink-0 mt-0.5" />
+                <p className="text-xs text-amber-400">
+                  A backup contains every account&apos;s password hash and email address, and the
+                  API keys, webhook secrets and 2FA data stored in PUNT. Keep the file as safe as a
+                  password, encrypted or not.
+                </p>
+              </div>
+              {totpRequiresPassword && (
+                <div className="flex items-start gap-2 p-3 bg-zinc-800/50 border border-zinc-700/50 rounded-lg">
+                  <Info className="h-4 w-4 text-zinc-400 flex-shrink-0 mt-0.5" />
+                  <p className="text-xs text-zinc-400">
                     {usersWithTotp} user{usersWithTotp !== 1 ? 's' : ''} ha
-                    {usersWithTotp !== 1 ? 've' : 's'} 2FA enabled. Password encryption is required
-                    to preserve 2FA secrets across servers.
+                    {usersWithTotp !== 1 ? 've' : 's'} 2FA enabled, so the backup cannot be exported
+                    without a password: it is what keeps the 2FA secrets usable on another server.
                   </p>
                 </div>
               )}
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="exportPassword" className="text-xs text-zinc-400">
-                    Password
-                  </Label>
-                  <div className="relative">
-                    <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
-                    <Input
-                      id="exportPassword"
-                      type="text"
-                      value={exportPassword}
-                      onChange={(e) => setExportPassword(e.target.value)}
-                      placeholder={totpRequiresPassword ? 'Required' : 'Leave empty to skip'}
-                      className={`bg-zinc-800 border-zinc-700 text-zinc-100 pl-10 pr-10 ${!showExportPassword ? 'password-mask' : ''}`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowExportPassword(!showExportPassword)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
-                    >
-                      {showExportPassword ? (
-                        <EyeOff className="h-4 w-4" />
-                      ) : (
-                        <Eye className="h-4 w-4" />
-                      )}
-                    </button>
+              {!plainExport && (
+                <>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="exportPassword" className="text-xs text-zinc-400">
+                        Password
+                      </Label>
+                      <div className="relative">
+                        <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
+                        <Input
+                          id="exportPassword"
+                          type="text"
+                          required
+                          value={exportPassword}
+                          onChange={(e) => setExportPassword(e.target.value)}
+                          placeholder="Encryption password"
+                          className={`bg-zinc-800 border-zinc-700 text-zinc-100 pl-10 pr-10 ${!showExportPassword ? 'password-mask' : ''}`}
+                        />
+                        <button
+                          type="button"
+                          aria-label={showExportPassword ? 'Hide password' : 'Show password'}
+                          onClick={() => setShowExportPassword(!showExportPassword)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
+                        >
+                          {showExportPassword ? (
+                            <EyeOff className="h-4 w-4" />
+                          ) : (
+                            <Eye className="h-4 w-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="confirmExportPassword" className="text-xs text-zinc-400">
+                        Confirm Password
+                      </Label>
+                      <div className="relative">
+                        <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
+                        <Input
+                          id="confirmExportPassword"
+                          type="text"
+                          required
+                          value={confirmExportPassword}
+                          onChange={(e) => setConfirmExportPassword(e.target.value)}
+                          placeholder="Re-enter password"
+                          className={`bg-zinc-800 border-zinc-700 text-zinc-100 pl-10 pr-10 ${!showExportPassword ? 'password-mask' : ''} ${
+                            confirmExportPassword && confirmExportPassword !== exportPassword
+                              ? 'border-red-500'
+                              : ''
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          aria-label={showExportPassword ? 'Hide password' : 'Show password'}
+                          onClick={() => setShowExportPassword(!showExportPassword)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
+                        >
+                          {showExportPassword ? (
+                            <EyeOff className="h-4 w-4" />
+                          ) : (
+                            <Eye className="h-4 w-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="confirmExportPassword" className="text-xs text-zinc-400">
-                    Confirm Password
-                  </Label>
-                  <div className="relative">
-                    <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
-                    <Input
-                      id="confirmExportPassword"
-                      type="text"
-                      value={confirmExportPassword}
-                      onChange={(e) => setConfirmExportPassword(e.target.value)}
-                      placeholder="Re-enter password"
-                      className={`bg-zinc-800 border-zinc-700 text-zinc-100 pl-10 pr-10 ${!showExportPassword ? 'password-mask' : ''} ${
-                        confirmExportPassword && confirmExportPassword !== exportPassword
-                          ? 'border-red-500'
-                          : ''
-                      }`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowExportPassword(!showExportPassword)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300"
-                    >
-                      {showExportPassword ? (
-                        <EyeOff className="h-4 w-4" />
-                      ) : (
-                        <Eye className="h-4 w-4" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-              </div>
-              <PasswordStrengthIndicator password={exportPassword} />
-              {confirmExportPassword && confirmExportPassword !== exportPassword && (
-                <p className="text-xs text-red-400">Passwords do not match.</p>
+                  <PasswordStrengthIndicator password={exportPassword} />
+                  {confirmExportPassword && confirmExportPassword !== exportPassword && (
+                    <p className="text-xs text-red-400">Passwords do not match.</p>
+                  )}
+                  <p className="text-xs text-amber-500">
+                    Remember this password. You will need it to restore the backup.
+                  </p>
+                  <p data-testid="export-files-note" className="text-xs text-zinc-500">
+                    The password encrypts the data: accounts, projects, tickets and settings. The
+                    files (attachments, embedded images, profile pictures and the logo) are stored
+                    in the ZIP as they are.
+                  </p>
+                </>
               )}
-              <p className="text-xs text-amber-500">
-                Remember this password. You will need it to restore the backup.
-              </p>
+              {!totpRequiresPassword && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <Checkbox
+                      id="exportUnencrypted"
+                      className="border-zinc-500 data-[state=checked]:border-amber-500 data-[state=checked]:bg-amber-600"
+                      checked={exportUnencrypted}
+                      onCheckedChange={(checked) => handlePlainExportChange(checked === true)}
+                    />
+                    <Label htmlFor="exportUnencrypted" className="text-sm text-zinc-300">
+                      Export without encryption
+                    </Label>
+                  </div>
+                  {plainExport && (
+                    <p data-testid="export-plain-warning" className="text-xs text-red-400">
+                      Without a password, anyone who has the file can read everything in it,
+                      password hashes and API keys included.
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             <Button
               type="submit"
-              disabled={
-                (totpRequiresPassword && !exportPassword) ||
-                (exportPassword || confirmExportPassword
-                  ? confirmExportPassword !== exportPassword
-                  : false) ||
-                allProjectsExcluded
-              }
+              disabled={exportBlocked}
               variant="primary"
               className="w-full sm:w-auto"
             >
@@ -703,7 +722,7 @@ export function DatabaseSettings() {
         open={showExportDialog}
         onOpenChange={setShowExportDialog}
         exportOptions={{
-          password: exportPassword || undefined,
+          password: plainExport ? undefined : exportPassword || undefined,
           includeAttachments,
           includeAvatars: true,
           includeComments,

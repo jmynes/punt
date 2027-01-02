@@ -1,7 +1,12 @@
 import { NextResponse } from 'next/server'
 import { handleApiError } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
+import { backupFileSegments } from '@/lib/backup-files'
 import { db } from '@/lib/db'
+import { getUploadRoot } from '@/lib/serve-upload'
+import { storedUploadUrl } from '@/lib/stored-uploads'
+import { isStoredUploadPath } from '@/lib/upload-paths'
+import { getFileStorage } from '@/lib/upload-storage'
 
 export interface ExportSizeEstimate {
   /** Per-project breakdown */
@@ -15,6 +20,12 @@ export interface ExportSizeEstimate {
     activityCount: number
     attachmentCount: number
     attachmentSizeBytes: number
+    /**
+     * Stored files of the project that are not attachments: images embedded
+     * in descriptions and comments. Exported together with the attachments.
+     */
+    embeddedFileCount: number
+    embeddedFileSizeBytes: number
     /** Bytes for always-included data: tickets, roles, columns, labels, sprints, members, etc. */
     baseEstimatedBytes: number
     /** Bytes for comment data (togglable) */
@@ -26,6 +37,13 @@ export interface ExportSizeEstimate {
   global: {
     userCount: number
     avatarSizeBytes: number
+    /**
+     * Stored files that belong to no project (not attached to any ticket).
+     * Exported together with the attachments, whichever projects are left out.
+     */
+    unassignedFileSizeBytes: number
+    /** The custom logo, which every export with files carries */
+    logoSizeBytes: number
     systemSettingsBytes: number
     estimatedBytes: number
   }
@@ -33,6 +51,9 @@ export interface ExportSizeEstimate {
   totals: {
     baseDataBytes: number
     attachmentBytes: number
+    /** Embedded images of all projects and the files that belong to none */
+    embeddedFileBytes: number
+    logoBytes: number
     avatarBytes: number
     commentBytes: number
     activityBytes: number
@@ -73,6 +94,40 @@ const AVG_TICKET_EDIT_SIZE = 500
 // JSON array nesting adds indentation overhead (~10%)
 const JSON_NESTING_OVERHEAD = 1.1
 
+/** How many files are measured at a time. */
+const STAT_BATCH = 64
+
+/**
+ * The size on disk of each stored upload (`Upload.path`); a file that is not
+ * there, or a path no stored upload can have, counts as 0: the export leaves
+ * it out too.
+ */
+async function storedFileSizes(paths: string[]): Promise<Map<string, number>> {
+  const storage = getFileStorage()
+  const root = getUploadRoot()
+  const sizes = new Map<string, number>()
+  for (let start = 0; start < paths.length; start += STAT_BATCH) {
+    await Promise.all(
+      paths.slice(start, start + STAT_BATCH).map(async (path) => {
+        const stat = isStoredUploadPath(path)
+          ? await storage.stat(storage.join(root, path)).catch(() => null)
+          : null
+        sizes.set(path, stat?.size ?? 0)
+      }),
+    )
+  }
+  return sizes
+}
+
+/** The size of the custom logo the settings name, 0 when there is none to export. */
+async function logoFileSize(logoUrl: string | null | undefined): Promise<number> {
+  const segments = logoUrl ? backupFileSegments(logoUrl, 'logo') : null
+  if (!segments) return 0
+  const storage = getFileStorage()
+  const stat = await storage.stat(storage.join(getUploadRoot(), ...segments)).catch(() => null)
+  return stat?.size ?? 0
+}
+
 /**
  * GET /api/admin/database/export/estimate
  *
@@ -104,6 +159,8 @@ export async function GET() {
       projectSprintHistoryCounts,
       projectTicketEditCounts,
       projectTicketLinkCounts,
+      uploads,
+      attachmentUrls,
     ] = await Promise.all([
       db.project.findMany({
         select: { id: true, name: true, key: true, color: true },
@@ -175,7 +232,29 @@ export async function GET() {
         ) sub
         GROUP BY "projectId"
       `,
+      db.upload.findMany({ select: { path: true, projectId: true } }),
+      db.attachment.findMany({ select: { url: true } }),
     ])
+
+    // Stored files that are not attachments (images embedded in descriptions
+    // and comments): an export with files carries them too. The attachments
+    // are counted from their rows above, so a file that is attached is left
+    // out here.
+    const attachedUrls = new Set(attachmentUrls.map((attachment) => attachment.url))
+    const embedded = uploads.filter((upload) => !attachedUrls.has(storedUploadUrl(upload.path)))
+    const embeddedSizes = await storedFileSizes(embedded.map((upload) => upload.path))
+    const embeddedMap = new Map<string | null, { count: number; totalSize: number }>()
+    for (const upload of embedded) {
+      const size = embeddedSizes.get(upload.path) ?? 0
+      if (size === 0) continue
+      const entry = embeddedMap.get(upload.projectId) ?? { count: 0, totalSize: 0 }
+      embeddedMap.set(upload.projectId, {
+        count: entry.count + 1,
+        totalSize: entry.totalSize + size,
+      })
+    }
+    const unassignedFileSizeBytes = embeddedMap.get(null)?.totalSize ?? 0
+    const logoSizeBytes = await logoFileSize(systemSettings?.logoUrl)
 
     // Build lookup maps
     const ticketCountMap = new Map<string, number>(
@@ -227,6 +306,7 @@ export async function GET() {
       const commentCount = commentCountMap.get(project.id) ?? 0
       const activityCount = activityCountMap.get(project.id) ?? 0
       const attachmentInfo = attachmentMap.get(project.id) ?? { count: 0, totalSize: 0 }
+      const embeddedInfo = embeddedMap.get(project.id) ?? { count: 0, totalSize: 0 }
       const roleCount = roleCountMap.get(project.id) ?? 0
       const columnCount = columnCountMap.get(project.id) ?? 0
       const labelCount = labelCountMap.get(project.id) ?? 0
@@ -268,6 +348,8 @@ export async function GET() {
         activityCount,
         attachmentCount: attachmentInfo.count,
         attachmentSizeBytes: attachmentInfo.totalSize,
+        embeddedFileCount: embeddedInfo.count,
+        embeddedFileSizeBytes: embeddedInfo.totalSize,
         baseEstimatedBytes,
         commentEstimatedBytes,
         activityEstimatedBytes,
@@ -287,6 +369,9 @@ export async function GET() {
       (sum: number, p) => sum + p.attachmentSizeBytes,
       0,
     )
+    const totalEmbeddedFileBytes =
+      unassignedFileSizeBytes +
+      projectEstimates.reduce((sum: number, p) => sum + p.embeddedFileSizeBytes, 0)
     const totalCommentBytes = projectEstimates.reduce(
       (sum: number, p) => sum + p.commentEstimatedBytes,
       0,
@@ -301,18 +386,24 @@ export async function GET() {
       global: {
         userCount,
         avatarSizeBytes,
+        unassignedFileSizeBytes,
+        logoSizeBytes,
         systemSettingsBytes,
         estimatedBytes: globalEstimatedBytes,
       },
       totals: {
         baseDataBytes: totalBaseData,
         attachmentBytes: totalAttachmentBytes,
+        embeddedFileBytes: totalEmbeddedFileBytes,
+        logoBytes: logoSizeBytes,
         avatarBytes: avatarSizeBytes,
         commentBytes: totalCommentBytes,
         activityBytes: totalActivityBytes,
         totalBytes:
           totalBaseData +
           totalAttachmentBytes +
+          totalEmbeddedFileBytes +
+          logoSizeBytes +
           avatarSizeBytes +
           totalCommentBytes +
           totalActivityBytes,

@@ -312,7 +312,7 @@ src/
 
 Vitest + React Testing Library + MSW. Tests in `__tests__/` subdirectories. See `docs/TESTING.md` for detailed guide.
 
-Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vitest.config.ts` (currently lines 67 / statements 66 / functions 65 / branches 52). The floor sits just below actual coverage and should only ever be raised, never lowered — bumping it up as coverage improves prevents backsliding. The aspirational target remains 80% global / 90% for stores/API/utils; the gap is tracked for follow-up work. Database tests run in a separate vitest project to prevent race conditions. Tests require a PostgreSQL test database (see `.env.test`).
+Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vitest.config.ts` (currently lines 67 / statements 66 / functions 65 / branches 52). The floor sits just below actual coverage and should only ever be raised, never lowered — bumping it up as coverage improves prevents backsliding. The aspirational target remains 80% global / 90% for stores/API/utils; the gap is tracked for follow-up work. Database tests run in a separate vitest project to prevent race conditions. Tests require a PostgreSQL test database (see `.env.test`; a machine with another test database URL sets `DATABASE_URL` in the gitignored `.env.test.local`, which is loaded first, instead of editing the tracked file).
 
 ### Security
 
@@ -363,7 +363,12 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 - Avatar images: resize, metadata stripping, WebP conversion
 - Max 20 attachments per ticket (configurable)
 - A multi-file `POST /api/upload` is all-or-nothing: every file is validated before any is written, and a failed write removes the files already written
-- Backups: an export with files contains every recorded upload of the exported projects (attachments and images embedded in descriptions and comments) and the `Upload` rows; an import restores both (a backup without `uploads` gets rows from the backfill). Import writes a file only below the uploads directory, under a stored-upload name (attachments, embedded images) or in `avatars/`; any other entry is skipped and listed in `files.rejectedFiles`. Export reads only such paths too
+- Backups: an export with files contains every recorded upload of the exported projects (attachments and images embedded in descriptions and comments) and the `Upload` rows; an import restores both (a backup without `uploads` gets rows from the backfill). Import writes a file only below the uploads directory, under a stored-upload name (attachments, embedded images), in `avatars/`, or as the custom logo in `branding/` under a name the logo route gives (`logo-<time>.webp|svg`); any other entry is skipped and listed in `files.rejectedFiles`. Export reads only such paths too. What is written is decided by the rows of the backup (`restoreFiles()` in `src/lib/database-import.ts`), never by the names of the ZIP's entries
+- The custom logo (`SystemSettings.logoUrl`) is in every ZIP export. On import, a logo that is neither in the backup (JSON backups, ZIPs of earlier versions) nor on the server resets the setting to the default logo (`files.logoMissing`) instead of leaving it pointing at nothing
+- A backup holds password hashes, email addresses, API keys, webhook secrets and 2FA data. The export form (Admin > Database) says so and asks for an encryption password by default; a plain export has to be chosen ("Export without encryption") and is not offered while an account has 2FA. The API is unchanged: `password` is optional there, except with 2FA accounts. The password encrypts `backup.json` only; files in the ZIP are stored as they are
+- A backup file that is not whole is a 400, not a 500: `parseExportFile()` answers `DAMAGED_BACKUP` for a ZIP without its end record, with data after it, or with an entry that fails its checksum (every entry is checked before anything is replaced), and `EMPTY_BACKUP` for an empty file. Import, preview and the first-run import all go through it
+- Every Prisma model is exported, imported and wiped, or listed with a reason in `src/lib/__tests__/backup-model-coverage.test.ts`, which reads the models from the schema: a new model fails it until you decide. Both wipes name every table themselves (the `Upload` rows have no cascade)
+- The import restores a ticket's links in second passes (parent, labels, `createdByAgentId` once the agents exist) and writes `updatedAt` with each, so an imported ticket keeps its date. After the transaction it runs `ensureCustomIndexes()`
 
 **Client-side:**
 - localStorage validation during hydration prevents crashes from corrupted data
@@ -388,7 +393,8 @@ Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vi
 | `src/lib/serve-upload.ts` | Request-time serving of `public/uploads` with range requests, ETag/304 and Content-Disposition (used by `src/app/api/uploads/[...path]/route.ts`, which decides who may read) |
 | `src/lib/upload-access.ts` | Who may read an uploaded file, and which project it belongs to: `canReadUpload()`, `recordUploads()`, `claimUploadsToAttach()`, `claimEmbeddedUploads()`, `moveTicketUploads()` |
 | `src/lib/image-url.ts` | Images in descriptions and comments: `parseImageUrl()` (what the image dialog accepts), `displayImageUrl()` (base path added at render time) |
-| `src/lib/backup-files.ts` | `backupFileSegments()`: the only place a file path in a backup (or a row that names one) is turned into a path below the uploads directory |
+| `src/lib/backup-files.ts` | `backupFileSegments()`: the only place a file path in a backup (or a row that names one) is turned into a path below the uploads directory (kinds: `upload`, `avatar`, `logo`) |
+| `src/lib/export-estimate.ts` | `estimatedExportSize()`: the size the export form shows, from the server's estimate (attachments, embedded images, files of no project, logo) |
 | `src/lib/upload-paths.ts` | Pure helpers: public upload folders, stored-file name check, `extractUploadPaths()` from text |
 | `src/lib/upload-backfill.ts` | `backfillUploadRecords()` for files that predate the `Upload` table (also run by database import) |
 | `src/lib/user-directory.ts` | Who sees other accounts: `directoryModeFor()`, `memberUserSelect()`, `findUserToAdd()` |
@@ -497,7 +503,14 @@ git checkout main && git pull && git branch -d <branch-name>
 
 Railway config in `railway.toml`. Node.js >= 22.22.1 required (enforced in `package.json` and `.node-version`). Requires PostgreSQL 16+.
 
-**Guided installer:** `pnpm run setup` walks through PostgreSQL detection, database creation, `.env` configuration, Prisma setup, and admin user creation. Also supports a demo mode path (no database). Script lives at `scripts/setup.ts`.
+**Guided installer:** `pnpm run setup` walks through PostgreSQL detection, database creation, `.env` configuration, Prisma setup, and admin user creation. Also supports a demo mode path (no database). `scripts/setup.ts` is only the terminal side; every decision is a pure function in `scripts/installer/` with tests in `scripts/installer/__tests__/` (part of `pnpm test`). Rules to keep when changing it:
+- Anything that runs with `sudo` or changes the system (installing PostgreSQL, `sudo -u postgres psql`, `pg_hba.conf`) goes through the privilege gate (`createPrivilegeGate()` in `scripts/installer/privilege.ts`): it prints the exact commands, needs an explicit yes (default no), and runs only the commands it showed. Express setup never asks and never runs them: it prints them and the run ends as "Setup Not Finished" (exit code 1). Never call `sudo` outside the gate, and never let `setAutoAccept` answer for it.
+- What the role can do itself is done over its own connection with no privilege (`psqlAsRole()`): sign-in check, database check, `CREATE DATABASE`. `decideDatabaseStep()` (`plan.ts`) decides from the sign-in error (`classifyConnectionError()`) whether the superuser is needed at all; never for a remote host.
+- An existing `.env` is never replaced. `planEnvFile()` (`env-file.ts`) edits the installer's own keys in place (`DATABASE_URL`, `NEXT_PUBLIC_DEMO_MODE`; `AUTH_SECRET` only when there is none; `AUTH_TRUST_HOST=true` in a full install only when there is no active `AUTH_TRUST_HOST`, `AUTH_URL` or `NEXTAUTH_URL` line, because `pnpm start` signs nobody in without it) and `decideEnvUpdate()` says whether to ask. A re-run offers the database settings already in `.env` (`reusableDatabaseSettings()`). `AUTH_SECRET` is never regenerated: TOTP secrets are encrypted with a key derived from it.
+- The database URL is built by `buildDatabaseUrl()` (user, password and database percent-encoded).
+- The tracked `.env.test` is never written. A test database with another URL goes to `.env.test.local` (gitignored), which `vitest.config.ts` loads first.
+- The hidden password prompt handles input per character (`feedHiddenInput()` in `input.ts`), so a pasted line with its Enter works.
+- Script paths come from `fileURLToPath(import.meta.url)`, never `new URL(...).pathname` (percent-encoded: breaks in a checkout path with a space). `scripts/installer/__tests__/paths.test.ts` checks `scripts/`, `prisma/`, `mcp/src` and the root config files.
 
 **Prerequisites:** PostgreSQL 16+. Set `DATABASE_URL` in `.env` to your PostgreSQL connection string.
 

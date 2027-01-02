@@ -5,7 +5,7 @@ import { importDatabase, parseExportFile } from '@/lib/database-import'
 import { db } from '@/lib/db'
 
 const SetupImportSchema = z.object({
-  content: z.string().min(1),
+  content: z.string(),
   decryptionPassword: z.string().optional(),
 })
 

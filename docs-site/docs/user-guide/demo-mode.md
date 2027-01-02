@@ -18,6 +18,8 @@ pnpm run setup
 
 When prompted "Would you like to set up in demo mode?", select **yes**. The installer will create a `.env` file with the correct settings and generate the Prisma client.
 
+If a `.env` already exists, the installer shows the lines it would change (`NEXT_PUBLIC_DEMO_MODE=true`) and asks first. Your `DATABASE_URL`, `AUTH_SECRET` and other settings stay.
+
 ### Manual Setup
 
 Set the environment variable before starting PUNT:
@@ -157,7 +159,7 @@ When ready to move from demo to production:
    ```bash
    pnpm run setup
    ```
-   This will configure PostgreSQL, create your `.env`, push the schema, and create an admin user.
+   This will configure PostgreSQL, set `DATABASE_URL` and turn demo mode off in your `.env` (keeping `AUTH_SECRET` and your other lines), push the schema, and create an admin user.
 
 2. Or set up manually:
    ```bash

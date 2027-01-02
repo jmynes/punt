@@ -48,7 +48,9 @@ All deployments need certain environment variables:
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `AUTH_TRUST_HOST` | Trust proxy headers | `false` |
+| `AUTH_TRUST_HOST` | Accept the host name of each request. `pnpm start` signs nobody in without this or `AUTH_URL`. Any value counts, `false` too | not set (`true` after `pnpm run setup`) |
+| `AUTH_URL` | Fixed public URL for sign-in (e.g., `https://punt.example.com`, no path), instead of `AUTH_TRUST_HOST` | not set |
+| `NEXTAUTH_URL` | Public URL for email links. Does not replace `AUTH_TRUST_HOST` or `AUTH_URL` | not set |
 | `TRUST_PROXY` | Trust X-Forwarded-For | `false` |
 | `REAUTH_GRANT_TTL_SECONDS` | Seconds one password confirmation covers bulk changes and undo on the admin Users page (max 900) | `300` |
 | `NEXT_PUBLIC_DEMO_MODE` | Enable demo mode | `false` |
@@ -78,6 +80,10 @@ pnpm run setup
 ```
 
 This interactively configures PostgreSQL, generates `.env`, pushes the database schema, and creates an admin user. It also offers a **demo mode** path that skips database setup entirely.
+
+The installer can be run again at any time. It keeps an existing `.env` (changing only the lines you agree to, never `AUTH_SECRET`), and shows every command that needs `sudo` before asking whether to run it. Express setup does not run those commands: it prints them.
+
+`pnpm start` signs nobody in until `.env` has `AUTH_TRUST_HOST=true` or `AUTH_URL`. A full install sets `AUTH_TRUST_HOST=true` for you, unless `.env` already has a line for `AUTH_TRUST_HOST`, `AUTH_URL` or `NEXTAUTH_URL`: those are never changed. Express setup does not add it to an existing `.env` that already works; the closing text then says what is missing. Behind a proxy with a fixed public URL you can set `AUTH_URL` instead.
 
 :::tip
 `pnpm setup` is a built-in pnpm command. Always use `pnpm run setup` to run the PUNT installer.
@@ -281,7 +287,7 @@ secret nor the opt-in, because its webhooks are then being rejected.
 Before deploying to production:
 
 - [ ] Generate a strong `AUTH_SECRET`
-- [ ] Set `AUTH_TRUST_HOST=true` only behind trusted proxy
+- [ ] On a public server, keep `AUTH_TRUST_HOST=true` only behind a proxy that sets the `Host` header, or remove it and set `AUTH_URL` to the public URL
 - [ ] Set `TRUST_PROXY=true` only behind trusted proxy
 - [ ] Enable HTTPS (via reverse proxy or directly)
 - [ ] Configure firewall rules
@@ -373,8 +379,17 @@ pg_dump $DATABASE_URL > backup.sql
 ```
 
 Or use PUNT's built-in export:
-1. Admin Panel → Database → Export
-2. Store the JSON backup securely
+1. Admin Panel → Database → Export, with an encryption password
+2. Store the backup file like a credential
+
+Either kind of backup contains every account's password hash and email
+address, API keys and webhook secrets. A `pg_dump` file and a PUNT export
+without a password hold them readable; see
+[What a backup contains](/user-guide/admin#what-a-backup-contains-and-encryption).
+
+Restore a PUNT export into a database prepared with `pnpm db:push`. The
+import also creates the indexes that `pnpm db:push` adds on top of the schema,
+so a database prepared with a plain `prisma db push` ends up with them too.
 
 ### File Backup
 
@@ -383,6 +398,9 @@ Backup the uploads directory:
 ```bash
 tar -czhf uploads-backup.tar.gz /path/to/punt/public/uploads/
 ```
+
+A PUNT export made in the web interface already contains the uploaded files
+of the exported projects, the profile pictures and the custom logo.
 
 ## Upgrade Notes
 

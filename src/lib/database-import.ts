@@ -20,7 +20,9 @@ import {
 } from '@/generated/prisma/client'
 import { type BackupFileKind, backupFileSegments } from '@/lib/backup-files'
 import { decrypt } from '@/lib/crypto'
+import { ensureCustomIndexes } from '@/lib/custom-indexes'
 import { db } from '@/lib/db'
+import { logger } from '@/lib/logger'
 import {
   type AnyDatabaseExport,
   AnyDatabaseExportSchema,
@@ -72,6 +74,14 @@ export interface ImportResult {
     /** Stored files that are not attachments: images embedded in descriptions and comments */
     uploadsRestored: number
     uploadsMissing: number
+    /** The custom logo the settings name was written from the backup */
+    logoRestored: boolean
+    /**
+     * The settings named a custom logo whose file is neither in the backup
+     * nor on this server (or is not a place a logo can be): the logo setting
+     * was reset to the default logo instead of pointing at nothing
+     */
+    logoMissing: boolean
     missingFiles: string[]
     /**
      * Files the backup names that were not written because the name is not
@@ -100,16 +110,54 @@ async function extractBackupJsonFromZip(
   zipBuffer: Buffer,
   password?: string,
 ): Promise<{ success: true; parsed: ParsedBackup } | ImportError> {
-  const zip = await JSZip.loadAsync(zipBuffer)
-  const backupEntry = zip.file('backup.json')
-
-  if (!backupEntry) {
-    return { success: false, error: 'backup.json not found in ZIP archive' }
+  if (!endsWithZipDirectory(zipBuffer)) {
+    return { success: false, error: DAMAGED_BACKUP }
   }
 
-  const backupJson = await backupEntry.async('string')
+  let backupJson: string
+  try {
+    // checkCRC32: every entry is read and compared with its checksum now, so
+    // a file damaged anywhere is refused before anything is replaced
+    const zip = await JSZip.loadAsync(zipBuffer, { checkCRC32: true })
+    const backupEntry = zip.file('backup.json')
+    if (!backupEntry) {
+      return { success: false, error: 'backup.json not found in ZIP archive' }
+    }
+    backupJson = await backupEntry.async('string')
+  } catch {
+    // JSZip throws for an archive it cannot read ("Corrupted zip: can't find
+    // end of central directory", a failed checksum, ...): the file is at
+    // fault, not the server
+    return { success: false, error: DAMAGED_BACKUP }
+  }
 
   return parseBackupJson(backupJson, password)
+}
+
+/** What an import answers for a file that is not a whole ZIP archive. */
+export const DAMAGED_BACKUP =
+  'The backup file is damaged or incomplete. Download it again or use another copy.'
+
+/** What an import answers for a file with nothing in it. */
+export const EMPTY_BACKUP = 'The backup file is empty.'
+
+/** The fixed part of a ZIP "end of central directory" record, and its signature. */
+const ZIP_END_RECORD_SIZE = 22
+const ZIP_END_SIGNATURE = Buffer.from([0x50, 0x4b, 0x05, 0x06])
+
+/**
+ * Whether a buffer ends with a ZIP end-of-central-directory record, as every
+ * whole archive does: the record, its comment, and nothing after it.
+ *
+ * A download that was cut short has no such record. A file with other data
+ * after the archive has one, and JSZip would read the archive and ignore the
+ * rest; such a file is not the one the export wrote, so it is refused too.
+ */
+export function endsWithZipDirectory(buffer: Buffer): boolean {
+  const position = buffer.lastIndexOf(ZIP_END_SIGNATURE)
+  if (position < 0 || position + ZIP_END_RECORD_SIZE > buffer.length) return false
+  const commentLength = buffer.readUInt16LE(position + ZIP_END_RECORD_SIZE - 2)
+  return position + ZIP_END_RECORD_SIZE + commentLength === buffer.length
 }
 
 // Maximum size for backup JSON to prevent memory exhaustion attacks
@@ -288,6 +336,8 @@ export async function parseExportFile(
   // Convert string to buffer if needed
   const buffer = typeof content === 'string' ? Buffer.from(content, 'utf8') : content
 
+  if (buffer.length === 0) return { success: false, error: EMPTY_BACKUP }
+
   // Check if it's a ZIP file
   if (isZipFile(buffer)) {
     const result = await extractBackupJsonFromZip(buffer, password)
@@ -340,12 +390,16 @@ export function isExportEncrypted(content: string | Buffer): boolean {
 }
 
 /**
- * Restores files from a ZIP archive to the uploads directory. A file whose
- * URL is not one `backupFileSegments` accepts is skipped and listed in
- * `rejectedFiles`.
+ * Restores the files of a backup to the uploads directory: the ones a ZIP
+ * archive carries, and the custom logo (which a backup without files names
+ * too). A file whose URL is not one `backupFileSegments` accepts is skipped
+ * and listed in `rejectedFiles`.
+ *
+ * What is written is decided by the rows of the backup, never by the names
+ * of the archive's entries: an entry no row names is not looked at.
  */
-async function restoreFilesFromZip(
-  zipBuffer: Buffer,
+async function restoreFiles(
+  zipBuffer: Buffer | undefined,
   data: ExportData,
   options?: ExportOptionsType,
 ): Promise<ImportResult['files']> {
@@ -356,21 +410,25 @@ async function restoreFilesFromZip(
     avatarsMissing: 0,
     uploadsRestored: 0,
     uploadsMissing: 0,
+    logoRestored: false,
+    logoMissing: false,
     missingFiles: [],
     rejectedFiles: [],
   }
 
-  const zip = await JSZip.loadAsync(zipBuffer)
   const fileMap = new Map<string, JSZip.JSZipObject>()
 
   // Build map of files in the ZIP
-  zip.forEach((relativePath, file) => {
-    if (relativePath.startsWith('files/') && !file.dir) {
-      // Map to URL path (files/uploads/foo.jpg -> /uploads/foo.jpg)
-      const urlPath = relativePath.replace(/^files/, '')
-      fileMap.set(urlPath, file)
-    }
-  })
+  if (zipBuffer) {
+    const zip = await JSZip.loadAsync(zipBuffer)
+    zip.forEach((relativePath, file) => {
+      if (relativePath.startsWith('files/') && !file.dir) {
+        // Map to URL path (files/uploads/foo.jpg -> /uploads/foo.jpg)
+        const urlPath = relativePath.replace(/^files/, '')
+        fileMap.set(urlPath, file)
+      }
+    })
+  }
 
   const storage = getFileStorage()
   const uploadRoot = getUploadRoot()
@@ -407,7 +465,7 @@ async function restoreFilesFromZip(
 
   // Restore uploaded files: the attachments, then every other recorded upload
   // (images embedded in descriptions and comments)
-  if (options?.includeAttachments) {
+  if (zipBuffer && options?.includeAttachments) {
     const handled = new Set<string>()
     for (const attachment of data.attachments) {
       if (!attachment.url) continue
@@ -427,7 +485,7 @@ async function restoreFilesFromZip(
   }
 
   // Restore avatar files
-  if (options?.includeAvatars) {
+  if (zipBuffer && options?.includeAvatars) {
     for (const user of data.users) {
       if (!user.avatar) continue
       const outcome = await restore(user.avatar, 'avatar')
@@ -436,7 +494,45 @@ async function restoreFilesFromZip(
     }
   }
 
+  // The custom logo. Every archive written since the logo was included has
+  // its file; an older archive and a JSON backup name it without carrying it.
+  // Then the file this server already has is the logo (a restore in place),
+  // and only a logo that is nowhere counts as missing.
+  const logoUrl = data.systemSettings?.logoUrl
+  if (logoUrl) {
+    const destination = backupFileSegments(logoUrl, 'logo')
+    if (!destination) {
+      result.rejectedFiles.push(logoUrl)
+      result.logoMissing = true
+    } else if (fileMap.has(logoUrl)) {
+      const outcome = await restore(logoUrl, 'logo')
+      result.logoRestored = outcome === 'restored'
+      result.logoMissing = outcome !== 'restored'
+    } else if (!(await storage.stat(storage.join(uploadRoot, ...destination)))) {
+      result.missingFiles.push(logoUrl)
+      result.logoMissing = true
+    }
+  }
+
   return result
+}
+
+/**
+ * Show the default logo when the imported settings name a custom logo that
+ * is not there: a setting that points at a missing file is a broken image on
+ * every page, the login page included.
+ */
+async function resetMissingLogo(): Promise<void> {
+  const settings = await db.systemSettings.findUnique({
+    where: { id: 'system-settings' },
+    select: { logoMode: true },
+  })
+  if (!settings) return
+  await db.systemSettings.update({
+    where: { id: 'system-settings' },
+    data: { logoUrl: null, logoMode: settings.logoMode === 'custom' ? 'default' : undefined },
+    select: { id: true },
+  })
 }
 
 /**
@@ -523,6 +619,8 @@ export async function importDatabase(
     avatarsMissing: 0,
     uploadsRestored: 0,
     uploadsMissing: 0,
+    logoRestored: false,
+    logoMissing: false,
     missingFiles: [],
     rejectedFiles: [],
   }
@@ -878,12 +976,14 @@ export async function importDatabase(
         }
         counts.tickets = dataToImport.tickets.length
 
-        // Connect parent tickets (second pass for self-referencing FK)
+        // Connect parent tickets (second pass for self-referencing FK).
+        // `updatedAt` is written with it: an update that leaves it out gets
+        // the time of the import, and the ticket would look edited today.
         for (const ticket of dataToImport.tickets) {
           if (ticket.parentId) {
             await tx.ticket.update({
               where: { id: ticket.id },
-              data: { parentId: ticket.parentId },
+              data: { parentId: ticket.parentId, updatedAt: new Date(ticket.updatedAt) },
               select: { id: true },
             })
           }
@@ -898,6 +998,7 @@ export async function importDatabase(
                 labels: {
                   connect: ticket.labelIds.map((id) => ({ id })),
                 },
+                updatedAt: new Date(ticket.updatedAt),
               },
               select: { id: true },
             })
@@ -1061,6 +1162,24 @@ export async function importDatabase(
             })
           }
           counts.agents = agents.length
+
+          // Tickets were imported before the agents they point at (step 11):
+          // link each to the agent that created it, now that the row exists.
+          // An agent the backup does not carry stays unlinked; what the
+          // ticket shows about it is in the snapshot columns either way.
+          const agentIds = new Set(agents.map((agent) => agent.id))
+          for (const ticket of dataToImport.tickets) {
+            if (ticket.createdByAgentId && agentIds.has(ticket.createdByAgentId)) {
+              await tx.ticket.update({
+                where: { id: ticket.id },
+                data: {
+                  createdByAgentId: ticket.createdByAgentId,
+                  updatedAt: new Date(ticket.updatedAt),
+                },
+                select: { id: true },
+              })
+            }
+          }
         }
       }
 
@@ -1129,9 +1248,22 @@ export async function importDatabase(
     },
   )
 
-  // Restore files from ZIP after successful database import
-  if (options?.zipBuffer) {
-    files = await restoreFilesFromZip(options.zipBuffer, data, options.exportOptions)
+  // Restore files after successful database import
+  files = await restoreFiles(options?.zipBuffer, data, options?.exportOptions)
+  if (files.logoMissing) await resetMissingLogo()
+
+  // The indexes the Prisma schema cannot express (usernames and email
+  // addresses unique regardless of case, sprint numbers unique per project).
+  // `pnpm db:push` creates them; a database prepared with a plain
+  // `prisma db push` and filled by an import would be left without.
+  // The import stands without them, so a failure here is logged, not raised.
+  try {
+    await ensureCustomIndexes(db, { info: () => {}, warn: (message) => logger.warn(message) })
+  } catch (error) {
+    logger.error(
+      'Could not create the custom indexes after import; run `pnpm db:indexes`',
+      error instanceof Error ? error : undefined,
+    )
   }
 
   return { success: true, counts, files, twoFactorResets }
