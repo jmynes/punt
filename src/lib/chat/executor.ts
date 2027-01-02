@@ -25,7 +25,7 @@
  */
 
 import type { Prisma } from '@/generated/prisma/client'
-import { isAllowed } from '@/lib/api-errors'
+import { isAllowed, isApiError } from '@/lib/api-errors'
 import { type AgentContext, agentColumns, computeTicketChanges } from '@/lib/audit'
 import { requirePermission, requireTicketPermission } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
@@ -37,6 +37,7 @@ import {
   updateTicket as updateTicketInProject,
   updateTicketSchema,
 } from '@/lib/ticket-update'
+import { toolInputSchemas } from './tool-input'
 import type { ChatToolName } from './tools'
 
 // biome-ignore lint/suspicious/noExplicitAny: dynamic AI model input
@@ -65,11 +66,24 @@ interface ToolActor extends ProjectViewer {
  */
 export async function executeTool(
   toolName: ChatToolName,
-  input: ToolInput,
+  rawInput: ToolInput,
   userId: string,
   agent?: AgentContext | null,
 ): Promise<ToolResult> {
   try {
+    // The name and the input are the model's: nothing runs before both are checked
+    if (!Object.hasOwn(toolInputSchemas, toolName)) {
+      return { success: false, result: `Unknown tool: ${toolName}` }
+    }
+    const parsed = toolInputSchemas[toolName].safeParse(rawInput)
+    if (!parsed.success) {
+      const problems = parsed.error.issues.map((issue) =>
+        [issue.path.join('.'), issue.message].filter(Boolean).join(': '),
+      )
+      return { success: false, result: `Invalid input for ${toolName}: ${problems.join('; ')}` }
+    }
+    const input: ToolInput = parsed.data
+
     // Read now, not when the conversation started: a tool call can come
     // minutes after the request was authenticated
     const user = await db.user.findUnique({
@@ -106,10 +120,12 @@ export async function executeTool(
         return { success: false, result: `Unknown tool: ${toolName}` }
     }
   } catch (error) {
-    return {
-      success: false,
-      result: `Error: ${error instanceof Error ? error.message : 'Unknown error'}`,
-    }
+    // The result is shown to the user and sent to the model provider: a refusal
+    // of the API may go there, the text of an unexpected error (a query, a host
+    // name) only to the log
+    if (isApiError(error)) return { success: false, result: `Error: ${error.message}` }
+    console.error(`[Claude Chat] Tool ${toolName} failed:`, error)
+    return { success: false, result: 'Error: the tool failed unexpectedly' }
   }
 }
 
