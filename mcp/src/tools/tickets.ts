@@ -170,8 +170,9 @@ function formatTicketUpdated(key: string, oldTicket: TicketData, newTicket: Tick
   }
 
   // Parent comparison
-  const oldParentKey = oldTicket.parent ? `${key.split('-')[0]}-${oldTicket.parent.number}` : null
-  const newParentKey = newTicket.parent ? `${key.split('-')[0]}-${newTicket.parent.number}` : null
+  const projectKey = parseTicketKey(key)?.projectKey
+  const oldParentKey = oldTicket.parent ? `${projectKey}-${oldTicket.parent.number}` : null
+  const newParentKey = newTicket.parent ? `${projectKey}-${newTicket.parent.number}` : null
   if (oldParentKey !== newParentKey) {
     changes.push(`**Parent:** ${oldParentKey ?? 'none'} -> ${newParentKey ?? 'none'}`)
   }

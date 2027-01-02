@@ -6,10 +6,16 @@ import type {
 } from './api-client.js'
 
 /**
- * Parse a ticket key like "PUNT-2" into project key and number
+ * Parse a ticket key like "PUNT-2" into project key and number. The only
+ * parser of ticket keys: every tool that takes one goes through it.
+ *
+ * It accepts the project keys the app accepts (`key` of `createProjectSchema`
+ * in src/app/api/projects/route.ts): any 1 to 10 characters, stored in upper
+ * case. So "AB2-15", "2B-1" and "MY-APP-3" are ticket keys; the number is
+ * what follows the last hyphen.
  */
 export function parseTicketKey(key: string): { projectKey: string; number: number } | null {
-  const match = key.match(/^([A-Z][A-Z0-9]*)-(\d+)$/i)
+  const match = key.match(/^([\s\S]{1,10})-(\d+)$/)
   if (!match) return null
   return {
     projectKey: match[1].toUpperCase(),

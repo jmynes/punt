@@ -146,7 +146,7 @@ export async function listTickets(projectKey: string, options?: ListTicketsOptio
     params.set('hasAttachments', String(options.hasAttachments))
   }
   const query = params.toString()
-  const path = `/api/projects/${projectKey}/tickets${query ? `?${query}` : ''}`
+  const path = `/api/projects/${encodeURIComponent(projectKey)}/tickets${query ? `?${query}` : ''}`
   return apiRequest<TicketData[]>('GET', path)
 }
 
@@ -172,7 +172,11 @@ export interface CreateTicketInput {
 }
 
 export async function createTicket(projectKey: string, data: CreateTicketInput) {
-  return apiRequest<TicketData>('POST', `/api/projects/${projectKey}/tickets`, data)
+  return apiRequest<TicketData>(
+    'POST',
+    `/api/projects/${encodeURIComponent(projectKey)}/tickets`,
+    data,
+  )
 }
 
 export interface UpdateTicketInput {
@@ -196,11 +200,18 @@ export interface UpdateTicketInput {
 }
 
 export async function updateTicket(projectKey: string, ticketId: string, data: UpdateTicketInput) {
-  return apiRequest<TicketData>('PATCH', `/api/projects/${projectKey}/tickets/${ticketId}`, data)
+  return apiRequest<TicketData>(
+    'PATCH',
+    `/api/projects/${encodeURIComponent(projectKey)}/tickets/${ticketId}`,
+    data,
+  )
 }
 
 export async function deleteTicket(projectKey: string, ticketId: string) {
-  return apiRequest<void>('DELETE', `/api/projects/${projectKey}/tickets/${ticketId}`)
+  return apiRequest<void>(
+    'DELETE',
+    `/api/projects/${encodeURIComponent(projectKey)}/tickets/${ticketId}`,
+  )
 }
 
 export interface MoveTicketToProjectResponse {
@@ -217,7 +228,7 @@ export async function moveTicketToProject(
 ) {
   return apiRequest<MoveTicketToProjectResponse>(
     'POST',
-    `/api/projects/${projectKey}/tickets/${ticketId}/move`,
+    `/api/projects/${encodeURIComponent(projectKey)}/tickets/${ticketId}/move`,
     { targetProjectId: targetProjectKey },
   )
 }
@@ -278,7 +289,7 @@ export async function listProjects() {
 }
 
 export async function getProject(projectKey: string) {
-  return apiRequest<ProjectData>('GET', `/api/projects/${projectKey}`)
+  return apiRequest<ProjectData>('GET', `/api/projects/${encodeURIComponent(projectKey)}`)
 }
 
 export interface CreateProjectInput {
@@ -299,7 +310,7 @@ export interface UpdateProjectInput {
 }
 
 export async function updateProject(projectKey: string, data: UpdateProjectInput) {
-  return apiRequest<ProjectData>('PATCH', `/api/projects/${projectKey}`, data)
+  return apiRequest<ProjectData>('PATCH', `/api/projects/${encodeURIComponent(projectKey)}`, data)
 }
 
 /**
@@ -316,7 +327,7 @@ export interface ConfirmationInput {
 export async function deleteProject(projectKey: string, confirmation: ConfirmationInput = {}) {
   // Always a body, also when nothing was given: the server then answers with
   // what is missing instead of failing to parse the request
-  return apiRequest<void>('DELETE', `/api/projects/${projectKey}`, {
+  return apiRequest<void>('DELETE', `/api/projects/${encodeURIComponent(projectKey)}`, {
     confirmPassword: confirmation.confirmPassword,
     totpCode: confirmation.totpCode,
     isRecoveryCode: confirmation.isRecoveryCode,
@@ -334,7 +345,7 @@ export interface ColumnData {
 }
 
 export async function listColumns(projectKey: string) {
-  return apiRequest<ColumnData[]>('GET', `/api/projects/${projectKey}/columns`)
+  return apiRequest<ColumnData[]>('GET', `/api/projects/${encodeURIComponent(projectKey)}/columns`)
 }
 
 export interface CreateColumnInput {
@@ -343,7 +354,11 @@ export interface CreateColumnInput {
 }
 
 export async function createColumn(projectKey: string, data: CreateColumnInput) {
-  return apiRequest<ColumnData>('POST', `/api/projects/${projectKey}/columns`, data)
+  return apiRequest<ColumnData>(
+    'POST',
+    `/api/projects/${encodeURIComponent(projectKey)}/columns`,
+    data,
+  )
 }
 
 export interface UpdateColumnInput {
@@ -352,7 +367,11 @@ export interface UpdateColumnInput {
 }
 
 export async function updateColumn(projectKey: string, columnId: string, data: UpdateColumnInput) {
-  return apiRequest<ColumnData>('PATCH', `/api/projects/${projectKey}/columns/${columnId}`, data)
+  return apiRequest<ColumnData>(
+    'PATCH',
+    `/api/projects/${encodeURIComponent(projectKey)}/columns/${columnId}`,
+    data,
+  )
 }
 
 export async function deleteColumn(
@@ -362,7 +381,7 @@ export async function deleteColumn(
 ) {
   return apiRequest<void>(
     'DELETE',
-    `/api/projects/${projectKey}/columns/${columnId}?moveTicketsTo=${moveTicketsToColumnId}`,
+    `/api/projects/${encodeURIComponent(projectKey)}/columns/${columnId}?moveTicketsTo=${moveTicketsToColumnId}`,
   )
 }
 
@@ -384,11 +403,14 @@ export interface SprintData {
 }
 
 export async function listSprints(projectKey: string) {
-  return apiRequest<SprintData[]>('GET', `/api/projects/${projectKey}/sprints`)
+  return apiRequest<SprintData[]>('GET', `/api/projects/${encodeURIComponent(projectKey)}/sprints`)
 }
 
 export async function getSprint(projectKey: string, sprintId: string) {
-  return apiRequest<SprintData>('GET', `/api/projects/${projectKey}/sprints/${sprintId}`)
+  return apiRequest<SprintData>(
+    'GET',
+    `/api/projects/${encodeURIComponent(projectKey)}/sprints/${sprintId}`,
+  )
 }
 
 export interface CreateSprintInput {
@@ -401,7 +423,11 @@ export interface CreateSprintInput {
 }
 
 export async function createSprint(projectKey: string, data: CreateSprintInput) {
-  return apiRequest<SprintData>('POST', `/api/projects/${projectKey}/sprints`, data)
+  return apiRequest<SprintData>(
+    'POST',
+    `/api/projects/${encodeURIComponent(projectKey)}/sprints`,
+    data,
+  )
 }
 
 export interface UpdateSprintInput {
@@ -413,7 +439,11 @@ export interface UpdateSprintInput {
 }
 
 export async function updateSprint(projectKey: string, sprintId: string, data: UpdateSprintInput) {
-  return apiRequest<SprintData>('PATCH', `/api/projects/${projectKey}/sprints/${sprintId}`, data)
+  return apiRequest<SprintData>(
+    'PATCH',
+    `/api/projects/${encodeURIComponent(projectKey)}/sprints/${sprintId}`,
+    data,
+  )
 }
 
 export async function startSprint(
@@ -423,7 +453,7 @@ export async function startSprint(
 ) {
   return apiRequest<SprintData>(
     'POST',
-    `/api/projects/${projectKey}/sprints/${sprintId}/start`,
+    `/api/projects/${encodeURIComponent(projectKey)}/sprints/${sprintId}/start`,
     data || {},
   )
 }
@@ -435,13 +465,16 @@ export async function completeSprint(
 ) {
   return apiRequest<SprintData>(
     'POST',
-    `/api/projects/${projectKey}/sprints/${sprintId}/complete`,
+    `/api/projects/${encodeURIComponent(projectKey)}/sprints/${sprintId}/complete`,
     data,
   )
 }
 
 export async function deleteSprint(projectKey: string, sprintId: string) {
-  return apiRequest<void>('DELETE', `/api/projects/${projectKey}/sprints/${sprintId}`)
+  return apiRequest<void>(
+    'DELETE',
+    `/api/projects/${encodeURIComponent(projectKey)}/sprints/${sprintId}`,
+  )
 }
 
 // ============================================================================
@@ -457,7 +490,7 @@ export interface MemberData {
 }
 
 export async function listMembers(projectKey: string) {
-  return apiRequest<MemberData[]>('GET', `/api/projects/${projectKey}/members`)
+  return apiRequest<MemberData[]>('GET', `/api/projects/${encodeURIComponent(projectKey)}/members`)
 }
 
 /**
@@ -467,17 +500,28 @@ export async function listMembers(projectKey: string) {
 export type AddMemberInput = { roleId: string } & ({ userId: string } | { identifier: string })
 
 export async function addMember(projectKey: string, data: AddMemberInput) {
-  return apiRequest<MemberData>('POST', `/api/projects/${projectKey}/members`, data)
+  return apiRequest<MemberData>(
+    'POST',
+    `/api/projects/${encodeURIComponent(projectKey)}/members`,
+    data,
+  )
 }
 
 export async function removeMember(projectKey: string, memberId: string) {
-  return apiRequest<void>('DELETE', `/api/projects/${projectKey}/members/${memberId}`)
+  return apiRequest<void>(
+    'DELETE',
+    `/api/projects/${encodeURIComponent(projectKey)}/members/${memberId}`,
+  )
 }
 
 export async function updateMemberRole(projectKey: string, memberId: string, roleId: string) {
-  return apiRequest<MemberData>('PATCH', `/api/projects/${projectKey}/members/${memberId}`, {
-    roleId,
-  })
+  return apiRequest<MemberData>(
+    'PATCH',
+    `/api/projects/${encodeURIComponent(projectKey)}/members/${memberId}`,
+    {
+      roleId,
+    },
+  )
 }
 
 // ============================================================================
@@ -491,7 +535,7 @@ export interface LabelData {
 }
 
 export async function listLabels(projectKey: string) {
-  return apiRequest<LabelData[]>('GET', `/api/projects/${projectKey}/labels`)
+  return apiRequest<LabelData[]>('GET', `/api/projects/${encodeURIComponent(projectKey)}/labels`)
 }
 
 export interface CreateLabelInput {
@@ -500,11 +544,31 @@ export interface CreateLabelInput {
 }
 
 export async function createLabel(projectKey: string, data: CreateLabelInput) {
-  return apiRequest<LabelData>('POST', `/api/projects/${projectKey}/labels`, data)
+  return apiRequest<LabelData>(
+    'POST',
+    `/api/projects/${encodeURIComponent(projectKey)}/labels`,
+    data,
+  )
+}
+
+export interface UpdateLabelInput {
+  name?: string
+  color?: string
+}
+
+export async function updateLabel(projectKey: string, labelId: string, data: UpdateLabelInput) {
+  return apiRequest<LabelData>(
+    'PATCH',
+    `/api/projects/${encodeURIComponent(projectKey)}/labels/${labelId}`,
+    data,
+  )
 }
 
 export async function deleteLabel(projectKey: string, labelId: string) {
-  return apiRequest<void>('DELETE', `/api/projects/${projectKey}/labels/${labelId}`)
+  return apiRequest<void>(
+    'DELETE',
+    `/api/projects/${encodeURIComponent(projectKey)}/labels/${labelId}`,
+  )
 }
 
 // ============================================================================
@@ -564,7 +628,7 @@ export interface RoleData {
 
 /** The roles of a project, as its members see them. */
 export async function listProjectRoles(projectKey: string) {
-  return apiRequest<RoleData[]>('GET', `/api/projects/${projectKey}/roles`)
+  return apiRequest<RoleData[]>('GET', `/api/projects/${encodeURIComponent(projectKey)}/roles`)
 }
 
 // ============================================================================
@@ -641,7 +705,7 @@ export async function getTicketActivity(
   const query = params.toString()
   return apiRequest<TicketActivityData>(
     'GET',
-    `/api/projects/${projectKey}/tickets/${ticketId}/activity${query ? `?${query}` : ''}`,
+    `/api/projects/${encodeURIComponent(projectKey)}/tickets/${ticketId}/activity${query ? `?${query}` : ''}`,
   )
 }
 
@@ -678,7 +742,7 @@ export interface CreateCommentInput {
 export async function listComments(projectKey: string, ticketId: string) {
   return apiRequest<CommentData[]>(
     'GET',
-    `/api/projects/${projectKey}/tickets/${ticketId}/comments`,
+    `/api/projects/${encodeURIComponent(projectKey)}/tickets/${ticketId}/comments`,
   )
 }
 
@@ -689,7 +753,7 @@ export async function createComment(
 ) {
   return apiRequest<CommentData>(
     'POST',
-    `/api/projects/${projectKey}/tickets/${ticketId}/comments`,
+    `/api/projects/${encodeURIComponent(projectKey)}/tickets/${ticketId}/comments`,
     data,
   )
 }
@@ -697,7 +761,7 @@ export async function createComment(
 export async function deleteComment(projectKey: string, ticketId: string, commentId: string) {
   return apiRequest<{ success: boolean }>(
     'DELETE',
-    `/api/projects/${projectKey}/tickets/${ticketId}/comments/${commentId}`,
+    `/api/projects/${encodeURIComponent(projectKey)}/tickets/${ticketId}/comments/${commentId}`,
   )
 }
 
@@ -709,7 +773,7 @@ export async function updateComment(
 ) {
   return apiRequest<CommentData>(
     'PATCH',
-    `/api/projects/${projectKey}/tickets/${ticketId}/comments/${commentId}`,
+    `/api/projects/${encodeURIComponent(projectKey)}/tickets/${ticketId}/comments/${commentId}`,
     { content },
   )
 }
@@ -736,7 +800,7 @@ export interface TicketLinkData {
 export async function listTicketLinks(projectKey: string, ticketId: string) {
   return apiRequest<TicketLinkData[]>(
     'GET',
-    `/api/projects/${projectKey}/tickets/${ticketId}/links`,
+    `/api/projects/${encodeURIComponent(projectKey)}/tickets/${ticketId}/links`,
   )
 }
 
@@ -752,7 +816,7 @@ export async function createTicketLink(
 ) {
   return apiRequest<TicketLinkData>(
     'POST',
-    `/api/projects/${projectKey}/tickets/${ticketId}/links`,
+    `/api/projects/${encodeURIComponent(projectKey)}/tickets/${ticketId}/links`,
     data,
   )
 }
@@ -760,7 +824,7 @@ export async function createTicketLink(
 export async function deleteTicketLink(projectKey: string, ticketId: string, linkId: string) {
   return apiRequest<{ success: boolean }>(
     'DELETE',
-    `/api/projects/${projectKey}/tickets/${ticketId}/links/${linkId}`,
+    `/api/projects/${encodeURIComponent(projectKey)}/tickets/${ticketId}/links/${linkId}`,
   )
 }
 
@@ -772,7 +836,7 @@ export async function searchTickets(projectKey: string, query: string) {
   const encodedQuery = encodeURIComponent(query)
   return apiRequest<TicketData[]>(
     'GET',
-    `/api/projects/${projectKey}/tickets/search?q=${encodedQuery}`,
+    `/api/projects/${encodeURIComponent(projectKey)}/tickets/search?q=${encodedQuery}`,
   )
 }
 
@@ -781,7 +845,10 @@ export async function searchTickets(projectKey: string, query: string) {
 // ============================================================================
 
 export async function getRepositoryConfig(projectKey: string) {
-  return apiRequest<RepositoryConfigData>('GET', `/api/projects/${projectKey}/repository`)
+  return apiRequest<RepositoryConfigData>(
+    'GET',
+    `/api/projects/${encodeURIComponent(projectKey)}/repository`,
+  )
 }
 
 // ============================================================================
@@ -801,14 +868,14 @@ export interface AttachmentData {
 export async function listAttachments(projectKey: string, ticketId: string) {
   return apiRequest<AttachmentData[]>(
     'GET',
-    `/api/projects/${projectKey}/tickets/${ticketId}/attachments`,
+    `/api/projects/${encodeURIComponent(projectKey)}/tickets/${ticketId}/attachments`,
   )
 }
 
 export async function deleteAttachment(projectKey: string, ticketId: string, attachmentId: string) {
   return apiRequest<{ success: boolean }>(
     'DELETE',
-    `/api/projects/${projectKey}/tickets/${ticketId}/attachments/${attachmentId}`,
+    `/api/projects/${encodeURIComponent(projectKey)}/tickets/${ticketId}/attachments/${attachmentId}`,
   )
 }
 
@@ -898,7 +965,7 @@ export async function uploadAndAttachFile(
 
     return apiRequest<AttachmentData[]>(
       'POST',
-      `/api/projects/${projectKey}/tickets/${ticketId}/attachments`,
+      `/api/projects/${encodeURIComponent(projectKey)}/tickets/${ticketId}/attachments`,
       { attachments },
     )
   } catch (error) {

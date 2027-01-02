@@ -336,6 +336,35 @@ POST /api/projects/[projectId]/labels
 
 If `color` is not provided, a color is automatically assigned.
 
+### Update Label
+
+```http
+PATCH /api/projects/[projectId]/labels/[labelId]
+```
+
+Requires the `labels.manage` permission, like creating and deleting a label.
+
+### Request Body
+
+```json
+{
+  "name": "docs",
+  "color": "#22C55E"
+}
+```
+
+Both fields are optional, but at least one is required. `name` has 1 to 50
+characters (spaces around it are removed) and `color` is a six-digit hex color.
+The label keeps its `id` and stays on its tickets. The response is the updated
+label.
+
+| Status | Reason |
+|--------|--------|
+| `400` | Invalid `name` or `color`, or neither given |
+| `403` | No `labels.manage` permission in the project |
+| `404` | The project has no label with this id |
+| `409` | Another label of the project has this name (upper and lower case count as the same); nothing is changed |
+
 ### Delete Label
 
 ```http
@@ -359,6 +388,7 @@ GET /api/projects/[projectId]/events
 | `ticket.moved` | Ticket moved between columns |
 | `ticket.deleted` | Ticket deleted |
 | `label.created` | New label created |
+| `label.updated` | Label renamed or recoloured |
 | `label.deleted` | Label deleted |
 
 ### Event Format

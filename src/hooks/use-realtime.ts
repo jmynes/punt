@@ -123,6 +123,11 @@ export function useRealtime(projectId: string, enabled = true): RealtimeStatus {
         } else if (data.type.startsWith('label.')) {
           if (!isSameTab) {
             queryClient.invalidateQueries({ queryKey: labelKeys.byProject(projectId) })
+            // Every ticket embeds the name and colour of its labels. Only a
+            // brand-new label is on no ticket yet.
+            if (data.type !== 'label.created') {
+              queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(projectId) })
+            }
           }
         } else if (data.type.startsWith('role.')) {
           if (!isSameTab) {

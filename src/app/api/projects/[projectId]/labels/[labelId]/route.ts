@@ -7,6 +7,7 @@ import {
   requirePermission,
   requireProjectByKey,
 } from '@/lib/auth-helpers'
+import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
@@ -71,7 +72,8 @@ export async function GET(
 }
 
 const updateLabelSchema = z.object({
-  name: z.string().min(1).max(50).trim().optional(),
+  // Trimmed first: a name of spaces only is refused, not dropped
+  name: z.string().trim().min(1).max(50).optional(),
   color: z
     .string()
     .regex(/^#[0-9A-Fa-f]{6}$/)
@@ -81,6 +83,7 @@ const updateLabelSchema = z.object({
 /**
  * PATCH /api/projects/[projectId]/labels/[labelId] - Update a label
  * Requires labels.manage permission
+ * Changes the name, the colour or both; the label stays on its tickets
  */
 export async function PATCH(
   request: Request,
@@ -104,7 +107,7 @@ export async function PATCH(
     const { name, color } = result.data
 
     // Check if at least one field is provided
-    if (!name && !color) {
+    if (name === undefined && color === undefined) {
       return NextResponse.json({ error: 'No fields to update' }, { status: 400 })
     }
 
@@ -117,16 +120,13 @@ export async function PATCH(
       return NextResponse.json({ error: 'Label not found' }, { status: 404 })
     }
 
-    // If name is changing, check for duplicates (case-insensitive)
-    if (name && name.toLowerCase() !== existingLabel.name.toLowerCase()) {
-      const allLabels = await db.label.findMany({
-        where: { projectId },
-        select: { id: true, name: true },
+    // If the name is changing, no other label may have it (case-insensitive, as
+    // on creation). The label's own name in another case is not a conflict.
+    if (name !== undefined && name !== existingLabel.name) {
+      const duplicate = await db.label.findFirst({
+        where: { projectId, id: { not: labelId }, name: equalsIgnoreCase(name) },
+        select: { id: true },
       })
-      const normalizedName = name.toLowerCase()
-      const duplicate = allLabels.find(
-        (l) => l.id !== labelId && l.name.toLowerCase() === normalizedName,
-      )
       if (duplicate) {
         return NextResponse.json(
           { error: 'A label with this name already exists' },
@@ -139,10 +139,7 @@ export async function PATCH(
     const updatedLabel = await uniqueConflictToNull(
       db.label.update({
         where: { id: labelId },
-        data: {
-          ...(name && { name }),
-          ...(color && { color }),
-        },
+        data: { name, color },
         select: LABEL_SELECT,
       }),
     )

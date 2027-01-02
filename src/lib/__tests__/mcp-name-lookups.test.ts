@@ -96,8 +96,8 @@ beforeEach(() => {
         if (kind === 'tickets') return answer(TICKETS)
       }
       if (kind === 'sprints') return answer({ ...SPRINTS.find((s) => s.id === id), budget: null })
-      if (kind === 'labels')
-        return answer({ id, name: body?.name, color: body?.color ?? '#000000' })
+      // The whole label as it is after the request, like the real route
+      if (kind === 'labels') return answer({ ...LABELS.find((l) => l.id === id), ...body })
       if (kind === 'columns') return answer({ id })
       return answer(ticket(3))
     }),
@@ -183,8 +183,8 @@ describe('label tools', () => {
   it('act on "ux", not on "UI/UX"', async () => {
     await call('update_label', { labelName: 'UX', color: '#abcdef' })
     await call('delete_label', { labelName: 'ux' })
-    expect(writes().filter((request) => request.method === 'DELETE')).toEqual([
-      { method: 'DELETE', path: '/api/projects/P/labels/l-ux', body: undefined },
+    expect(writes()).toEqual([
+      { method: 'PATCH', path: '/api/projects/P/labels/l-ux', body: { color: '#abcdef' } },
       { method: 'DELETE', path: '/api/projects/P/labels/l-ux', body: undefined },
     ])
     sent = []
@@ -194,6 +194,32 @@ describe('label tools', () => {
       { labelIds: ['l-uiux', 'l-ux'] },
       { labelIds: ['l-uiux'] },
     ])
+  })
+
+  it('update_label changes the label in place, with one request', async () => {
+    const { text } = await call('update_label', { labelName: 'ux', name: 'UX', color: '#abcdef' })
+    expect(text).toBe('Updated label **"ux"** -> **"UX"** (#abcdef)')
+    expect(writes()).toEqual([
+      {
+        method: 'PATCH',
+        path: '/api/projects/P/labels/l-ux',
+        body: { name: 'UX', color: '#abcdef' },
+      },
+    ])
+  })
+
+  it('update_label passes on why the server refused and sends nothing else', async () => {
+    const answer = vi.mocked(fetch).getMockImplementation()
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      const response = await answer?.(url, init)
+      if (init?.method === 'GET' && response) return response
+      const error = 'A label with this name already exists'
+      return new Response(JSON.stringify({ error }), { status: 409 })
+    })
+    const { text, isError } = await call('update_label', { labelName: 'ux', name: 'backend' })
+    expect(isError).toBe(true)
+    expect(text).toContain('A label with this name already exists')
+    expect(writes().map((request) => request.method)).toEqual(['PATCH'])
   })
 
   it('remove_label_from_ticket does not remove "UI/UX" for "ux" when the ticket has no "ux"', async () => {

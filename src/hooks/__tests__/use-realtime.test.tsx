@@ -154,6 +154,28 @@ describe('useRealtime', () => {
     })
   })
 
+  describe('label events', () => {
+    // Every ticket embeds the name and colour of its labels
+    it.each(['label.updated', 'label.deleted'])(
+      '%s from another tab refetches tickets as well as labels',
+      (type) => {
+        const { source, invalidated } = connect()
+
+        act(() => source.emit({ type, projectId: P, labelId: 'l1', tabId: OTHER_TAB }))
+
+        expect(invalidated()).toEqual([labelKeys.byProject(P), ticketKeys.byProject(P)])
+      },
+    )
+
+    it('ignores a label event that this tab caused (X-Tab-Id echo)', () => {
+      const { source, invalidated } = connect()
+
+      act(() => source.emit({ type: 'label.updated', projectId: P, tabId: getTabId() }))
+
+      expect(invalidated()).toEqual([])
+    })
+  })
+
   describe('events that already propagated', () => {
     it('ticket events refetch tickets and the ticket activity', () => {
       const { source, invalidated } = connect()

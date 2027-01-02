@@ -6,10 +6,18 @@ import {
   type LabelData,
   listLabels,
   listTickets,
+  unwrapData,
+  updateLabel,
   updateTicket,
 } from '../api-client.js'
 import { itemsNamed, resolveLabel } from '../resolve-name.js'
-import { errorResponse, escapeMarkdown, safeTableCell, textResponse } from '../utils.js'
+import {
+  errorResponse,
+  escapeMarkdown,
+  parseTicketKey,
+  safeTableCell,
+  textResponse,
+} from '../utils.js'
 
 /**
  * Format a list of labels for display
@@ -81,7 +89,7 @@ export function registerLabelTools(server: McpServer) {
   // update_label - Update a label
   server.tool(
     'update_label',
-    'Update a label name or color',
+    'Change the name or color of a label. The label stays on its tickets.',
     {
       projectKey: z.string().describe('Project key'),
       labelName: z.string().describe('Current label name'),
@@ -103,26 +111,17 @@ export function registerLabelTools(server: McpServer) {
         return errorResponse('No changes specified')
       }
 
-      // Note: Label update API doesn't exist yet - this would need to be added
-      // For now, we can delete and recreate with new values
-      const newName = name ?? label.name
-      const newColor = color ?? label.color
-
-      // Delete old label
-      const deleteResult = await deleteLabel(projectKey, label.id)
-      if (deleteResult.error) {
-        return errorResponse(deleteResult.error)
+      // The label is changed in place: it stays on its tickets, and a refusal
+      // (name taken, invalid colour) changes nothing
+      const result = await updateLabel(projectKey, label.id, { name, color })
+      if (result.error) {
+        return errorResponse(result.error)
       }
 
-      // Create new label with updated values
-      const createResult = await createLabel(projectKey, { name: newName, color: newColor })
-      if (createResult.error) {
-        return errorResponse(createResult.error)
-      }
-
+      const updated = unwrapData(result)
       // Escape user-controlled label names
       return textResponse(
-        `Updated label **"${escapeMarkdown(label.name)}"** -> **"${escapeMarkdown(newName)}"** (${newColor})`,
+        `Updated label **"${escapeMarkdown(label.name)}"** -> **"${escapeMarkdown(updated.name)}"** (${updated.color})`,
       )
     },
   )
@@ -168,12 +167,11 @@ export function registerLabelTools(server: McpServer) {
     },
     async ({ ticketKey, labelName }) => {
       // Parse ticket key
-      const match = ticketKey.match(/^([A-Za-z]+)-(\d+)$/)
-      if (!match) {
+      const parsed = parseTicketKey(ticketKey)
+      if (!parsed) {
         return errorResponse(`Invalid ticket key format: ${ticketKey}`)
       }
-      const [, projectKey, numberStr] = match
-      const number = parseInt(numberStr, 10)
+      const { projectKey, number } = parsed
 
       // Get labels for the project
       const labelsResult = await listLabels(projectKey)
@@ -227,12 +225,11 @@ export function registerLabelTools(server: McpServer) {
     },
     async ({ ticketKey, labelName }) => {
       // Parse ticket key
-      const match = ticketKey.match(/^([A-Za-z]+)-(\d+)$/)
-      if (!match) {
+      const parsed = parseTicketKey(ticketKey)
+      if (!parsed) {
         return errorResponse(`Invalid ticket key format: ${ticketKey}`)
       }
-      const [, projectKey, numberStr] = match
-      const number = parseInt(numberStr, 10)
+      const { projectKey, number } = parsed
 
       // Get the ticket
       const ticketsResult = await listTickets(projectKey)

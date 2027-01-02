@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ticketKeys } from '@/hooks/queries/use-tickets'
 import { apiFetch } from '@/lib/base-path'
 import { getDataProvider } from '@/lib/data-provider'
 import { demoStorage, isDemoMode } from '@/lib/demo'
@@ -136,6 +137,24 @@ describe('label mutations', () => {
     result.current.mutate('l1')
     await waitFor(() => expect(result.current.isError).toBe(true))
     expect(showToast.error).toHaveBeenCalledWith('in use')
+  })
+})
+
+describe('the tab that changes a label', () => {
+  // It skips the event of its own change, and every ticket embeds its labels
+  it('refetches the tickets after an edit and after a delete', async () => {
+    const invalidate = vi.spyOn(QueryClient.prototype, 'invalidateQueries')
+    const { result: edit } = renderHook(() => useUpdateLabel(P), { wrapper })
+    edit.current.mutate({ labelId: 'l1', name: 'bug2' })
+    await waitFor(() => expect(edit.current.isSuccess).toBe(true))
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ticketKeys.byProject(P) })
+
+    invalidate.mockClear()
+    const { result: remove } = renderHook(() => useDeleteLabel(P), { wrapper })
+    remove.current.mutate('l1')
+    await waitFor(() => expect(remove.current.isSuccess).toBe(true))
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ticketKeys.byProject(P) })
+    invalidate.mockRestore()
   })
 })
 
