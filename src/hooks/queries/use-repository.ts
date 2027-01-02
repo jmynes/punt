@@ -304,7 +304,7 @@ export function useWebhookSecret(projectKey: string) {
           return {
             ...current,
             hasWebhookSecret: true,
-            webhookSecret: `demo-whsec-${crypto.randomUUID()}`,
+            webhookSecret: `demo-puntwh-${crypto.randomUUID()}`,
           }
         }
         return { ...current, hasWebhookSecret: false, webhookSecret: undefined }

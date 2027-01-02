@@ -61,7 +61,8 @@ export function ChatPanel() {
   const [isConfigured, setIsConfigured] = useState<boolean | null>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const abortControllerRef = useRef<AbortController | null>(null)
-  const prevSessionIdRef = useRef<string | null>(null)
+  // The session whose messages are on screen
+  const shownSessionIdRef = useRef<string | null>(null)
   const currentUser = useCurrentUser()
   const queryClient = useQueryClient()
 
@@ -84,7 +85,13 @@ export function ChatPanel() {
   )
 
   // React Query hooks for session operations
-  const { data: sessionData } = useChatSession(currentSessionId)
+  const {
+    data: sessionData,
+    isFetching: isFetchingSession,
+    isPending: isSessionPending,
+  } = useChatSession(currentSessionId)
+  const isLoadingHistory =
+    currentSessionId !== null && messages.length === 0 && isFetchingSession && isSessionPending
   const renameSession = useRenameChatSession()
   const deleteSession = useDeleteChatSession()
 
@@ -113,28 +120,38 @@ export function ChatPanel() {
 
   // Load messages when switching to a different session
   useEffect(() => {
-    // Only load from DB when actually switching sessions, not on data refresh
-    const sessionChanged = currentSessionId !== prevSessionIdRef.current
-    prevSessionIdRef.current = currentSessionId
+    // Once per session: a later refetch must not replace what is on screen,
+    // such as an answer that is still coming in
+    if (currentSessionId === shownSessionIdRef.current) return
 
-    if (sessionChanged) {
-      if (currentSessionId && sessionData?.messages) {
-        const loadedMessages: ChatMessage[] = sessionData.messages.map((m) => ({
-          id: m.id,
-          role: m.role as 'user' | 'assistant',
-          content: m.content,
-          toolCalls: transformMetadataToToolCalls(m.metadata),
-          sentAt: new Date(m.createdAt),
-          // Messages loaded from DB are already completed
-          completedAt: m.role === 'assistant' ? new Date(m.createdAt) : undefined,
-        }))
-        setMessages(loadedMessages)
-      } else if (!currentSessionId) {
-        // New conversation - clear messages
-        clearMessages()
-      }
+    if (!currentSessionId) {
+      // New conversation
+      shownSessionIdRef.current = null
+      clearMessages()
+      return
     }
-  }, [currentSessionId, sessionData, setMessages, clearMessages])
+
+    // Until the stored messages have arrived (cached ones can be behind), show
+    // none: those of the previous session would be sent as part of this one
+    if (isFetchingSession || sessionData?.id !== currentSessionId) {
+      clearMessages()
+      return
+    }
+
+    shownSessionIdRef.current = currentSessionId
+    setMessages(
+      sessionData.messages.map((m) => ({
+        id: m.id,
+        role: m.role as 'user' | 'assistant',
+        content: m.content,
+        toolCalls: transformMetadataToToolCalls(m.metadata),
+        error: m.metadata?.error,
+        sentAt: new Date(m.createdAt),
+        // Messages loaded from DB are already completed
+        completedAt: m.role === 'assistant' ? new Date(m.createdAt) : undefined,
+      })),
+    )
+  }, [currentSessionId, sessionData, isFetchingSession, setMessages, clearMessages])
 
   // Scroll to bottom on new messages
   // biome-ignore lint/correctness/useExhaustiveDependencies: we need to scroll when messages change
@@ -190,9 +207,8 @@ export function ChatPanel() {
         }
 
         case 'error':
-          updateMessage(messageId, {
-            appendContent: `\n\nError: ${event.error}`,
-          } as Partial<ChatMessage>)
+          // Kept apart from the content, which is sent back to the model as its own words
+          updateMessage(messageId, { error: event.error ?? 'An error occurred' })
           break
       }
     },
@@ -212,6 +228,8 @@ export function ChatPanel() {
       }
       addMessage(userMessage)
       setIsLoading(true)
+      // From here on the screen is ahead of what is stored
+      shownSessionIdRef.current = currentSessionId
 
       // Create assistant message placeholder with start timestamp
       const assistantId = crypto.randomUUID()
@@ -283,7 +301,8 @@ export function ChatPanel() {
               const data = line.slice(6)
               try {
                 const event: StreamEvent & { sessionId?: string } = JSON.parse(data)
-                if (event.sessionId && !currentSessionId) {
+                // Also when the stored session was deleted: the server starts a new one
+                if (event.sessionId && event.sessionId !== currentSessionId) {
                   newSessionId = event.sessionId
                 }
                 handleStreamEvent(assistantId, event)
@@ -299,9 +318,11 @@ export function ChatPanel() {
 
         // If a new session was created, update the store
         if (newSessionId) {
+          shownSessionIdRef.current = newSessionId
           setCurrentSessionId(newSessionId)
-          queryClient.invalidateQueries({ queryKey: chatKeys.all })
         }
+        // What is cached of the conversation is now one turn behind
+        queryClient.invalidateQueries({ queryKey: chatKeys.all })
       } catch (error) {
         // Ignore abort errors (user cancelled)
         if (error instanceof Error && error.name === 'AbortError') {
@@ -329,7 +350,7 @@ export function ChatPanel() {
 
         if (hasRunningTools && assistantMsg) {
           updateMessage(assistantId, {
-            content: `Error: ${errorMessage}`,
+            error: errorMessage,
             completedAt: new Date(),
             toolCalls: assistantMsg.toolCalls?.map((t) =>
               t.status === 'running'
@@ -339,7 +360,7 @@ export function ChatPanel() {
           })
         } else {
           updateMessage(assistantId, {
-            content: `Error: ${errorMessage}`,
+            error: errorMessage,
             completedAt: new Date(),
           })
         }
@@ -528,7 +549,7 @@ export function ChatPanel() {
             onCommand={handleCommand}
             onStop={stopStreaming}
             isLoading={isLoading}
-            disabled={isConfigured === null}
+            disabled={isConfigured === null || isLoadingHistory}
             members={members}
             tickets={allTickets}
             projectKey={projectKey}

@@ -21,8 +21,8 @@ Automatically update PUNT tickets based on your git commits. When you mention a 
 
 ```bash
 # Clone or download the hooks
-curl -o post-commit https://raw.githubusercontent.com/your-org/punt/main/scripts/git-hooks/post-commit
-curl -o commit-msg https://raw.githubusercontent.com/your-org/punt/main/scripts/git-hooks/commit-msg
+curl -o post-commit https://raw.githubusercontent.com/jmynes/punt/main/scripts/git-hooks/post-commit
+curl -o commit-msg https://raw.githubusercontent.com/jmynes/punt/main/scripts/git-hooks/commit-msg
 
 # Or use the installer
 ./scripts/git-hooks/install.sh --repo /path/to/your-repo --hooks post-commit,commit-msg

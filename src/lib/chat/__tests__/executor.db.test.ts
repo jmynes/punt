@@ -481,3 +481,56 @@ describe('the read tools', () => {
     })
   })
 })
+
+describe('what the model sends is checked before a tool runs', () => {
+  // biome-ignore lint/suspicious/noExplicitAny: deliberately not what the types allow
+  const run = (tool: any, input: any) => executeTool(tool, input, CHATTER)
+
+  beforeEach(() => grant(CHATTER, ['tickets.create', 'tickets.manage_any']))
+
+  it.each([
+    ['create_ticket', { title: 'No project' }, /projectKey/],
+    ['create_ticket', { projectKey: PROJECT.key, title: 'x', type: 'feature' }, /type/],
+    ['create_ticket', { projectKey: PROJECT.key, title: 'x', columnId: DONE }, /columnId/],
+    ['update_ticket', { key: 42 }, /key/],
+    ['update_ticket', { key: 'CHATPERM-1', storyPoints: 'many' }, /storyPoints/],
+    ['list_tickets', { projectKey: PROJECT.key, limit: -1 }, /limit/],
+  ])('%s refuses %j', async (tool, input, problem) => {
+    const { success, result } = await run(tool, input)
+    expect(success).toBe(false)
+    expect(result).toContain(`Invalid input for ${tool}`)
+    expect(result).toMatch(problem)
+    expect(await ticketCount()).toBe(2)
+    expect(events).toEqual([])
+  })
+
+  it.each(['delete_project', 'constructor'])('there is no tool %s', async (tool) => {
+    expect(await run(tool, {})).toEqual({ success: false, result: `Unknown tool: ${tool}` })
+  })
+
+  it('takes null for a field the ticket should not have', async () => {
+    const created = await run('create_ticket', {
+      projectKey: PROJECT.key,
+      title: 'Nulls',
+      assignee: null,
+      sprint: null,
+    })
+    expect(created.success).toBe(true)
+    expect((await run('update_ticket', { key: 'CHATPERM-3', assignee: null })).success).toBe(true)
+  })
+
+  it('an unexpected error is logged, not shown', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const query = vi
+      .spyOn(db.project, 'findFirst')
+      .mockRejectedValueOnce(new Error('connect ECONNREFUSED 10.0.0.5:5432'))
+
+    expect(await run('get_project', { key: PROJECT.key })).toEqual({
+      success: false,
+      result: 'Error: the tool failed unexpectedly',
+    })
+    expect(log).toHaveBeenCalled()
+    query.mockRestore()
+    log.mockRestore()
+  })
+})

@@ -420,12 +420,12 @@ export function ClaudeChatTab({ isDemo }: ClaudeChatTabProps) {
                   <p className="text-xs text-zinc-500">
                     Get your API key from{' '}
                     <a
-                      href="https://console.anthropic.com/settings/keys"
+                      href="https://platform.claude.com/settings/keys"
                       target="_blank"
                       rel="noopener noreferrer"
                       className="text-violet-400 hover:underline"
                     >
-                      console.anthropic.com
+                      platform.claude.com
                     </a>
                   </p>
                 </div>

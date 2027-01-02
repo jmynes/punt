@@ -624,6 +624,12 @@ model Upload {
   projectId String?
   project   Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
 
+  // Since when nothing refers to the file (no attachment, no text that embeds
+  // it), as the sweep in src/lib/upload-sweep.ts found it. Null: in use, or not
+  // looked at yet. After a grace period the sweep deletes the file and this row;
+  // everything that refers to the file again sets it back to null.
+  unreferencedSince DateTime?
+
   @@index([projectId])
   @@index([uploaderId])
 }

@@ -14,7 +14,8 @@
  * a description in another project gives nobody access: a file changes
  * project only when its ticket does (`moveTicketUploads`). Rows and files are
  * never deleted here, so an attachment that is removed and then restored by
- * undo is served again.
+ * undo is served again. A file nothing refers to any more is served as before
+ * until `upload-sweep.ts` deletes it with its row, a week later.
  *
  * A file without a project gets one in exactly one way: its uploader puts it
  * on a ticket, by attaching it (`claimUploadsToAttach`) or by saving a
@@ -68,6 +69,27 @@ export async function recordUploads(
 }
 
 /**
+ * Say that something refers to these files (again), in the transaction that
+ * writes the reference: the sweep that deletes unreferenced files
+ * (`upload-sweep.ts`) then starts counting anew. Every file counts, whoever
+ * it belongs to.
+ *
+ * This locks the rows, which is what makes the sweep wait for the caller's
+ * transaction (and the other way round). So call it before checking that a
+ * file is there, and do not skip it for rows that carry no date.
+ */
+export async function keepUploads(
+  client: Prisma.TransactionClient | typeof db,
+  paths: readonly string[],
+): Promise<void> {
+  if (paths.length === 0) return
+  await client.upload.updateMany({
+    where: { path: { in: [...paths] } },
+    data: { unreferencedSince: null },
+  })
+}
+
+/**
  * The check before stored files are attached to a ticket of `projectId`, in
  * the transaction that attaches them.
  *
@@ -89,6 +111,9 @@ export async function claimUploadsToAttach(
   projectId: string,
 ): Promise<void> {
   if (filenames.length === 0) return
+
+  // First: a file the sweep is deleting right now is gone once this returns
+  await keepUploads(tx, filenames)
 
   const uploads = await tx.upload.findMany({
     where: {
@@ -135,6 +160,7 @@ export async function claimEmbeddedUploads(
   const paths = extractUploadPaths(text)
   if (paths.length === 0) return 0
 
+  await keepUploads(client, paths)
   const { count } = await client.upload.updateMany({
     where: { path: { in: paths }, projectId: null, uploaderId: userId },
     data: { projectId },
