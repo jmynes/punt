@@ -42,7 +42,8 @@ import {
   nextTicketOrder,
   TICKET_ALLOCATION_TRANSACTION_OPTIONS,
 } from '@/lib/ticket-number'
-import { claimEmbeddedUploads } from '@/lib/upload-access'
+import { claimEmbeddedUploads, keepUploads } from '@/lib/upload-access'
+import { extractUploadPaths } from '@/lib/upload-paths'
 import { type IssueType, type Priority, RESOLUTIONS } from '@/types'
 
 type Tx = Prisma.TransactionClient
@@ -337,6 +338,13 @@ export async function insertTickets(
   // Ranks are per project (see src/lib/ticket-order.ts): the tickets go to the
   // bottom of their columns, in request order
   let nextOrder = await nextTicketOrder(tx, projectId)
+
+  // Files the descriptions embed (a pasted ticket repeats the ones of the
+  // original) are in use again
+  await keepUploads(
+    tx,
+    items.flatMap((item) => extractUploadPaths(item.description)),
+  )
 
   const created: CreatedTicket[] = []
   for (const item of items) {

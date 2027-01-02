@@ -15,7 +15,7 @@ import { POST } from '../route'
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 })
 
-const SECRET = 'whsec_0123456789abcdef0123456789abcdef'
+const SECRET = 'puntwh_test-secret'
 
 /** No secret, no opt-in: the state of a project that only set a repository URL. */
 const PLAIN = { id: 'whauth-plain', key: 'WHPLAIN', repo: 'whauth/plain' }
@@ -150,7 +150,7 @@ describe('a project with a webhook secret', () => {
     [
       'a signature made with another secret',
       (body: string) => ({
-        'X-Hub-Signature-256': sign(body, 'whsec_someone_elses'),
+        'X-Hub-Signature-256': sign(body, 'puntwh_someone-elses'),
       }),
     ],
     [
@@ -244,5 +244,22 @@ describe('requests that are not a push', () => {
     expect(status).toBe(200)
     expect(text).not.toContain(SIGNED.key)
     expect(await isClosed(SIGNED)).toBe(false)
+  })
+})
+
+describe('the prefix of a webhook secret', () => {
+  // Secrets were generated as `whsec_<32 hex>` until PUNT-475. Put together
+  // here so that no scanner takes a made-up value for a provider's secret.
+  const OLD_SECRET = ['whsec', '0123456789abcdef'.repeat(2)].join('_')
+
+  it('does not matter: a secret generated with the old prefix still works', async () => {
+    await db.project.update({ where: { id: SIGNED.id }, data: { webhookSecret: OLD_SECRET } })
+    const body = pushBody(SIGNED)
+
+    expect((await deliver(body, { 'X-Hub-Signature-256': sign(body) })).status).toBe(401)
+    const { status } = await deliver(body, { 'X-Hub-Signature-256': sign(body, OLD_SECRET) })
+
+    expect(status).toBe(200)
+    expect(await isClosed(SIGNED)).toBe(true)
   })
 })

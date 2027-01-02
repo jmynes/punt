@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server'
 import { handlers } from '@/lib/auth'
 import { withoutRejectedSessionCookie } from '@/lib/proxy-session-cookie'
 import { expiredReauthGrantCookies } from '@/lib/reauth'
+import { sweepUploadsIfDue } from '@/lib/upload-sweep'
 
 /** The last segment of the Auth.js action a request is for (`session`, `signout`, ...). */
 function isAction(request: NextRequest, action: string): boolean {
@@ -11,10 +12,15 @@ function isAction(request: NextRequest, action: string): boolean {
 /**
  * Auth.js handles every GET. The session endpoint issues the session cookie
  * only for a session the server accepts (see proxy-session-cookie.ts).
+ *
+ * Every open tab asks for its session on load, on focus and hourly, which
+ * makes this the place that keeps the cleanup of unreferenced uploads going.
  */
 export async function GET(request: NextRequest) {
   const response = await handlers.GET(request)
-  return isAction(request, 'session') ? withoutRejectedSessionCookie(response) : response
+  if (!isAction(request, 'session')) return response
+  sweepUploadsIfDue()
+  return withoutRejectedSessionCookie(response)
 }
 
 /**

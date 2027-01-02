@@ -188,6 +188,17 @@ Example: `screenshot-1705312800000-a1b2c3.png`
 
 Original filenames are preserved in the database.
 
+### Unused Files
+
+Removing an attachment or deleting a ticket does not delete the file at once, because both can be undone. PUNT deletes a file once nothing has referred to it for 7 days: no attachment in any project, and no text that contains its address. Ticket history counts as such a text: an image that was taken out of a description is kept as long as the activity entry that shows the old description.
+
+- **During those 7 days the file can still be opened** by the members of its project, as before.
+- A file that was uploaded and never attached or embedded is deleted in the same way.
+- Attaching or embedding the file again, or undoing the removal, starts the 7 days anew.
+- Avatars, the logo, and files PUNT has no record of are never deleted this way.
+
+There is nothing to schedule: PUNT looks for unused files while it is being used, at most once an hour. Each deleted file is named in the server log (`[Uploads] Deleted ...`).
+
 ## Error Responses
 
 ### 400 Bad Request - Invalid Type

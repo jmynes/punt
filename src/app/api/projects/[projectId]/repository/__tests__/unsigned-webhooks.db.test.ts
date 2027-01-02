@@ -158,3 +158,14 @@ describe('acceptUnsignedWebhooks in the repository settings', () => {
     expect(await stored()).toBe(false)
   })
 })
+
+describe('a generated webhook secret', () => {
+  it("has PUNT's own prefix, so that no scanner takes it for another provider's", async () => {
+    const { status, body } = await patch(SETTINGS_MANAGER, { generateWebhookSecret: true })
+
+    expect(status).toBe(200)
+    expect(body.webhookSecret).toMatch(/^puntwh_[0-9a-f]{32}$/)
+    const project = await db.project.findUniqueOrThrow({ where: { id: PROJECT.id } })
+    expect(project.webhookSecret).toBe(body.webhookSecret)
+  })
+})

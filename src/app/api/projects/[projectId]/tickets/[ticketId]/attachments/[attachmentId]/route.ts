@@ -23,7 +23,8 @@ import { ATTACHMENT_UNDO_VERSION, type AttachmentUndoData, issueUndoToken } from
  *
  * Only the row is deleted. The file stays in the upload storage, so the
  * removal can be undone and a ticket that is restored later still finds its
- * files; nothing removes it afterwards.
+ * files. Once nothing has referred to it for a week it is deleted
+ * (src/lib/upload-sweep.ts); until then it is served as before.
  */
 export async function DELETE(
   request: Request,

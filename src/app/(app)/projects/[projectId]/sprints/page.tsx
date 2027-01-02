@@ -44,9 +44,10 @@ export default function SprintPlanningPage() {
   })
 
   // Fetch tickets from API (only after columns are loaded)
-  const { isLoading: ticketsLoading } = useTicketsByProject(projectId, {
+  const ticketsQuery = useTicketsByProject(projectId, {
     enabled: _hasHydrated && columnsLoaded,
   })
+  const { isLoading: ticketsLoading } = ticketsQuery
 
   // Connect to real-time updates (after initial load)
   useRealtime(projectId, _hasHydrated && columnsLoaded && !ticketsLoading)
@@ -55,7 +56,7 @@ export default function SprintPlanningPage() {
   const columns = getColumns(projectId)
 
   // URL ↔ drawer sync for shareable ticket links
-  const { hasTicketParam } = useTicketUrlSync(projectKey)
+  const { hasTicketParam } = useTicketUrlSync(projectKey, ticketsQuery)
 
   // Clear selection when entering this page
   // (unless URL has a ticket param that should open the drawer)

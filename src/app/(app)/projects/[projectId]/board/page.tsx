@@ -84,9 +84,10 @@ export default function BoardPage() {
   })
 
   // Fetch tickets from API (only after columns are loaded)
-  const { isLoading: ticketsLoading, error: ticketsError } = useTicketsByProject(projectId, {
+  const ticketsQuery = useTicketsByProject(projectId, {
     enabled: _hasHydrated && columnsLoaded,
   })
+  const { isLoading: ticketsLoading, error: ticketsError } = ticketsQuery
 
   // Fetch all sprints - board shows active sprint, or planning sprint if no active
   const { data: sprints } = useProjectSprints(projectId)
@@ -157,7 +158,7 @@ export default function BoardPage() {
   }, [queryMode, debouncedQueryText])
 
   // URL ↔ drawer sync for shareable ticket links
-  const { hasTicketParam } = useTicketUrlSync(projectKey)
+  const { hasTicketParam } = useTicketUrlSync(projectKey, ticketsQuery)
 
   // Clear selection and active ticket when entering this page
   // (unless URL has a ticket param that should open the drawer)
