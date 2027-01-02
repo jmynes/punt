@@ -11,6 +11,7 @@ import {
   type MemberData,
   type RoleData,
 } from '../api-client.js'
+import { isSameName, matchByName } from '../resolve-name.js'
 import { resolveUserAmong } from '../resolve-user.js'
 import { errorResponse, escapeMarkdown, formatDate, safeTableCell, textResponse } from '../utils.js'
 
@@ -29,6 +30,8 @@ export function findMember(
   identifier: string,
 ): { member: MemberData; error?: never } | { member?: never; error: string } {
   const input = identifier.trim().toLowerCase()
+  // As a part of a name, nothing would match everybody
+  if (!input) return { error: `No member of the project matches "${identifier}"` }
   const fields = (m: MemberData) => {
     const name = m.user.name.toLowerCase()
     const parts = name.split(/\s+/)
@@ -75,8 +78,16 @@ export async function resolveMemberUserId(
   return { userId: found.member.userId }
 }
 
+/**
+ * The role of this name, ignoring case; never by a part of the name. Of names
+ * that differ only in case, the one written as given.
+ */
 function findRole(roles: RoleData[], name: string): RoleData | undefined {
-  return roles.find((r) => r.name.toLowerCase() === name.toLowerCase())
+  const match = matchByName(
+    roles.filter((role) => isSameName(role.name, name)),
+    name,
+  )
+  return match.kind === 'found' ? match.item : undefined
 }
 
 function roleNotFound(roles: RoleData[], name: string) {

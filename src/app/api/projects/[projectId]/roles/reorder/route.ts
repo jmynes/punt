@@ -6,6 +6,7 @@ import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { PERMISSIONS, parsePermissions } from '@/lib/permissions'
 import { getRoleManager } from '@/lib/permissions/check'
+import { changeUnderProjectLock } from '@/lib/permissions/locked-change'
 import { canReorderRoles } from '@/lib/permissions/role-rank'
 
 // Schema for reordering roles
@@ -39,44 +40,45 @@ export async function POST(
 
     const { roleIds } = parsed.data
 
-    // The list is the new order of ALL the project's roles, each once. A
-    // shorter list would number its roles from the top and leave the others
-    // where they are, on the same positions.
-    const existingRoles = await db.role.findMany({
-      where: { projectId },
-      select: { id: true, position: true },
+    // Checked and written under the project's lock
+    const refused = await changeUnderProjectLock(projectId, async (tx) => {
+      await requirePermission(user.id, projectId, PERMISSIONS.MEMBERS_ADMIN, tx)
+
+      // The list is the new order of ALL the project's roles, each once. A
+      // shorter list would number its roles from the top and leave the others
+      // where they are, on the same positions.
+      const existingRoles = await tx.role.findMany({
+        where: { projectId },
+        select: { id: true, position: true },
+      })
+      const known = new Set(existingRoles.map((role) => role.id))
+      if (
+        roleIds.length !== existingRoles.length ||
+        new Set(roleIds).size !== roleIds.length ||
+        !roleIds.every((id) => known.has(id))
+      ) {
+        return NextResponse.json(
+          { error: 'The list must name every role of this project exactly once' },
+          { status: 400 },
+        )
+      }
+
+      // Only roles below the holder's own rank change place, and only among
+      // the places below it (role-rank.ts)
+      const manager = await getRoleManager(user.id, projectId, tx)
+      if (!canReorderRoles(manager, existingRoles, roleIds)) {
+        return NextResponse.json(
+          { error: 'Cannot move roles equal to or higher than your own, or above your own' },
+          { status: 403 },
+        )
+      }
+
+      for (const [index, roleId] of roleIds.entries()) {
+        await tx.role.update({ where: { id: roleId }, data: { position: index } })
+      }
+      return null
     })
-    const known = new Set(existingRoles.map((role) => role.id))
-    if (
-      roleIds.length !== existingRoles.length ||
-      new Set(roleIds).size !== roleIds.length ||
-      !roleIds.every((id) => known.has(id))
-    ) {
-      return NextResponse.json(
-        { error: 'The list must name every role of this project exactly once' },
-        { status: 400 },
-      )
-    }
-
-    // Only roles below the holder's own rank change place, and only among
-    // the places below it (role-rank.ts)
-    const manager = await getRoleManager(user.id, projectId)
-    if (!canReorderRoles(manager, existingRoles, roleIds)) {
-      return NextResponse.json(
-        { error: 'Cannot move roles equal to or higher than your own, or above your own' },
-        { status: 403 },
-      )
-    }
-
-    // Update positions in a transaction
-    await db.$transaction(
-      roleIds.map((roleId, index) =>
-        db.role.update({
-          where: { id: roleId },
-          data: { position: index },
-        }),
-      ),
-    )
+    if (refused) return refused
 
     // Return updated roles list
     const roles = await db.role.findMany({

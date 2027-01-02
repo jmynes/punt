@@ -70,6 +70,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { invalidateMembershipQueries } from '@/hooks/queries/use-members'
 import { useAdminUndoShortcuts } from '@/hooks/use-admin-undo'
 import { useAdminUserUndo } from '@/hooks/use-admin-user-undo'
 import { useCurrentUser } from '@/hooks/use-current-user'
@@ -315,6 +316,8 @@ export function UserList() {
       }
 
       queryClient.invalidateQueries({ queryKey: ['admin', 'users'] })
+      // A new admin is added to every project
+      if (updates.isSystemAdmin !== undefined) invalidateMembershipQueries(queryClient)
 
       // Track for undo and show toast
       if (previousUser) {
@@ -397,6 +400,8 @@ export function UserList() {
       if ('reauthRequired' in result) return
       const { succeeded, failed, skipped, updates, updatedUsers } = result
       queryClient.invalidateQueries({ queryKey: ['admin', 'users'] })
+      // A new admin is added to every project
+      if ('isSystemAdmin' in updates) invalidateMembershipQueries(queryClient)
 
       // Track admin changes for undo
       if ('isSystemAdmin' in updates && succeeded > 0) {

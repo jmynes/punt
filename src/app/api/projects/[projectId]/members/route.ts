@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import type { Prisma } from '@/generated/prisma/client'
 import { handleApiError, rateLimitExceeded, uniqueConflictToNull } from '@/lib/api-utils'
 import {
   requireAuth,
@@ -11,6 +12,7 @@ import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { PERMISSIONS } from '@/lib/permissions'
 import { canAssignRole } from '@/lib/permissions/check'
+import { changeUnderProjectLock } from '@/lib/permissions/locked-change'
 import { consumeRateLimit } from '@/lib/rate-limit'
 import { findUserToAdd, memberUserSelect, NO_SUCH_USER } from '@/lib/user-directory'
 
@@ -80,6 +82,37 @@ export async function GET(
 }
 
 /**
+ * The role a new member gets, or the refusal: the caller needs members.manage,
+ * and the same rank rule as a role change (PATCH on a member) applies, only a
+ * role that ranks below the caller's own unless the caller is a system admin.
+ *
+ * Asked twice: before anyone is looked up, and again through the transaction
+ * that adds the member.
+ */
+async function assignableRole(
+  userId: string,
+  projectId: string,
+  roleId: string,
+  client: Prisma.TransactionClient = db,
+) {
+  await requirePermission(userId, projectId, PERMISSIONS.MEMBERS_MANAGE, client)
+  const role = await client.role.findFirst({
+    where: { id: roleId, projectId },
+    select: { id: true, name: true },
+  })
+  if (!role) {
+    return NextResponse.json({ error: 'Invalid role for this project' }, { status: 400 })
+  }
+  if (!(await canAssignRole(userId, projectId, role.id, client))) {
+    return NextResponse.json(
+      { error: 'Cannot assign roles equal to or higher than your own' },
+      { status: 403 },
+    )
+  }
+  return role
+}
+
+/**
  * POST /api/projects/[projectId]/members - Add a member to a project
  * Requires members.manage permission, and the role must rank below the
  * caller's own (system admins may assign any role): `canAssignRole`
@@ -116,26 +149,9 @@ export async function POST(
 
     const { userId, identifier, roleId } = parsed.data
 
-    // Check if role exists in this project. First: the answer must not depend
-    // on whether the named user exists
-    const role = await db.role.findFirst({
-      where: { id: roleId, projectId },
-      select: { id: true, name: true, color: true, position: true },
-    })
-
-    if (!role) {
-      return NextResponse.json({ error: 'Invalid role for this project' }, { status: 400 })
-    }
-
-    // The same rank rule as a role change (PATCH on a member): only a role
-    // that ranks below the caller's own, unless the caller is a system admin.
-    // Before anyone is looked up, so the answer says nothing about accounts.
-    if (!(await canAssignRole(user.id, projectId, role.id))) {
-      return NextResponse.json(
-        { error: 'Cannot assign roles equal to or higher than your own' },
-        { status: 403 },
-      )
-    }
+    // First: the answer must not depend on whether the named user exists
+    const role = await assignableRole(user.id, projectId, roleId)
+    if (role instanceof NextResponse) return role
 
     // A system admin has the whole directory anyway: no limit, plain answers.
     // Anyone else gets a number of misses, taken up front and handed back
@@ -175,27 +191,32 @@ export async function POST(
 
     const targetUserId = target.id
 
-    // Create the membership
+    // Create the membership, under the project's lock: the role is still one the
+    // caller may give, and is not deleted meanwhile
     const member = await uniqueConflictToNull(
-      db.projectMember.create({
-        data: {
-          userId: targetUserId,
-          projectId,
-          roleId,
-        },
-        include: {
-          user: { select: memberUserSelect(user) },
-          role: {
-            select: {
-              id: true,
-              name: true,
-              color: true,
-              description: true,
-              position: true,
-              isDefault: true,
+      changeUnderProjectLock(projectId, async (tx) => {
+        const current = await assignableRole(user.id, projectId, roleId, tx)
+        if (current instanceof NextResponse) return current
+        return tx.projectMember.create({
+          data: {
+            userId: targetUserId,
+            projectId,
+            roleId,
+          },
+          include: {
+            user: { select: memberUserSelect(user) },
+            role: {
+              select: {
+                id: true,
+                name: true,
+                color: true,
+                description: true,
+                position: true,
+                isDefault: true,
+              },
             },
           },
-        },
+        })
       }),
     )
 
@@ -208,6 +229,7 @@ export async function POST(
         { status: 400 },
       )
     }
+    if (member instanceof NextResponse) return member
 
     // Emit SSE event for member added
     const tabId = request.headers.get('X-Tab-Id') || undefined

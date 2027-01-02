@@ -24,6 +24,13 @@ import {
   updateTicket,
 } from '../api-client.js'
 import {
+  itemsNamed,
+  resolveColumn,
+  resolveLabel,
+  resolveSprint,
+  sprintsNamed,
+} from '../resolve-name.js'
+import {
   errorResponse,
   escapeMarkdown,
   formatCommentAuthor,
@@ -36,6 +43,18 @@ import {
   truncate,
 } from '../utils.js'
 import { resolveMemberUserId } from './members.js'
+
+/**
+ * How a filter by column, sprint or label is reported: the name as given, and
+ * what it stood for when that is not simply the item of that name.
+ */
+function nameFilterNote(field: string, given: string, named: Array<{ name: string }>): string {
+  const names = named.map((item) => item.name)
+  if (names.length === 1 && names[0].toLowerCase() === given.trim().toLowerCase()) {
+    return `${field}: ${given}`
+  }
+  return `${field}: ${given} (${names.length > 0 ? `matches ${names.join(', ')}` : 'matches none'})`
+}
 
 /**
  * Format a compact summary for a newly created ticket.
@@ -231,7 +250,12 @@ export function registerTicketTools(server: McpServer) {
     'List tickets with optional filters',
     {
       projectKey: z.string().describe('Project key (e.g., PUNT)'),
-      column: z.string().optional().describe('Filter by column name (e.g., "In Progress")'),
+      column: z
+        .string()
+        .optional()
+        .describe(
+          'Filter by column name (e.g., "In Progress"): that column, or every column whose name contains it',
+        ),
       priority: z
         .enum(['lowest', 'low', 'medium', 'high', 'highest', 'critical'])
         .optional()
@@ -241,8 +265,14 @@ export function registerTicketTools(server: McpServer) {
         .optional()
         .describe('Filter by type'),
       assignee: z.string().optional().describe('Filter by assignee name'),
-      sprint: z.string().optional().describe('Filter by sprint name'),
-      label: z.string().optional().describe('Filter by label name (tickets with this label)'),
+      sprint: z
+        .string()
+        .optional()
+        .describe('Filter by sprint name: that sprint, or every sprint whose name contains it'),
+      label: z
+        .string()
+        .optional()
+        .describe('Filter by label name: that label, or every label whose name contains it'),
       resolution: z
         .string()
         .optional()
@@ -311,8 +341,12 @@ export function registerTicketTools(server: McpServer) {
         appliedFilters.push(`hasAttachments: ${hasAttachments}`)
       }
       if (column) {
-        tickets = tickets.filter((t) => t.column.name.toLowerCase().includes(column.toLowerCase()))
-        appliedFilters.push(`column: ${column}`)
+        const columns = await listColumns(projectKey)
+        if (columns.error) return errorResponse(columns.error)
+        const named = itemsNamed(columns.data ?? [], column)
+        const ids = new Set(named.map((c) => c.id))
+        tickets = tickets.filter((t) => ids.has(t.column.id))
+        appliedFilters.push(nameFilterNote('column', column, named))
       }
       if (priority) {
         tickets = tickets.filter((t) => t.priority === priority)
@@ -329,14 +363,20 @@ export function registerTicketTools(server: McpServer) {
         appliedFilters.push(`assignee: ${assignee}`)
       }
       if (sprint) {
-        tickets = tickets.filter((t) => t.sprint?.name.toLowerCase().includes(sprint.toLowerCase()))
-        appliedFilters.push(`sprint: ${sprint}`)
+        const sprints = await listSprints(projectKey)
+        if (sprints.error) return errorResponse(sprints.error)
+        const named = sprintsNamed(sprints.data ?? [], sprint)
+        const ids = new Set(named.map((s) => s.id))
+        tickets = tickets.filter((t) => t.sprint !== null && ids.has(t.sprint.id))
+        appliedFilters.push(nameFilterNote('sprint', sprint, named))
       }
       if (label) {
-        tickets = tickets.filter((t) =>
-          t.labels.some((l) => l.name.toLowerCase().includes(label.toLowerCase())),
-        )
-        appliedFilters.push(`label: ${label}`)
+        const labels = await listLabels(projectKey)
+        if (labels.error) return errorResponse(labels.error)
+        const named = itemsNamed(labels.data ?? [], label)
+        const ids = new Set(named.map((l) => l.id))
+        tickets = tickets.filter((t) => t.labels.some((l) => ids.has(l.id)))
+        appliedFilters.push(nameFilterNote('label', label, named))
       }
       if (resolution) {
         if (resolution === 'resolved') {
@@ -495,11 +535,9 @@ export function registerTicketTools(server: McpServer) {
       // Find column by name or use first
       let columnId: string
       if (column) {
-        const col = columns.find((c) => c.name.toLowerCase().includes(column.toLowerCase()))
-        if (!col) {
-          return errorResponse(`Column not found: ${column}`)
-        }
-        columnId = col.id
+        const found = resolveColumn(columns, column)
+        if (found.error !== undefined) return errorResponse(found.error)
+        columnId = found.item.id
       } else {
         columnId = columns[0].id
       }
@@ -527,12 +565,9 @@ export function registerTicketTools(server: McpServer) {
         if (sprintsResult.error) {
           return errorResponse(sprintsResult.error)
         }
-        const sp = sprintsResult.data?.find((s) =>
-          s.name.toLowerCase().includes(sprint.toLowerCase()),
-        )
-        if (!sp) {
-          return errorResponse(`Sprint not found: ${sprint}`)
-        }
+        const found = resolveSprint(sprintsResult.data, sprint)
+        if (found.error !== undefined) return errorResponse(found.error)
+        const sp = found.item
         sprintId = sp.id
       }
 
@@ -545,13 +580,9 @@ export function registerTicketTools(server: McpServer) {
         }
         labelIds = []
         for (const labelName of labels) {
-          const label = labelsResult.data?.find(
-            (l) => l.name.toLowerCase() === labelName.toLowerCase(),
-          )
-          if (!label) {
-            return errorResponse(`Label not found: ${labelName}`)
-          }
-          labelIds.push(label.id)
+          const found = resolveLabel(labelsResult.data, labelName)
+          if (found.error !== undefined) return errorResponse(found.error)
+          if (!labelIds.includes(found.item.id)) labelIds.push(found.item.id)
         }
       }
 
@@ -733,12 +764,9 @@ export function registerTicketTools(server: McpServer) {
         if (columnsResult.error) {
           return errorResponse(columnsResult.error)
         }
-        const col = columnsResult.data?.find((c) =>
-          c.name.toLowerCase().includes(column.toLowerCase()),
-        )
-        if (!col) {
-          return errorResponse(`Column not found: ${column}`)
-        }
+        const found = resolveColumn(columnsResult.data, column)
+        if (found.error !== undefined) return errorResponse(found.error)
+        const col = found.item
         updateData.columnId = col.id
       }
 
@@ -762,12 +790,9 @@ export function registerTicketTools(server: McpServer) {
           if (sprintsResult.error) {
             return errorResponse(sprintsResult.error)
           }
-          const sp = sprintsResult.data?.find((s) =>
-            s.name.toLowerCase().includes(sprint.toLowerCase()),
-          )
-          if (!sp) {
-            return errorResponse(`Sprint not found: ${sprint}`)
-          }
+          const found = resolveSprint(sprintsResult.data, sprint)
+          if (found.error !== undefined) return errorResponse(found.error)
+          const sp = found.item
           // Block assigning unresolved tickets to completed sprints
           if (sp.status === 'completed') {
             const effectiveResolution =
@@ -792,13 +817,9 @@ export function registerTicketTools(server: McpServer) {
         }
         const labelIds: string[] = []
         for (const labelName of labels) {
-          const label = labelsResult.data?.find(
-            (l) => l.name.toLowerCase() === labelName.toLowerCase(),
-          )
-          if (!label) {
-            return errorResponse(`Label not found: ${labelName}`)
-          }
-          labelIds.push(label.id)
+          const found = resolveLabel(labelsResult.data, labelName)
+          if (found.error !== undefined) return errorResponse(found.error)
+          if (!labelIds.includes(found.item.id)) labelIds.push(found.item.id)
         }
         updateData.labelIds = labelIds
       }
@@ -895,12 +916,9 @@ export function registerTicketTools(server: McpServer) {
         if (columnsResult.error) {
           return errorResponse(columnsResult.error)
         }
-        const col = columnsResult.data?.find((c) =>
-          c.name.toLowerCase().includes(column.toLowerCase()),
-        )
-        if (!col) {
-          return errorResponse(`Column not found: ${column}`)
-        }
+        const found = resolveColumn(columnsResult.data, column)
+        if (found.error !== undefined) return errorResponse(found.error)
+        const col = found.item
         updateData.columnId = col.id
         // Escape user-controlled column names
         changes.push(`${escapeMarkdown(existingTicket.column.name)} -> ${escapeMarkdown(col.name)}`)
@@ -920,12 +938,9 @@ export function registerTicketTools(server: McpServer) {
           if (sprintsResult.error) {
             return errorResponse(sprintsResult.error)
           }
-          const sp = sprintsResult.data?.find((s) =>
-            s.name.toLowerCase().includes(sprint.toLowerCase()),
-          )
-          if (!sp) {
-            return errorResponse(`Sprint not found: ${sprint}`)
-          }
+          const found = resolveSprint(sprintsResult.data, sprint)
+          if (found.error !== undefined) return errorResponse(found.error)
+          const sp = found.item
           // Block assigning unresolved tickets to completed sprints
           if (sp.status === 'completed' && !existingTicket.resolution) {
             return errorResponse(

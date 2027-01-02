@@ -303,6 +303,14 @@ async function applyUserAction(
   // admin's password confirmation is fresh, and otherwise asks for it
   const reauthRequired = results.some((result) => !result.ok && result.reauthRequired)
 
+  // Where the user has become the only Owner of a project since, the undo
+  // leaves them that role: a project always keeps an Owner
+  const ownedProjects = results.flatMap((result) =>
+    result.ok ? ((result.data?.ownedProjectsKept as string[] | undefined) ?? []) : [],
+  )
+  const kept =
+    ownedProjects.length > 0 ? `. Still the only Owner of ${ownedProjects.join(', ')}` : ''
+
   return {
     applied,
     failed: rest.failed,
@@ -311,7 +319,7 @@ async function applyUserAction(
       failureMessage(direction, results, 'user') ??
       (reauthRequired
         ? null
-        : `${verb} ${plural(action.users.length, 'user')} (${hint(direction)})`),
+        : `${verb} ${plural(action.users.length, 'user')}${kept} (${hint(direction)})`),
     reauthRequired,
     projectIds: [],
   }

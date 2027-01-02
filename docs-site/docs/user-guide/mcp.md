@@ -199,6 +199,15 @@ AI:  | Key | Name | Tickets |
 
 ## Tool Reference
 
+### Names of Labels, Columns and Sprints
+
+A tool that takes the name of a label, column or sprint uses the one with exactly
+that name (upper and lower case are the same). Without one, a part of a name is
+enough when it fits only one; when it fits several, nothing is changed and the
+answer lists them. Two sprints can have the same name: name such a sprint by its
+number, as `#5`. Filters of `list_tickets` may cover several, and the answer says
+which.
+
 ### Ticket Tools
 
 #### get_ticket
@@ -358,7 +367,7 @@ Get sprint details with tickets.
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `projectKey` | string | Yes | Project key |
-| `sprintName` | string | Yes | Sprint name |
+| `sprintName` | string | Yes | Sprint name, or its number as `#5` |
 
 #### create_sprint
 
@@ -380,7 +389,7 @@ Update a sprint.
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `projectKey` | string | Yes | Project key |
-| `sprintName` | string | Yes | Sprint name to update |
+| `sprintName` | string | Yes | Sprint name to update, or its number as `#5` |
 | `name` | string | No | New sprint name |
 | `goal` | string/null | No | New goal (null to clear) |
 | `startDate` | string/null | No | New start date |
@@ -394,7 +403,7 @@ Start a planning sprint.
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `projectKey` | string | Yes | Project key |
-| `sprintName` | string | Yes | Sprint name to start |
+| `sprintName` | string | Yes | Sprint name to start, or its number as `#5` |
 | `startDate` | string | No | Start date (defaults to today) |
 | `endDate` | string | No | End date |
 
@@ -405,8 +414,8 @@ Complete an active sprint.
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `projectKey` | string | Yes | Project key |
-| `sprintName` | string | Yes | Sprint name to complete |
-| `moveIncompleteTo` | string | No | "backlog" or "next" (default: backlog) |
+| `sprintName` | string | Yes | Sprint name to complete, or its number as `#5` |
+| `moveIncompleteTo` | string | No | "backlog", or "next" for a new sprint (default: backlog) |
 
 #### delete_sprint
 
@@ -415,7 +424,7 @@ Delete a sprint.
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `projectKey` | string | Yes | Project key |
-| `sprintName` | string | Yes | Sprint name to delete |
+| `sprintName` | string | Yes | Sprint name to delete, or its number as `#5` |
 | `confirm` | boolean | Yes | Must be true to confirm deletion |
 
 ### Member Tools

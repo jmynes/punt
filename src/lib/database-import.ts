@@ -23,6 +23,7 @@ import { decrypt } from '@/lib/crypto'
 import { ensureCustomIndexes } from '@/lib/custom-indexes'
 import { db } from '@/lib/db'
 import { logger } from '@/lib/logger'
+import { repairOwnerRoles } from '@/lib/permissions/repair-owner-role'
 import {
   type AnyDatabaseExport,
   AnyDatabaseExportSchema,
@@ -1196,6 +1197,10 @@ export async function importDatabase(
         })
         counts.deletedUsers = deletedUsers.length
       }
+
+      // A backup of an earlier version can hold projects whose Owner role was
+      // renamed: nobody would own them (see repair-owner-role.ts)
+      await repairOwnerRoles(tx)
 
       // Step 21: Upload rows, which decide who may read each stored file.
       // (The table may not exist in a database that has not been pushed yet.)

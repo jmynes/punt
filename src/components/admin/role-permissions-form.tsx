@@ -36,73 +36,32 @@ import { isDemoMode } from '@/lib/demo'
 import { HttpError } from '@/lib/http-error'
 import { ALL_PERMISSIONS, type Permission } from '@/lib/permissions/constants'
 import {
+  type CustomRoleConfig,
+  type DefaultRoleSettings,
+  getDefaultRoleSettings,
+} from '@/lib/permissions/default-role-settings'
+import {
   type DefaultRoleName,
   ROLE_COLORS,
   ROLE_DESCRIPTIONS,
-  ROLE_POSITIONS,
   ROLE_PRESETS,
 } from '@/lib/permissions/presets'
 import { showToast } from '@/lib/toast'
 import type { RoleWithPermissions } from '@/types'
 
-interface RoleConfig {
-  name: string
-  permissions: Permission[]
-  color: string
-  description: string
-  position: number
-}
-
-interface CustomRole {
-  id: string
-  name: string
-  permissions: Permission[]
-  color: string
-  description: string
-  position: number
-}
-
-type RoleSettings = Record<DefaultRoleName, RoleConfig>
-
 interface RoleSettingsData {
-  roleSettings: RoleSettings
-  customRoles: CustomRole[]
+  roleSettings: DefaultRoleSettings
+  customRoles: CustomRoleConfig[]
   availablePermissions: Permission[]
   roleNames: DefaultRoleName[]
-}
-
-function getDefaultSettings(): RoleSettings {
-  return {
-    Owner: {
-      name: 'Owner',
-      permissions: [...ROLE_PRESETS.Owner],
-      color: ROLE_COLORS.Owner,
-      description: ROLE_DESCRIPTIONS.Owner,
-      position: ROLE_POSITIONS.Owner,
-    },
-    Admin: {
-      name: 'Admin',
-      permissions: [...ROLE_PRESETS.Admin],
-      color: ROLE_COLORS.Admin,
-      description: ROLE_DESCRIPTIONS.Admin,
-      position: ROLE_POSITIONS.Admin,
-    },
-    Member: {
-      name: 'Member',
-      permissions: [...ROLE_PRESETS.Member],
-      color: ROLE_COLORS.Member,
-      description: ROLE_DESCRIPTIONS.Member,
-      position: ROLE_POSITIONS.Member,
-    },
-  }
 }
 
 let nextCustomId = 1
 
 export function RolePermissionsForm() {
   const queryClient = useQueryClient()
-  const [localSettings, setLocalSettings] = useState<RoleSettings>(getDefaultSettings())
-  const [customRoles, setCustomRoles] = useState<CustomRole[]>([])
+  const [localSettings, setLocalSettings] = useState<DefaultRoleSettings>(getDefaultRoleSettings())
+  const [customRoles, setCustomRoles] = useState<CustomRoleConfig[]>([])
   const [hasChanges, setHasChanges] = useState(false)
   const [isAtDefaults, setIsAtDefaults] = useState(true)
   const [selectedId, setSelectedId] = useState<string>('Owner')
@@ -110,7 +69,7 @@ export function RolePermissionsForm() {
   const [roleOrder, setRoleOrder] = useState<DefaultRoleName[]>(['Owner', 'Admin', 'Member'])
   const [showDiff, setShowDiff] = useState(false)
   const [showCompareDialog, setShowCompareDialog] = useState(false)
-  const [deletingRole, setDeletingRole] = useState<CustomRole | null>(null)
+  const [deletingRole, setDeletingRole] = useState<CustomRoleConfig | null>(null)
   const [resetBuiltInRoleId, setResetBuiltInRoleId] = useState<string | null>(null)
   const [showResetAllDialog, setShowResetAllDialog] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
@@ -131,7 +90,7 @@ export function RolePermissionsForm() {
     queryFn: async () => {
       if (isDemoMode()) {
         return {
-          roleSettings: getDefaultSettings(),
+          roleSettings: getDefaultRoleSettings(),
           customRoles: [],
           availablePermissions: [...ALL_PERMISSIONS],
           roleNames: ['Owner', 'Admin', 'Member'] as DefaultRoleName[],
@@ -144,7 +103,10 @@ export function RolePermissionsForm() {
   })
 
   const updateMutation = useMutation({
-    mutationFn: async (payload: { settings: RoleSettings; customRoles: CustomRole[] }) => {
+    mutationFn: async (payload: {
+      settings: DefaultRoleSettings
+      customRoles: CustomRoleConfig[]
+    }) => {
       if (isDemoMode()) {
         showToast.info('Role settings are read-only in demo mode')
         return { roleSettings: payload.settings, customRoles: payload.customRoles }
@@ -190,7 +152,7 @@ export function RolePermissionsForm() {
   const resetMutation = useMutation({
     mutationFn: async () => {
       if (isDemoMode()) {
-        const defaults = getDefaultSettings()
+        const defaults = getDefaultRoleSettings()
         return {
           roleSettings: defaults,
           customRoles: [],
@@ -263,7 +225,7 @@ export function RolePermissionsForm() {
 
   // Check if current settings match hard-coded defaults
   useEffect(() => {
-    const defaults = getDefaultSettings()
+    const defaults = getDefaultRoleSettings()
     const matchesDefaults =
       customRoles.length === 0 &&
       (['Owner', 'Admin', 'Member'] as DefaultRoleName[]).every((role) => {
@@ -374,7 +336,7 @@ export function RolePermissionsForm() {
         ...customRoles.map((r) => r.position),
         -1,
       )
-      const newRole: CustomRole = {
+      const newRole: CustomRoleConfig = {
         id,
         name: `${source.name} (Copy)`,
         permissions: [...source.permissions],
@@ -550,9 +512,11 @@ export function RolePermissionsForm() {
     const newIndex = allIds.indexOf(over.id as string)
     if (oldIndex === -1 || newIndex === -1) return
 
-    const newAllIds = [...allIds]
-    const [moved] = newAllIds.splice(oldIndex, 1)
-    newAllIds.splice(newIndex, 0, moved)
+    const reordered = [...allIds]
+    const [moved] = reordered.splice(oldIndex, 1)
+    reordered.splice(newIndex, 0, moved)
+    // The Owner role ranks first: nothing is dropped above it, and it stays
+    const newAllIds = ['Owner', ...reordered.filter((id) => id !== 'Owner')]
 
     // Split back into default order + custom roles
     const newDefaultOrder = newAllIds.filter((id) =>
@@ -580,7 +544,7 @@ export function RolePermissionsForm() {
     setEditPermissions([])
   }
 
-  const handleCreateRole = (): CustomRole | null => {
+  const handleCreateRole = (): CustomRoleConfig | null => {
     if (!editName.trim()) {
       showToast.error('Role name is required')
       return null
@@ -591,7 +555,7 @@ export function RolePermissionsForm() {
       ...customRoles.map((r) => r.position),
       -1,
     )
-    const newRole: CustomRole = {
+    const newRole: CustomRoleConfig = {
       id,
       name: editName.trim(),
       permissions: editPermissions,
@@ -826,6 +790,7 @@ export function RolePermissionsForm() {
           onPermissionsChange={(permissions) => handleFieldChange('permissions', permissions)}
           isDefault={isBuiltInRole && !isCreating}
           isOwnerRole={selectedId === 'Owner' && !isCreating}
+          nameLocked={selectedId === 'Owner' && !isCreating}
           isCreating={isCreating}
           headerDescription={
             isCreating ? 'Create a new default role for new projects.' : editorDescription

@@ -5,9 +5,16 @@
  * Handles role-based permissions with optional per-member overrides.
  */
 
+import type { Prisma } from '@/generated/prisma/client'
 import { db } from '@/lib/db'
 import { ALL_PERMISSIONS, type Permission, parsePermissions } from './constants'
 import { canAssignRolePosition, type RoleManager } from './role-rank'
+
+/**
+ * What the checks read through: the database, or the transaction of a change
+ * that is decided and made under the project's lock (`locked-change.ts`).
+ */
+type Client = Prisma.TransactionClient
 
 // Type for membership with role data
 export interface MembershipWithRole {
@@ -40,9 +47,10 @@ export interface EffectivePermissions {
 export async function getEffectivePermissions(
   userId: string,
   projectId: string,
+  client: Client = db,
 ): Promise<EffectivePermissions> {
   // Check if user is a system admin
-  const user = await db.user.findUnique({
+  const user = await client.user.findUnique({
     where: { id: userId },
     select: { isSystemAdmin: true },
   })
@@ -56,7 +64,7 @@ export async function getEffectivePermissions(
   }
 
   // Get membership with role data
-  const membership = await db.projectMember.findUnique({
+  const membership = await client.projectMember.findUnique({
     where: { userId_projectId: { userId, projectId } },
     select: {
       id: true,
@@ -107,8 +115,9 @@ export async function hasPermission(
   userId: string,
   projectId: string,
   permission: Permission,
+  client: Client = db,
 ): Promise<boolean> {
-  const { permissions } = await getEffectivePermissions(userId, projectId)
+  const { permissions } = await getEffectivePermissions(userId, projectId, client)
   return permissions.has(permission)
 }
 
@@ -181,13 +190,14 @@ export async function canManageMember(
   actorUserId: string,
   targetUserId: string,
   projectId: string,
+  client: Client = db,
 ): Promise<boolean> {
   // Can't manage yourself (use separate leave/transfer functions)
   if (actorUserId === targetUserId) {
     return false
   }
 
-  const actorPerms = await getEffectivePermissions(actorUserId, projectId)
+  const actorPerms = await getEffectivePermissions(actorUserId, projectId, client)
 
   // Must have members.manage permission
   if (!actorPerms.permissions.has('members.manage' as Permission)) {
@@ -200,13 +210,13 @@ export async function canManageMember(
   }
 
   // Get actor's role position
-  const actorMembership = await db.projectMember.findUnique({
+  const actorMembership = await client.projectMember.findUnique({
     where: { userId_projectId: { userId: actorUserId, projectId } },
     select: { role: { select: { position: true } } },
   })
 
   // Get target's role position
-  const targetMembership = await db.projectMember.findUnique({
+  const targetMembership = await client.projectMember.findUnique({
     where: { userId_projectId: { userId: targetUserId, projectId } },
     select: { role: { select: { position: true } } },
   })
@@ -232,8 +242,9 @@ export async function canAssignRole(
   actorUserId: string,
   projectId: string,
   targetRoleId: string,
+  client: Client = db,
 ): Promise<boolean> {
-  const actorPerms = await getEffectivePermissions(actorUserId, projectId)
+  const actorPerms = await getEffectivePermissions(actorUserId, projectId, client)
 
   // Must have members.manage permission
   if (!actorPerms.permissions.has('members.manage' as Permission)) {
@@ -246,13 +257,13 @@ export async function canAssignRole(
   }
 
   // Get actor's role position
-  const actorMembership = await db.projectMember.findUnique({
+  const actorMembership = await client.projectMember.findUnique({
     where: { userId_projectId: { userId: actorUserId, projectId } },
     select: { role: { select: { position: true } } },
   })
 
   // Get target role position
-  const targetRole = await db.role.findUnique({
+  const targetRole = await client.role.findUnique({
     where: { id: targetRoleId },
     select: { position: true },
   })
@@ -275,10 +286,15 @@ export async function canAssignRole(
  * `ungrantablePermissions`, `canReorderRoles`). Whether they hold
  * `members.admin` at all is the caller's check (`requirePermission`).
  */
-export async function getRoleManager(userId: string, projectId: string): Promise<RoleManager> {
+export async function getRoleManager(
+  userId: string,
+  projectId: string,
+  client: Client = db,
+): Promise<RoleManager> {
   const { permissions, membership, isSystemAdmin } = await getEffectivePermissions(
     userId,
     projectId,
+    client,
   )
   return {
     isSystemAdmin,

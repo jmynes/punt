@@ -8,7 +8,7 @@ import {
   listTickets,
   updateTicket,
 } from '../api-client.js'
-import { findLabelByName } from '../label-match.js'
+import { itemsNamed, resolveLabel } from '../resolve-name.js'
 import { errorResponse, escapeMarkdown, safeTableCell, textResponse } from '../utils.js'
 
 /**
@@ -95,11 +95,9 @@ export function registerLabelTools(server: McpServer) {
         return errorResponse(listResult.error)
       }
 
-      const label = findLabelByName(listResult.data, labelName)
-
-      if (!label) {
-        return errorResponse(`Label not found: ${labelName}`)
-      }
+      const found = resolveLabel(listResult.data, labelName)
+      if (found.error !== undefined) return errorResponse(found.error)
+      const label = found.item
 
       if (name === undefined && color === undefined) {
         return errorResponse('No changes specified')
@@ -144,11 +142,9 @@ export function registerLabelTools(server: McpServer) {
         return errorResponse(listResult.error)
       }
 
-      const label = findLabelByName(listResult.data, labelName)
-
-      if (!label) {
-        return errorResponse(`Label not found: ${labelName}`)
-      }
+      const found = resolveLabel(listResult.data, labelName)
+      if (found.error !== undefined) return errorResponse(found.error)
+      const label = found.item
 
       const result = await deleteLabel(projectKey, label.id)
       if (result.error) {
@@ -185,11 +181,9 @@ export function registerLabelTools(server: McpServer) {
         return errorResponse(labelsResult.error)
       }
 
-      const label = findLabelByName(labelsResult.data, labelName)
-
-      if (!label) {
-        return errorResponse(`Label not found: ${labelName}`)
-      }
+      const found = resolveLabel(labelsResult.data, labelName)
+      if (found.error !== undefined) return errorResponse(found.error)
+      const label = found.item
 
       // Get the ticket
       const ticketsResult = await listTickets(projectKey)
@@ -251,14 +245,22 @@ export function registerLabelTools(server: McpServer) {
         return errorResponse(`Ticket not found: ${ticketKey}`)
       }
 
-      // Find the label on the ticket
-      const label = findLabelByName(ticket.labels, labelName)
-
-      if (!label) {
+      // The name of another label of the project is not taken as a part of the
+      // name of one on this ticket: "ux" never removes "UI/UX" when "ux" exists
+      const labelsResult = await listLabels(projectKey)
+      if (labelsResult.error) {
+        return errorResponse(labelsResult.error)
+      }
+      const named = itemsNamed(labelsResult.data ?? [], labelName)
+      const onTicket = ticket.labels.filter((l) => named.some((n) => n.id === l.id))
+      if (onTicket.length === 0) {
         return errorResponse(
           `Ticket ${projectKey.toUpperCase()}-${number} does not have label "${labelName}"`,
         )
       }
+      const found = resolveLabel(onTicket, labelName)
+      if (found.error !== undefined) return errorResponse(found.error)
+      const label = found.item
 
       // Remove the label by updating ticket with filtered labelIds
       const newLabelIds = ticket.labels.filter((l) => l.id !== label.id).map((l) => l.id)

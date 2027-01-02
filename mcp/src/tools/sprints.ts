@@ -11,6 +11,7 @@ import {
   unwrapData,
   updateSprint,
 } from '../api-client.js'
+import { resolveSprint } from '../resolve-name.js'
 import {
   errorResponse,
   escapeMarkdown,
@@ -184,7 +185,7 @@ export function registerSprintTools(server: McpServer) {
     'Get sprint details with tickets',
     {
       projectKey: z.string().describe('Project key (e.g., PUNT)'),
-      sprintName: z.string().describe('Sprint name'),
+      sprintName: z.string().describe('Sprint name, or its number as "#5"'),
     },
     async ({ projectKey, sprintName }) => {
       const listResult = await listSprints(projectKey)
@@ -192,13 +193,9 @@ export function registerSprintTools(server: McpServer) {
         return errorResponse(listResult.error)
       }
 
-      const sprint = listResult.data?.find((s) =>
-        s.name.toLowerCase().includes(sprintName.toLowerCase()),
-      )
-
-      if (!sprint) {
-        return errorResponse(`Sprint not found: ${sprintName}`)
-      }
+      const found = resolveSprint(listResult.data, sprintName)
+      if (found.error !== undefined) return errorResponse(found.error)
+      const sprint = found.item
 
       const result = await getSprint(projectKey, sprint.id)
       if (result.error) {
@@ -247,7 +244,7 @@ export function registerSprintTools(server: McpServer) {
     'Update a sprint',
     {
       projectKey: z.string().describe('Project key'),
-      sprintName: z.string().describe('Sprint name to update'),
+      sprintName: z.string().describe('Name, or number as "#5", of the sprint to update'),
       name: z
         .string()
         .optional()
@@ -263,13 +260,9 @@ export function registerSprintTools(server: McpServer) {
         return errorResponse(listResult.error)
       }
 
-      const sprint = listResult.data?.find((s) =>
-        s.name.toLowerCase().includes(sprintName.toLowerCase()),
-      )
-
-      if (!sprint) {
-        return errorResponse(`Sprint not found: ${sprintName}`)
-      }
+      const found = resolveSprint(listResult.data, sprintName)
+      if (found.error !== undefined) return errorResponse(found.error)
+      const sprint = found.item
 
       const updateData: Record<string, unknown> = {}
       if (name !== undefined) updateData.name = name
@@ -297,7 +290,7 @@ export function registerSprintTools(server: McpServer) {
     'Start a sprint (changes status from planning to active)',
     {
       projectKey: z.string().describe('Project key'),
-      sprintName: z.string().describe('Sprint name to start'),
+      sprintName: z.string().describe('Name, or number as "#5", of the sprint to start'),
       startDate: z.string().optional().describe('Start date (defaults to today)'),
       endDate: z.string().optional().describe('End date'),
     },
@@ -307,13 +300,9 @@ export function registerSprintTools(server: McpServer) {
         return errorResponse(listResult.error)
       }
 
-      const sprint = listResult.data?.find((s) =>
-        s.name.toLowerCase().includes(sprintName.toLowerCase()),
-      )
-
-      if (!sprint) {
-        return errorResponse(`Sprint not found: ${sprintName}`)
-      }
+      const found = resolveSprint(listResult.data, sprintName)
+      if (found.error !== undefined) return errorResponse(found.error)
+      const sprint = found.item
 
       if (sprint.status !== 'planning') {
         return errorResponse(`Sprint "${sprint.name}" is already ${sprint.status}`)
@@ -343,11 +332,11 @@ export function registerSprintTools(server: McpServer) {
     'Complete an active sprint',
     {
       projectKey: z.string().describe('Project key'),
-      sprintName: z.string().describe('Sprint name to complete'),
+      sprintName: z.string().describe('Name, or number as "#5", of the sprint to complete'),
       moveIncompleteTo: z
         .enum(['backlog', 'next'])
         .default('backlog')
-        .describe('Where to move incomplete tickets'),
+        .describe('Where to move incomplete tickets: the backlog, or a new sprint ("next")'),
     },
     async ({ projectKey, sprintName, moveIncompleteTo }) => {
       const listResult = await listSprints(projectKey)
@@ -355,27 +344,25 @@ export function registerSprintTools(server: McpServer) {
         return errorResponse(listResult.error)
       }
 
-      const sprint = listResult.data?.find((s) =>
-        s.name.toLowerCase().includes(sprintName.toLowerCase()),
-      )
-
-      if (!sprint) {
-        return errorResponse(`Sprint not found: ${sprintName}`)
-      }
+      const found = resolveSprint(listResult.data, sprintName)
+      if (found.error !== undefined) return errorResponse(found.error)
+      const sprint = found.item
 
       if (sprint.status !== 'active') {
         return errorResponse(`Sprint "${sprint.name}" is not active (status: ${sprint.status})`)
       }
 
-      const result = await completeSprint(projectKey, sprint.id, { moveIncompleteTo })
+      const result = await completeSprint(projectKey, sprint.id, {
+        action: moveIncompleteTo === 'next' ? 'close_to_next' : 'close_to_backlog',
+      })
       if (result.error) {
         return errorResponse(result.error)
       }
 
-      const destination = moveIncompleteTo === 'next' ? 'next sprint' : 'backlog'
+      const destination = moveIncompleteTo === 'next' ? 'a new sprint' : 'the backlog'
       // Escape user-controlled sprint name
       return textResponse(
-        `Completed sprint **"${escapeMarkdown(sprint.name)}"**. Incomplete tickets moved to ${destination}.`,
+        `Completed sprint **"${escapeMarkdown(sprint.name)}"**. Incomplete tickets go to ${destination}.`,
       )
     },
   )
@@ -386,7 +373,7 @@ export function registerSprintTools(server: McpServer) {
     'Delete a sprint (moves tickets to backlog)',
     {
       projectKey: z.string().describe('Project key'),
-      sprintName: z.string().describe('Sprint name to delete'),
+      sprintName: z.string().describe('Name, or number as "#5", of the sprint to delete'),
       confirm: z.boolean().describe('Must be true to confirm deletion'),
     },
     async ({ projectKey, sprintName, confirm }) => {
@@ -399,13 +386,9 @@ export function registerSprintTools(server: McpServer) {
         return errorResponse(listResult.error)
       }
 
-      const sprint = listResult.data?.find((s) =>
-        s.name.toLowerCase().includes(sprintName.toLowerCase()),
-      )
-
-      if (!sprint) {
-        return errorResponse(`Sprint not found: ${sprintName}`)
-      }
+      const found = resolveSprint(listResult.data, sprintName)
+      if (found.error !== undefined) return errorResponse(found.error)
+      const sprint = found.item
 
       const result = await deleteSprint(projectKey, sprint.id)
       if (result.error) {

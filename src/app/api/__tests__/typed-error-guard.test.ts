@@ -15,13 +15,10 @@
  * status. Nothing after the helper runs, and the database is not available:
  * a handler that reads it before it knows who is calling fails here too.
  *
- * Two lists below are the exceptions, and both are checked for staleness:
- *   - NO_AUTH_HELPER: routes that do not identify the caller with those
- *     helpers (public endpoints, endpoints with their own secret). They are
- *     not called; the test checks that their source does not use the helpers.
- *   - KNOWN_FAILURES: handlers that still answer 500 and are being reworked
- *     under another ticket. Remove an entry when its route is fixed: the test
- *     fails for an entry that is answered correctly.
+ * The list NO_AUTH_HELPER below names the exceptions: routes that do not
+ * identify the caller with those helpers (public endpoints, endpoints with
+ * their own secret). They are not called; the test checks that their source
+ * does not use the helpers.
  */
 
 import { readFileSync } from 'node:fs'
@@ -104,24 +101,6 @@ const NO_AUTH_HELPER: Record<string, string> = {
   '../webhooks/github/route.ts': 'authorised by the webhook signature',
 }
 
-// What the routes listed below do not map yet
-const MESSAGE_MATCHING_USER = [
-  "ForbiddenError('Forbidden: System admin required')",
-  "NotFoundError('Project')",
-  'ApiError(409)',
-]
-
-/**
- * Handlers that answer 500 to some typed errors and are owned by another
- * ticket. "<METHOD> <file>": the typed errors it does not map. This list only
- * shrinks: do not add a route to it, route its errors through handleApiError.
- */
-const KNOWN_FAILURES: Record<string, string[]> = {
-  // PUNT-463 (upload content checks): upload, avatar and logo routes
-  'POST ../me/avatar/route.ts': MESSAGE_MATCHING_USER,
-  'DELETE ../me/avatar/route.ts': MESSAGE_MATCHING_USER,
-}
-
 function requestFor(method: Method): Request {
   return new Request('http://localhost/api/test?projectId=p1&q=x', {
     method,
@@ -199,12 +178,7 @@ describe('a typed error from the auth helper is answered with its own status by 
             break
           }
 
-          const known = KNOWN_FAILURES[key]?.includes(name) ?? false
-          if (known && answered === status) {
-            failures.push(
-              `${key}: ${name} is answered with ${status} now: remove it from KNOWN_FAILURES`,
-            )
-          } else if (!known && answered !== status) {
+          if (answered !== status) {
             failures.push(`${key}: ${name} answered ${answered}, expected ${status}`)
           }
         }
@@ -218,9 +192,5 @@ describe('a typed error from the auth helper is answered with its own status by 
     expect(files).toContain(file)
     const source = readFileSync(path.resolve(__dirname, file), 'utf8')
     expect(source).not.toMatch(/\brequire(Auth|SystemAdmin)\b/)
-  })
-
-  it('has no stale entries in KNOWN_FAILURES', () => {
-    expect(Object.keys(KNOWN_FAILURES).filter((key) => !checked.has(key))).toEqual([])
   })
 })
