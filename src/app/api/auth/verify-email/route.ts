@@ -10,6 +10,7 @@ import {
 import { equalsIgnoreCase } from '@/lib/case-insensitive'
 import { db } from '@/lib/db'
 import { hashToken, isTokenExpired } from '@/lib/email'
+import { projectEvents } from '@/lib/events'
 import { consumeRateLimit, getClientIp } from '@/lib/rate-limit'
 
 const verifyTokenSchema = z.object({
@@ -163,6 +164,13 @@ export async function POST(request: Request) {
       // Another account took the address between the check above and this update
       return badRequestError('Email address is already in use')
     }
+
+    // The user's open tabs still ask for the address to be verified
+    projectEvents.emitUserEvent({
+      type: 'user.updated',
+      userId: verificationToken.userId,
+      timestamp: Date.now(),
+    })
 
     return NextResponse.json({
       message: 'Email verified successfully',

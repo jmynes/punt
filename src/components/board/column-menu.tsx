@@ -41,6 +41,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { columnKeys, ticketKeys } from '@/hooks/queries/use-tickets'
 import { useHasPermission } from '@/hooks/use-permissions'
 import { getTabId } from '@/hooks/use-realtime'
+import { showStoredBoard } from '@/lib/actions/show-stored'
 import { apiFetch } from '@/lib/base-path'
 import { demoStorage, isDemoMode } from '@/lib/demo'
 import { PERMISSIONS } from '@/lib/permissions'
@@ -58,11 +59,18 @@ import { useUndoStore } from '@/stores/undo-store'
 import type { ColumnWithTickets } from '@/types'
 
 interface ColumnMenuProps {
+  /** The column as the board shows it: only the tickets that pass the sprint and the filters */
   column: ColumnWithTickets
   projectId: string
   projectKey: string
+  /** Every column of the board with all its tickets, shown or not */
   allColumns: ColumnWithTickets[]
 }
+
+/** How many tickets the delete dialog names; the others are counted. */
+const MAX_NAMED_TICKETS = 10
+
+const countTickets = (count: number) => `${count} ticket${count === 1 ? '' : 's'}`
 
 export function ColumnMenu({ column, projectId, projectKey, allColumns }: ColumnMenuProps) {
   const queryClient = useQueryClient()
@@ -84,9 +92,29 @@ export function ColumnMenu({ column, projectId, projectKey, allColumns }: Column
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleteLoading, setDeleteLoading] = useState(false)
   const [moveToColumnId, setMoveToColumnId] = useState<string>('')
+  const [serverTicketCount, setServerTicketCount] = useState(0)
 
   const otherColumns = allColumns.filter((c) => c.id !== column.id)
   const isLastColumn = allColumns.length <= 1
+
+  // Deleting a column takes all its tickets, not only the ones the board shows
+  const allTickets = allColumns.find((c) => c.id === column.id)?.tickets ?? column.tickets
+  // The server knows of more when this tab is behind and could not catch up
+  const ticketCount = Math.max(allTickets.length, serverTicketCount)
+  const hiddenCount = ticketCount - column.tickets.length
+  const hiddenNote =
+    hiddenCount <= 0
+      ? ''
+      : hiddenCount === ticketCount
+        ? ` ${ticketCount === 1 ? 'It is' : 'They are'} not shown on the board at the moment.`
+        : ` ${hiddenCount} of them ${hiddenCount === 1 ? 'is' : 'are'} not shown on the board at the moment.`
+  const namedTickets = allTickets
+    .slice(0, MAX_NAMED_TICKETS)
+    .map((t) => `${projectKey}-${t.number}`)
+    .join(', ')
+  const unnamedCount = ticketCount - Math.min(allTickets.length, MAX_NAMED_TICKETS)
+  // The chosen target may have been deleted elsewhere while the dialog was open
+  const targetColumn = otherColumns.find((c) => c.id === moveToColumnId) ?? otherColumns[0]
 
   // Calculate column position for move left/right
   const columnIndex = allColumns.findIndex((c) => c.id === column.id)
@@ -144,6 +172,8 @@ export function ColumnMenu({ column, projectId, projectKey, allColumns }: Column
           showToast.error('Failed to move column', {
             description: error instanceof Error ? error.message : 'An error occurred',
           })
+          setMoveLoading(false)
+          return
         }
       }
 
@@ -160,6 +190,7 @@ export function ColumnMenu({ column, projectId, projectKey, allColumns }: Column
     if (otherColumns.length > 0) {
       setMoveToColumnId(otherColumns[0].id)
     }
+    setServerTicketCount(0)
     setDeleteOpen(true)
   }, [otherColumns])
 
@@ -279,38 +310,12 @@ export function ColumnMenu({ column, projectId, projectKey, allColumns }: Column
   ])
 
   const handleDelete = useCallback(async () => {
-    if (!moveToColumnId) return
+    if (!targetColumn) return
 
     setDeleteLoading(true)
     try {
-      if (isDemoMode()) {
-        demoStorage.deleteColumn(projectId, column.id)
-      } else {
-        const tabId = getTabId()
-        const headers: HeadersInit = {
-          ...(tabId && { 'X-Tab-Id': tabId }),
-        }
-
-        // apiFetch adds the base path itself
-        const query =
-          column.tickets.length > 0
-            ? `?${new URLSearchParams({ moveTicketsTo: moveToColumnId })}`
-            : ''
-
-        const res = await apiFetch(`/api/projects/${projectKey}/columns/${column.id}${query}`, {
-          method: 'DELETE',
-          headers,
-        })
-
-        if (!res.ok) {
-          const error = await res.json().catch(() => ({ error: 'Failed to delete column' }))
-          throw new Error(error.error || 'Failed to delete column')
-        }
-      }
-
-      // Snapshot the column (with tickets) before removing from store
+      // The column with everything in it, before it goes
       const columns = getColumns(projectId)
-      const deletedColumn = columns.find((c) => c.id === column.id)
       const snapshotColumn: ColumnWithTickets = {
         id: column.id,
         name: column.name,
@@ -318,35 +323,72 @@ export function ColumnMenu({ column, projectId, projectKey, allColumns }: Column
         color: column.color,
         order: column.order,
         projectId,
-        tickets: (deletedColumn?.tickets || []).map((t) => ({ ...t })),
+        tickets: columns.find((c) => c.id === column.id)?.tickets ?? [],
       }
-      const ticketsToMove = snapshotColumn.tickets
+      let movedTicketIds = snapshotColumn.tickets.map((t) => t.id)
 
-      const updatedColumns = columns
-        .filter((c) => c.id !== column.id)
-        .map((c) => {
-          if (c.id === moveToColumnId && ticketsToMove.length > 0) {
-            return {
-              ...c,
-              tickets: [
-                ...c.tickets,
-                ...ticketsToMove.map((t) => ({ ...t, columnId: moveToColumnId })),
-              ],
-            }
-          }
-          return c
+      if (isDemoMode()) {
+        movedTicketIds = demoStorage.deleteColumn(projectId, column.id, targetColumn.id)
+      } else {
+        const tabId = getTabId()
+        const headers: HeadersInit = {
+          ...(tabId && { 'X-Tab-Id': tabId }),
+        }
+
+        // apiFetch adds the base path itself. Without tickets no target is
+        // sent: the user was not asked for one, so if there are any after all
+        // the server must refuse.
+        const query =
+          ticketCount > 0 ? `?${new URLSearchParams({ moveTicketsTo: targetColumn.id })}` : ''
+
+        const res = await apiFetch(`/api/projects/${projectKey}/columns/${column.id}${query}`, {
+          method: 'DELETE',
+          headers,
         })
 
-      setColumns(projectId, updatedColumns)
+        const answer = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          // The dialog stays open and shows the columns and tickets as they
+          // are stored, so the user can go on from there
+          await showStoredBoard(queryClient, projectId, { columns: true })
+          if (typeof answer.ticketCount === 'number') {
+            setServerTicketCount(answer.ticketCount)
+            showToast.error('Column not deleted yet', {
+              description: `"${column.name}" holds ${countTickets(answer.ticketCount)} this page did not show. Choose a column to move them to.`,
+            })
+            return
+          }
+          throw new Error(answer.error ?? 'Failed to delete column')
+        }
+        movedTicketIds = answer.movedTicketIds ?? movedTicketIds
+      }
+
+      const moved = new Set(movedTicketIds)
+      const current = getColumns(projectId)
+      const movedTickets = current
+        .flatMap((c) => c.tickets)
+        .filter((t) => moved.has(t.id))
+        .map((t) => ({ ...t, columnId: targetColumn.id }))
+      setColumns(
+        projectId,
+        current
+          .filter((c) => c.id !== column.id)
+          .map((c) => {
+            const staying = c.tickets.filter((t) => !moved.has(t.id))
+            return {
+              ...c,
+              tickets: c.id === targetColumn.id ? [...staying, ...movedTickets] : staying,
+            }
+          }),
+      )
 
       // Invalidate queries to refresh
       queryClient.invalidateQueries({ queryKey: columnKeys.byProject(projectId) })
       queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(projectId) })
 
-      const targetColumn = otherColumns.find((c) => c.id === moveToColumnId)
       const description =
-        ticketsToMove.length > 0
-          ? `"${column.name}" deleted. ${ticketsToMove.length} ticket${ticketsToMove.length === 1 ? '' : 's'} moved to "${targetColumn?.name}".`
+        movedTicketIds.length > 0
+          ? `"${column.name}" deleted. ${countTickets(movedTicketIds.length)} moved to "${targetColumn.name}".`
           : `"${column.name}" deleted.`
 
       showUndoRedoToast('error', {
@@ -355,7 +397,9 @@ export function ColumnMenu({ column, projectId, projectKey, allColumns }: Column
         duration: 5000,
       })
 
-      useUndoStore.getState().pushColumnDelete(projectId, snapshotColumn, moveToColumnId)
+      useUndoStore
+        .getState()
+        .pushColumnDelete(projectId, snapshotColumn, targetColumn.id, false, movedTicketIds)
 
       setDeleteOpen(false)
     } catch (error) {
@@ -367,13 +411,13 @@ export function ColumnMenu({ column, projectId, projectKey, allColumns }: Column
     }
   }, [
     column,
-    moveToColumnId,
+    targetColumn,
+    ticketCount,
     projectId,
     projectKey,
     getColumns,
     setColumns,
     queryClient,
-    otherColumns,
   ])
 
   return (
@@ -609,26 +653,26 @@ export function ColumnMenu({ column, projectId, projectKey, allColumns }: Column
         description={
           <>
             Are you sure you want to delete the &quot;{column.name}&quot; column?
-            {column.tickets.length > 0 && (
+            {ticketCount > 0 && (
               <>
                 {' '}
                 This column contains{' '}
-                <span className="font-medium text-zinc-300">
-                  {column.tickets.length} ticket{column.tickets.length === 1 ? '' : 's'}
-                </span>
-                . Select a column to move them to.
+                <span className="font-medium text-zinc-300">{countTickets(ticketCount)}</span>
+                {namedTickets && ` (${namedTickets}`}
+                {namedTickets && unnamedCount > 0 && ` and ${unnamedCount} more`}
+                {namedTickets && ')'}.{hiddenNote} Select a column to move them to.
               </>
             )}
-            {column.tickets.length === 0 && ' You can undo this with Ctrl+Z.'}
+            {ticketCount === 0 && ' You can undo this with Ctrl+Z.'}
           </>
         }
         confirmLabel={deleteLoading ? 'Deleting...' : 'Delete column'}
         actionVariant="destructive"
         loading={deleteLoading}
-        disabled={column.tickets.length > 0 && !moveToColumnId}
+        disabled={!targetColumn}
         onConfirm={handleDelete}
       >
-        {column.tickets.length > 0 && otherColumns.length > 0 && (
+        {ticketCount > 0 && targetColumn && (
           <div>
             <label
               htmlFor="move-to-column"
@@ -636,14 +680,14 @@ export function ColumnMenu({ column, projectId, projectKey, allColumns }: Column
             >
               Move tickets to:
             </label>
-            <Select value={moveToColumnId} onValueChange={setMoveToColumnId}>
+            <Select value={targetColumn.id} onValueChange={setMoveToColumnId}>
               <SelectTrigger className="bg-zinc-800 border-zinc-700 text-zinc-100">
                 <SelectValue placeholder="Select a column" />
               </SelectTrigger>
               <SelectContent className="bg-zinc-900 border-zinc-700">
                 {otherColumns.map((c) => (
                   <SelectItem key={c.id} value={c.id} className="text-zinc-300 focus:bg-zinc-800">
-                    {c.name} ({c.tickets.length} ticket{c.tickets.length === 1 ? '' : 's'})
+                    {c.name} ({countTickets(c.tickets.length)})
                   </SelectItem>
                 ))}
               </SelectContent>

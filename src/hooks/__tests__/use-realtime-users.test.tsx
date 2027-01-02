@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeEventSource } from '@/__tests__/utils/fake-event-source'
 import { activityKeys } from '@/hooks/queries/use-activity'
 import { commentKeys } from '@/hooks/queries/use-comments'
+import { emailVerificationKeys } from '@/hooks/queries/use-email-verification'
 import { availableUserKeys, memberKeys } from '@/hooks/queries/use-members'
 import { projectKeys, useProjects } from '@/hooks/queries/use-projects'
 import { ticketKeys } from '@/hooks/queries/use-tickets'
@@ -94,7 +95,7 @@ const memberEvent = (
   timestamp: 1,
 })
 
-const userEvent = (userId: string, changes: Record<string, unknown>) => ({
+const userEvent = (userId: string, changes?: Record<string, unknown>) => ({
   type: 'user.updated',
   userId,
   tabId: OTHER_TAB,
@@ -168,6 +169,27 @@ describe('useRealtimeUsers', () => {
 
       rerender({ enabled: true })
       expect(FakeEventSource.instances).toHaveLength(2)
+    })
+  })
+
+  describe("the user's email address (PUNT-501)", () => {
+    // Changing and verifying an address are announced without `changes`
+    it('a verified address is asked for again, in every open tab', () => {
+      const { source, invalidated } = connect()
+
+      act(() => source.emit(userEvent(ME)))
+
+      expect(invalidated()).toEqual([emailVerificationKeys.status])
+      expect(updateSession).toHaveBeenCalledTimes(1)
+    })
+
+    it("somebody else's is not", () => {
+      const { source, invalidated } = connect()
+
+      act(() => source.emit(userEvent('somebody-else')))
+
+      expect(invalidated()).toEqual([])
+      expect(updateSession).not.toHaveBeenCalled()
     })
   })
 

@@ -20,12 +20,13 @@ import {
   undoFailure,
 } from '@/lib/actions/undo-failure'
 import { undoRequest } from '@/lib/actions/undo-request'
-import { isDemoMode } from '@/lib/demo'
+import { getDataProvider } from '@/lib/data-provider'
+import { demoStorage, isDemoMode } from '@/lib/demo'
 import { getEffectiveDuration } from '@/lib/toast'
 import { showUndoRedoToast } from '@/lib/undo-toast'
 import { useBoardStore } from '@/stores/board-store'
 import { type UndoEntry, useUndoStore } from '@/stores/undo-store'
-import type { TicketWithRelations } from '@/types'
+import type { ColumnWithTickets, TicketWithRelations } from '@/types'
 
 type ActionOf<T extends UndoEntry['action']['type']> = Extract<UndoEntry['action'], { type: T }>
 
@@ -319,6 +320,23 @@ export async function redoColumnRename(
 
 // ─── Delete ──────────────────────────────────────────────────────────────────
 
+/** The same in demo mode: the column and its tickets are written to the browser's storage. */
+async function restoreDemoColumn(
+  projectId: string,
+  column: ColumnWithTickets,
+  ticketIds: string[],
+): Promise<string> {
+  const others = demoStorage.getColumns(projectId).map((c) => c.id)
+  const { id } = demoStorage.createColumn(projectId, column)
+  others.splice(column.order, 0, id)
+  demoStorage.reorderColumns(projectId, others)
+  for (const ticketId of ticketIds) {
+    if (!demoStorage.getTicket(projectId, ticketId)) continue
+    await getDataProvider().updateTicket(projectId, ticketId, { columnId: id })
+  }
+  return id
+}
+
 /**
  * Undo deleting a column: a new column with its name, icon and place, and the
  * tickets it held moved back into it. The board changes once the server has
@@ -335,44 +353,42 @@ export async function undoColumnDelete(
 
   const saved = await carryOut(
     async () => {
+      const { name, icon, color, order } = action.column
+      const ticketIds = action.movedTicketIds ?? action.column.tickets.map((t) => t.id)
+      const board = useBoardStore.getState()
       let columnId: string
       if (isDemoMode()) {
-        columnId = `column-${Date.now()}`
+        columnId = await restoreDemoColumn(projectId, action.column, ticketIds)
+        board.setColumns(projectId, demoStorage.getColumnsWithTickets(projectId))
       } else {
-        const column = await createColumnOnce(entry, action.column.name)
+        const column = await createColumnOnce(entry, name)
         columnId = column.id
-        if (action.column.icon || column.order !== action.column.order) {
+        if (icon || color || column.order !== order) {
           await undoRequest(columnPath(projectId, columnId), 'PATCH', {
-            body: {
-              ...(action.column.icon && { icon: action.column.icon }),
-              order: action.column.order,
-            },
+            body: { ...(icon && { icon }), ...(color && { color }), order },
             failure: 'Failed to restore the column',
           })
         }
-        await moveTicketsTo(
-          projectId,
-          action.column.tickets.map((t) => t.id),
-          () => columnId,
-        )
+        await moveTicketsTo(projectId, ticketIds, () => columnId)
         createdFor.delete(entry)
-      }
 
-      const board = useBoardStore.getState()
-      const heldIds = new Set(action.column.tickets.map((t) => t.id))
-      const columns = board
-        .getColumns(projectId)
-        .map((c) =>
-          c.id === action.movedToColumnId
-            ? { ...c, tickets: c.tickets.filter((t) => !heldIds.has(t.id)) }
-            : c,
-        )
-      columns.splice(action.column.order, 0, {
-        ...action.column,
-        id: columnId,
-        tickets: action.column.tickets.map((t) => ({ ...t, columnId })),
-      })
-      board.setColumns(projectId, columns)
+        // The tickets as they are now: edited, moved on or deleted since
+        const held = new Set(ticketIds)
+        const now = board.getColumns(projectId)
+        const columns = now.map((c) => ({
+          ...c,
+          tickets: c.tickets.filter((t) => !held.has(t.id)),
+        }))
+        columns.splice(order, 0, {
+          ...action.column,
+          id: columnId,
+          tickets: now
+            .flatMap((c) => c.tickets)
+            .filter((t) => held.has(t.id))
+            .map((t) => ({ ...t, columnId })),
+        })
+        board.setColumns(projectId, columns)
+      }
       // Redo deletes the column under the id it has now
       action.column.id = columnId
     },
@@ -417,20 +433,30 @@ export async function redoColumnDelete(
           : c,
       ),
   )
-  useUndoStore.getState().pushColumnDelete(projectId, action.column, action.movedToColumnId, true)
+  // With the tickets it holds now: some may have come or gone since the undo
+  useUndoStore
+    .getState()
+    .pushColumnDelete(projectId, { ...action.column, tickets: held }, action.movedToColumnId, true)
   const registered = lastRegistered()
 
   const saved = await carryOut(
     async () => {
-      if (isDemoMode()) return
-      const query =
-        action.column.tickets.length > 0
-          ? `?moveTicketsTo=${encodeURIComponent(action.movedToColumnId)}`
-          : ''
-      await undoRequest(`${columnPath(projectId, action.column.id)}${query}`, 'DELETE', {
-        failure: 'Failed to delete column',
-        goneIsFine: true,
-      })
+      if (isDemoMode()) {
+        demoStorage.deleteColumn(projectId, action.column.id, action.movedToColumnId)
+        board.setColumns(projectId, demoStorage.getColumnsWithTickets(projectId))
+        return
+      }
+      // Always with a target: the column may hold tickets this tab does not know
+      const query = new URLSearchParams({ moveTicketsTo: action.movedToColumnId })
+      const response = await undoRequest(
+        `${columnPath(projectId, action.column.id)}?${query}`,
+        'DELETE',
+        { failure: 'Failed to delete column', goneIsFine: true },
+      )
+      const answer = (await response?.json()) as { movedTicketIds?: string[] } | undefined
+      if (registered?.action.type === 'columnDelete') {
+        registered.action.movedTicketIds = answer?.movedTicketIds
+      }
     },
     redoFailure('Could not redo the column deletion', entry, registered),
   )

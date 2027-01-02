@@ -105,7 +105,9 @@ export async function PATCH(
  * DELETE /api/projects/[projectId]/columns/[columnId] - Delete a column
  * Requires board.manage permission
  * Query params:
- *   - moveTicketsTo: column ID to move tickets to (required if column has tickets)
+ *   - moveTicketsTo: column ID to move tickets to (required if column has tickets;
+ *     without it the answer is a 400 with their number as `ticketCount`)
+ * Answers with the ids of the tickets it moved (`movedTicketIds`).
  */
 export async function DELETE(
   request: Request,
@@ -139,6 +141,7 @@ export async function DELETE(
         return NextResponse.json(
           {
             error: `Column has ${existingColumn._count.tickets} ticket(s). Provide moveTicketsTo parameter.`,
+            ticketCount: existingColumn._count.tickets,
           },
           { status: 400 },
         )
@@ -174,6 +177,7 @@ export async function DELETE(
     }
 
     // Use transaction to move tickets and delete column
+    let movedTicketIds: string[] = []
     await db.$transaction(async (tx) => {
       // Move tickets if needed: to the bottom of the other column, in the
       // order they had here (positions come from the shared rule, under the
@@ -183,9 +187,10 @@ export async function DELETE(
           where: { columnId },
           select: { id: true, columnId: true, order: true, updatedAt: true, number: true },
         })
-        if (leaving.length > 0) {
+        movedTicketIds = sortByRank(leaving).map((ticket) => ticket.id)
+        if (movedTicketIds.length > 0) {
           await placeTickets(tx, projectId, [
-            { ticketIds: sortByRank(leaving).map((ticket) => ticket.id), columnId: moveTicketsTo },
+            { ticketIds: movedTicketIds, columnId: moveTicketsTo },
           ])
         }
       }
@@ -206,7 +211,7 @@ export async function DELETE(
       timestamp: Date.now(),
     })
 
-    return NextResponse.json({ success: true })
+    return NextResponse.json({ success: true, movedTicketIds })
   } catch (error) {
     return handleApiError(error, 'delete column')
   }

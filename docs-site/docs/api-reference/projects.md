@@ -168,6 +168,26 @@ GET /api/projects/[projectId]/columns
 
 If no columns exist, default columns (To Do, In Progress, Done) are automatically created.
 
+### Delete Column
+
+```http
+DELETE /api/projects/[projectId]/columns/[columnId]?moveTicketsTo=[columnId]
+```
+
+**Required Permission**: `board.manage`
+
+`moveTicketsTo` is required when the column has tickets; they go to the bottom of that column. Without it the answer is `400` with the number of tickets:
+
+```json
+{ "error": "Column has 3 ticket(s). Provide moveTicketsTo parameter.", "ticketCount": 3 }
+```
+
+### Response
+
+```json
+{ "success": true, "movedTicketIds": ["clx1tkt1", "clx1tkt2", "clx1tkt3"] }
+```
+
 ## Project Members
 
 ### List Members

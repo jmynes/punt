@@ -72,6 +72,10 @@ Each column can be configured:
 - **WIP Limit**: Optional work-in-progress limit
 - **Color**: Visual indicator color
 
+### Deleting a Column
+
+Choose **Delete column** in the column's menu. When the column holds tickets, the dialog says how many and which, and asks for the column to move them to. It counts every ticket of the column, also the ones the board does not show at the moment (tickets in the backlog or another sprint, or hidden by a filter or a search). `Ctrl/Cmd + Z` brings the column back with its tickets. The last column of a project cannot be deleted.
+
 ## Filtering and Searching
 
 Use the filter bar above the board to narrow down visible tickets:

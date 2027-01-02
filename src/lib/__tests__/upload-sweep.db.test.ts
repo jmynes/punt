@@ -10,7 +10,9 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { inTurn } from '@/__tests__/utils/interleave'
 import { type FixtureUser, jsonRequest, memberProject } from '@/__tests__/utils/member-project'
+import type { Prisma } from '@/generated/prisma/client'
 import { db } from '@/lib/db'
 import { FilesystemStorage, InMemoryStorage } from '@/lib/file-storage'
 import { getUploadRoot } from '@/lib/serve-upload'
@@ -465,35 +467,63 @@ describe('a sweep while the file is being used again', () => {
     expect((await rowOf(FILE))?.unreferencedSince).toBeNull()
   })
 
-  it('never leaves an attachment without its file, whichever comes first', async () => {
-    const outcomes = new Set<number>()
-    for (let round = 0; round < 30; round++) {
-      await removeUploads()
-      await db.attachment.deleteMany({ where: { ticketId: ticket } })
+  describe('never leaves an attachment without its file', () => {
+    const attach = () =>
+      ATTACH(jsonRequest({ attachments: [{ filename: FILE }] }), {
+        params: Promise.resolve({ projectId: KEY, ticketId: ticket }),
+      })
+    const lockFile = (tx: Prisma.TransactionClient) =>
+      tx.$queryRaw`SELECT id FROM "Upload" WHERE path = ${FILE} FOR UPDATE`
+
+    async function expectAttached(response: Response) {
+      expect(response.status).toBe(201)
+      expect(await db.attachment.count({ where: { ticketId: ticket } })).toBe(1)
+      await expectKept()
+    }
+
+    /** The file was gone first: refused like any name that matches no file. */
+    async function expectRefused(response: Response) {
+      expect(response.status).toBe(400)
+      expect(await db.attachment.count({ where: { ticketId: ticket } })).toBe(0)
+      await expectDeleted()
+    }
+
+    it('when attaching it comes first: the sweep keeps the file', async () => {
       await store(FILE, daysAgo(8))
 
-      const sweepFirst = round % 2 === 0
-      const sweep = () => sweepUploads()
-      const attach = async () => {
-        if (sweepFirst) await new Promise((resolve) => setTimeout(resolve, round))
-        return ATTACH(jsonRequest({ attachments: [{ filename: FILE }] }), {
-          params: Promise.resolve({ projectId: KEY, ticketId: ticket }),
-        })
-      }
-      const [, response] = await Promise.all([sweep(), attach()])
-      outcomes.add(response.status)
+      const [response, result] = await inTurn(lockFile, attach, () => sweepUploads())
 
-      if (response.status === 201) {
-        await expectKept()
-      } else {
-        // The file was gone first: refused like any name that matches no file
-        expect(response.status).toBe(400)
-        expect(await db.attachment.count({ where: { ticketId: ticket } })).toBe(0)
-        await expectDeleted()
+      await expectAttached(response)
+      expect(result.deleted).not.toContain(FILE)
+    })
+
+    it('when the sweep comes first: attaching it is refused', async () => {
+      await store(FILE, daysAgo(8))
+
+      const [result, response] = await inTurn(lockFile, () => sweepUploads(), attach)
+
+      await expectRefused(response)
+      expect(result.deleted).toContain(FILE)
+    })
+
+    it('when they meet wherever they happen to', async () => {
+      // Which of the two wins is left to chance here; the tests above force each order
+      for (let round = 0; round < 30; round++) {
+        await removeUploads()
+        await db.attachment.deleteMany({ where: { ticketId: ticket } })
+        await store(FILE, daysAgo(8))
+
+        const attachLater = async () => {
+          if (round % 2 === 0) await new Promise((resolve) => setTimeout(resolve, round))
+          return attach()
+        }
+        const [, response] = await Promise.all([sweepUploads(), attachLater()])
+
+        if (response.status === 201) await expectAttached(response)
+        else await expectRefused(response)
       }
-    }
-    // Both orders happened, or the test shows nothing
-    expect([...outcomes].sort()).toEqual([201, 400])
+      // Thirty rounds take a while on a busy machine
+    }, 240_000)
   })
 
   it('two sweeps at once delete a file once', async () => {

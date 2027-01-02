@@ -1,6 +1,6 @@
 'use client'
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ticketKeys } from '@/hooks/queries/use-tickets'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
@@ -31,6 +31,18 @@ export interface CommentInfo {
 export const commentKeys = {
   all: ['comments'] as const,
   forTicket: (projectId: string, ticketId: string) => ['comments', projectId, ticketId] as const,
+}
+
+/**
+ * Fetch the comments of one ticket again, if they are on screen. Found by the
+ * ticket alone: the ticket drawer names the project by its key, an event by
+ * its id.
+ */
+export function invalidateTicketComments(queryClient: QueryClient, ticketId: string) {
+  return queryClient.invalidateQueries({
+    queryKey: commentKeys.all,
+    predicate: ({ queryKey }) => queryKey[2] === ticketId,
+  })
 }
 
 /**

@@ -153,6 +153,8 @@ type UndoAction =
       type: 'columnDelete'
       column: ColumnWithTickets
       movedToColumnId: string
+      /** The tickets the server moved, also those this tab did not know; absent: `column.tickets` */
+      movedTicketIds?: string[]
     }
   | {
       type: 'columnCreate'
@@ -288,6 +290,7 @@ interface UndoState {
     column: ColumnWithTickets,
     movedToColumnId: string,
     isRedo?: boolean,
+    movedTicketIds?: string[],
   ) => void
 
   // Add a column create action to the undo stack
@@ -616,7 +619,7 @@ export const useUndoStore = create<UndoState>((set, get) => ({
     }))
   },
 
-  pushColumnDelete: (projectId, column, movedToColumnId, isRedo = false) => {
+  pushColumnDelete: (projectId, column, movedToColumnId, isRedo = false, movedTicketIds) => {
     console.debug(`[SessionLog] Action: Column Delete ${isRedo ? '(Redo)' : ''}`, {
       columnId: column.id,
       columnName: column.name,
@@ -634,6 +637,7 @@ export const useUndoStore = create<UndoState>((set, get) => ({
               tickets: column.tickets.map((t) => ({ ...t })),
             },
             movedToColumnId,
+            movedTicketIds,
           },
           timestamp: Date.now(),
           projectId,

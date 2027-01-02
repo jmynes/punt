@@ -20,6 +20,9 @@ const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? ''
  *   auth pages (/login, /register, ...), /invite  passed through
  *   any other page                                302 to /login?callbackUrl=...
  *
+ * With a session, the auth pages redirect to the dashboard, except the links
+ * that arrive by email (see `isEmailLink`).
+ *
  * The session here is only "the cookie decodes": this config has no database
  * access. Route handlers do the real check (requireAuth in auth-helpers.ts).
  */
@@ -97,8 +100,15 @@ export const authConfig: NextAuthConfig = {
         return true
       }
 
+      // A link from an email does what it says whoever is signed in: the token
+      // in it names the account, not the session, and the API behind these
+      // pages is public. Redirected, the link would do nothing and say nothing.
+      const isEmailLink =
+        (pathname === '/verify-email' || pathname === '/reset-password') &&
+        !!nextUrl.searchParams.get('token')
+
       // Redirect logged-in users away from auth pages
-      if (isLoggedIn && isOnAuthPage) {
+      if (isLoggedIn && isOnAuthPage && !isEmailLink) {
         return Response.redirect(new URL(`${basePath}/`, nextUrl))
       }
 
