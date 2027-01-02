@@ -284,7 +284,15 @@ by their rank and their own permissions:
 | Reset roles to defaults | You are an Owner | `403` |
 | Set a member's `overrides` | The member ranks below you (an Owner: any member), or is yourself, and you hold each added permission | `403` |
 
-The Owner role cannot be renamed (`400`).
+The Owner role cannot be renamed or deleted, and no other role can be called
+"Owner" in any case (`400`). The same holds for the default roles of new projects
+(`PATCH /api/admin/settings/roles`), where two roles of one name are refused too.
+
+`POST .../roles/reset-defaults` finds the built-in roles by what they are, not by
+their place: members keep their role whatever order the roles were in.
+
+Requests that change the roles or members of one project are taken one at a time,
+and each is decided by the ranks and permissions the one before it left.
 
 ## Project Labels
 

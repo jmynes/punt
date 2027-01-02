@@ -23,10 +23,12 @@ vi.mock('@/lib/events', () => ({
   projectEvents: { emitUserEvent: vi.fn() },
 }))
 
+import { ForbiddenError, UnauthorizedError } from '@/lib/api-errors'
+import { requireAuth } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { FilesystemStorage, InMemoryStorage } from '@/lib/file-storage'
 import { setFileStorage } from '@/lib/upload-storage'
-import { POST } from '../avatar/route'
+import { DELETE, POST } from '../avatar/route'
 
 // Keep uploads in memory: the route must never write to public/uploads in tests
 const storage = new InMemoryStorage()
@@ -187,5 +189,19 @@ describe('POST /api/me/avatar', () => {
 
   afterAll(() => {
     setFileStorage(new FilesystemStorage())
+  })
+})
+
+describe('/api/me/avatar: errors', () => {
+  it.each([
+    [401, new UnauthorizedError()],
+    [403, new ForbiddenError('This account is disabled')],
+  ])('answers %i for the error of that status', async (status, error) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    for (const handler of [POST, DELETE]) {
+      vi.mocked(requireAuth).mockRejectedValueOnce(error)
+      const response = await handler(new Request('http://localhost/api/me/avatar'))
+      expect(response.status).toBe(status)
+    }
   })
 })

@@ -126,7 +126,7 @@ function renderPage(page: Page) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}>
       {page === 'members' && <MembersTab projectId={PROJECT} projectKey="ONE" />}
       {page === 'roles' && <RolesTab projectId={PROJECT} projectKey="ONE" />}
@@ -134,6 +134,7 @@ function renderPage(page: Page) {
       {page === 'users' && <UserList />}
     </QueryClientProvider>,
   )
+  return { ...view, queryClient }
 }
 
 /** Resolves when the page has rendered its content (its key handler is mounted before that). */
@@ -748,6 +749,30 @@ describe('through the controls of the page', () => {
       undoStack: [],
       redoStack: [{ type: 'memberRemove', members: [{ membershipId: 'm-new-1' }] }],
     })
+  })
+
+  it('User page: the project pages visited before show the change without a reload', async () => {
+    acceptWrites()
+    const { queryClient } = renderPage('user')
+    await pageReady('user')
+    const shown = (projectId: string) => [
+      ['members', 'project', projectId],
+      ['roles', 'project', projectId],
+      ['available-users', 'project', projectId],
+    ]
+    const keys = [...shown(PROJECT), ...shown(OTHER_PROJECT)]
+    for (const key of keys) queryClient.setQueryData(key, [])
+    const stale = () => keys.filter((key) => queryClient.getQueryState(key)?.isInvalidated)
+
+    await click(screen.getAllByTitle('Remove from project')[0])
+    await click(screen.getByRole('button', { name: 'Remove' }))
+    expect(stale()).toEqual(shown(PROJECT))
+    for (const key of keys) queryClient.setQueryData(key, [])
+    expect(stale()).toEqual([])
+
+    // (the undo of a change made here as well)
+    await press('z')
+    expect(stale()).toEqual(shown(PROJECT))
   })
 
   it('Users page: disable and promote the selected users, then Ctrl+Z twice', async () => {

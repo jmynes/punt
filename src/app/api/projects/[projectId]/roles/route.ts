@@ -6,11 +6,13 @@ import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { isValidPermission, PERMISSIONS, parsePermissions } from '@/lib/permissions'
 import { getRoleManager, isMember } from '@/lib/permissions/check'
+import { isOwnerRoleName, OWNER_NAME_RESERVED } from '@/lib/permissions/default-role-settings'
+import { changeUnderProjectLock } from '@/lib/permissions/locked-change'
 import { ungrantablePermissions } from '@/lib/permissions/role-rank'
 
 // Schema for creating a new role
 const createRoleSchema = z.object({
-  name: z.string().min(1, 'Name is required').max(50, 'Name too long'),
+  name: z.string().trim().min(1, 'Name is required').max(50, 'Name too long'),
   color: z.string().regex(/^#[0-9A-Fa-f]{6}$/, 'Invalid color format'),
   description: z.string().max(200, 'Description too long').optional(),
   permissions: z.array(z.string()).default([]),
@@ -101,73 +103,87 @@ export async function POST(
 
     const { name, color, description, permissions } = parsed.data
 
-    // Check if role name already exists in this project
-    const existingRole = await db.role.findFirst({
-      where: { projectId, name },
-    })
-
-    if (existingRole) {
-      return NextResponse.json({ error: 'A role with this name already exists' }, { status: 400 })
-    }
-
     // Validate permissions
     const validPermissions = permissions.filter(isValidPermission)
     if (validPermissions.length !== permissions.length) {
       return NextResponse.json({ error: 'Invalid permissions provided' }, { status: 400 })
     }
 
-    // A role is made only of permissions its maker holds (role-rank.ts)
-    const manager = await getRoleManager(user.id, projectId)
-    const ungrantable = ungrantablePermissions(manager, [], validPermissions)
-    if (ungrantable.length > 0) {
-      return NextResponse.json(
-        {
-          error: 'You can only grant permissions that you hold yourself',
-          permissions: ungrantable,
-        },
-        { status: 403 },
-      )
+    // Owners are the members of the role with that name: there is one
+    if (isOwnerRoleName(name)) {
+      return NextResponse.json({ error: OWNER_NAME_RESERVED }, { status: 400 })
     }
 
-    // Get the highest position to place new role at the end: below every
-    // other role, its maker's included
-    const maxPositionRole = await db.role.findFirst({
-      where: { projectId },
-      orderBy: { position: 'desc' },
-      select: { position: true },
-    })
-    const position = (maxPositionRole?.position ?? 0) + 1
-
-    // Create the role
+    // Decided and written under the project's lock: what the maker may do is
+    // what it is at that moment, not what it was when the request arrived
     const role = await uniqueConflictToNull(
-      db.role.create({
-        data: {
-          name,
-          color,
-          description,
-          permissions: validPermissions,
-          isDefault: false, // Custom roles are never default
-          position,
-          projectId,
-        },
-        select: {
-          id: true,
-          name: true,
-          color: true,
-          description: true,
-          permissions: true,
-          isDefault: true,
-          position: true,
-          createdAt: true,
-          updatedAt: true,
-        },
+      changeUnderProjectLock(projectId, async (tx) => {
+        await requirePermission(user.id, projectId, PERMISSIONS.MEMBERS_ADMIN, tx)
+
+        // Check if role name already exists in this project
+        const existingRole = await tx.role.findFirst({
+          where: { projectId, name },
+          select: { id: true },
+        })
+        if (existingRole) {
+          return NextResponse.json(
+            { error: 'A role with this name already exists' },
+            { status: 400 },
+          )
+        }
+
+        // A role is made only of permissions its maker holds (role-rank.ts)
+        const manager = await getRoleManager(user.id, projectId, tx)
+        const ungrantable = ungrantablePermissions(manager, [], validPermissions)
+        if (ungrantable.length > 0) {
+          return NextResponse.json(
+            {
+              error: 'You can only grant permissions that you hold yourself',
+              permissions: ungrantable,
+            },
+            { status: 403 },
+          )
+        }
+
+        // Get the highest position to place new role at the end: below every
+        // other role, its maker's included
+        const maxPositionRole = await tx.role.findFirst({
+          where: { projectId },
+          orderBy: { position: 'desc' },
+          select: { position: true },
+        })
+        const position = (maxPositionRole?.position ?? 0) + 1
+
+        return tx.role.create({
+          data: {
+            name,
+            color,
+            description,
+            permissions: validPermissions,
+            isDefault: false, // Custom roles are never default
+            position,
+            projectId,
+          },
+          select: {
+            id: true,
+            name: true,
+            color: true,
+            description: true,
+            permissions: true,
+            isDefault: true,
+            position: true,
+            createdAt: true,
+            updatedAt: true,
+          },
+        })
       }),
     )
 
     if (!role) {
-      // A concurrent request took the name between the check above and this insert
+      // Another writer took the name between the check above and this insert
       return NextResponse.json({ error: 'A role with this name already exists' }, { status: 400 })
     }
+    if (role instanceof NextResponse) return role
 
     // Emit SSE event for real-time updates
     const tabId = request.headers.get('X-Tab-Id') || undefined

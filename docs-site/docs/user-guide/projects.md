@@ -62,7 +62,14 @@ rank and by what you may do yourself:
   not hold is shown but cannot be switched on; one the role already has can
   stay, or be switched off.
 - Only an Owner can reset the roles to the system defaults.
-- The Owner role keeps its name.
+- The Owner role keeps its name, in a project and in the system defaults, and no
+  other role can be called "Owner": it is the name that says who owns the
+  project.
+
+"Reset to defaults" gives every role its default name, permissions, colour and
+place back. Members keep the role they are in, whatever order the roles were in.
+Custom roles that are not among the system defaults are deleted, except those
+that have members: they are kept, below the default roles.
 
 The same holds for the extra permissions a single member can be given on top of
 their role (through the API): only to a member who ranks below you, and only

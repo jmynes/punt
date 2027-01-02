@@ -61,6 +61,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { invalidateMembershipQueries } from '@/hooks/queries/use-members'
 import { useAdminUndo, useAdminUndoShortcuts } from '@/hooks/use-admin-undo'
 import { useCurrentUser, useIsSystemAdmin } from '@/hooks/use-current-user'
 import { getTabId } from '@/hooks/use-realtime'
@@ -251,6 +252,7 @@ function AddToProjectDialog({
       queryClient.invalidateQueries({
         queryKey: ['admin', 'user', username, 'available-projects'],
       })
+      invalidateMembershipQueries(queryClient, selectedProject.id)
 
       onAdded({
         membershipId: data.id,
@@ -739,6 +741,8 @@ function UserProfileContent() {
       )
 
       invalidateUserQueries()
+      // A new admin is added to every project
+      invalidateMembershipQueries(queryClient)
 
       showToast.success(
         newValue ? `${user.name} is now an admin` : `${user.name} is no longer an admin`,
@@ -825,6 +829,7 @@ function UserProfileContent() {
 
     try {
       await getDataProvider(getTabId()).updateMember(projectId, membershipId, { roleId: newRoleId })
+      invalidateMembershipQueries(queryClient, projectId)
 
       pushMemberRoleChange({
         membershipId,
@@ -883,6 +888,7 @@ function UserProfileContent() {
       queryClient.invalidateQueries({
         queryKey: ['admin', 'user', username, 'available-projects'],
       })
+      invalidateMembershipQueries(queryClient, membership.project.id)
 
       pushMemberRemove(membership.project.id, [memberSnapshot])
 

@@ -8,6 +8,7 @@ import {
   getProject,
   listTickets,
 } from '../api-client.js'
+import { isSameName, resolveColumn } from '../resolve-name.js'
 import { errorResponse, escapeMarkdown, safeTableCell, textResponse } from '../utils.js'
 
 export function registerColumnTools(server: McpServer) {
@@ -123,11 +124,9 @@ export function registerColumnTools(server: McpServer) {
       }
 
       const columns = columnsResult.data || []
-      const column = columns.find((c) => c.name.toLowerCase().includes(columnName.toLowerCase()))
-
-      if (!column) {
-        return errorResponse(`Column not found: ${columnName}`)
-      }
+      const found = resolveColumn(columns, columnName)
+      if (found.error !== undefined) return errorResponse(found.error)
+      const column = found.item
 
       // Use the API to update the column (enforces authorization)
       const result = await apiUpdateColumn(upperKey, column.id, { name: newName })
@@ -162,11 +161,9 @@ export function registerColumnTools(server: McpServer) {
       }
 
       const columns = columnsResult.data || []
-      const column = columns.find((c) => c.name.toLowerCase().includes(columnName.toLowerCase()))
-
-      if (!column) {
-        return errorResponse(`Column not found: ${columnName}`)
-      }
+      const found = resolveColumn(columns, columnName)
+      if (found.error !== undefined) return errorResponse(found.error)
+      const column = found.item
 
       const currentOrder = column.order
       const targetOrder = Math.max(0, Math.min(position - 1, columns.length - 1))
@@ -216,19 +213,24 @@ export function registerColumnTools(server: McpServer) {
         return errorResponse('Cannot delete the last column')
       }
 
-      const column = columns.find((c) => c.name.toLowerCase().includes(columnName.toLowerCase()))
+      const found = resolveColumn(columns, columnName)
+      if (found.error !== undefined) return errorResponse(found.error)
+      const column = found.item
 
-      if (!column) {
-        return errorResponse(`Column not found: ${columnName}`)
+      // Looked up among the other columns. The deleted column's own name is
+      // refused rather than taken as a part of another column's name.
+      const others = columns.filter((c) => c.id !== column.id)
+      if (
+        isSameName(moveTicketsTo, column.name) &&
+        !others.some((c) => isSameName(c.name, moveTicketsTo))
+      ) {
+        return errorResponse(`Cannot move the tickets to the column being deleted: ${column.name}`)
       }
-
-      const targetColumn = columns.find(
-        (c) => c.id !== column.id && c.name.toLowerCase().includes(moveTicketsTo.toLowerCase()),
-      )
-
-      if (!targetColumn) {
-        return errorResponse(`Target column not found: ${moveTicketsTo}`)
+      const target = resolveColumn(others, moveTicketsTo)
+      if (target.error !== undefined) {
+        return errorResponse(`Target column: ${target.error}`)
       }
+      const targetColumn = target.item
 
       // Use the API to delete the column (enforces authorization)
       const result = await apiDeleteColumn(upperKey, column.id, targetColumn.id)

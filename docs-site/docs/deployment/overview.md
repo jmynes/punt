@@ -424,6 +424,20 @@ of the exported projects, the profile pictures and the custom logo.
 Things an existing installation has to do, or will notice, after updating.
 Run `pnpm db:push` after every update; it only adds what is missing.
 
+### The Owner role is always called "Owner"
+
+**Run `pnpm db:push`.** The schema does not change. It gives the Owner role its
+name back in projects where an earlier version let it be renamed, and prints
+each one. If it lists projects in which it found no Owner role, a system
+administrator opens **Project Settings > Roles** there, chooses "Reset to
+defaults" and gives the role to a member.
+
+- The Owner role can no longer be renamed in the default roles of new projects,
+  and a name stored there before is not used. No other role can be called "Owner".
+- MCP server: a partial label, column or sprint name that fits several is answered
+  with the list of them instead of taking the first. Update the MCP server
+  together with PUNT.
+
 ### Files of removed attachments are deleted
 
 **Run `pnpm db:push` before starting the new version.** It adds one nullable

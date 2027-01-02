@@ -6,6 +6,12 @@ import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
 import { isValidPermission, PERMISSIONS, parsePermissions } from '@/lib/permissions'
 import { getRoleManager, isMember } from '@/lib/permissions/check'
+import {
+  findRenamedOwnerRole,
+  isOwnerRoleName,
+  OWNER_NAME_RESERVED,
+} from '@/lib/permissions/default-role-settings'
+import { changeUnderProjectLock } from '@/lib/permissions/locked-change'
 import { canManageRolePosition, ungrantablePermissions } from '@/lib/permissions/role-rank'
 import { OWNER_ROLE } from '@/lib/project-owners'
 
@@ -13,7 +19,7 @@ const ROLE_OUT_OF_REACH = 'Cannot change roles equal to or higher than your own'
 
 // Schema for updating a role
 const updateRoleSchema = z.object({
-  name: z.string().min(1, 'Name is required').max(50, 'Name too long').optional(),
+  name: z.string().trim().min(1, 'Name is required').max(50, 'Name too long').optional(),
   color: z
     .string()
     .regex(/^#[0-9A-Fa-f]{6}$/, 'Invalid color format')
@@ -97,22 +103,6 @@ export async function PATCH(
     // Require permission to manage roles
     await requirePermission(user.id, projectId, PERMISSIONS.MEMBERS_ADMIN)
 
-    // Get existing role
-    const existingRole = await db.role.findFirst({
-      where: { id: roleId, projectId },
-    })
-
-    if (!existingRole) {
-      return notFoundError('Role')
-    }
-
-    // Only a role that ranks below the holder's own; an Owner also the Owner
-    // role (role-rank.ts)
-    const manager = await getRoleManager(user.id, projectId)
-    if (!canManageRolePosition(manager, existingRole.position)) {
-      return NextResponse.json({ error: ROLE_OUT_OF_REACH }, { status: 403 })
-    }
-
     const body = await request.json()
     const parsed = updateRoleSchema.safeParse(body)
 
@@ -125,22 +115,6 @@ export async function PATCH(
 
     const { name, color, description, permissions, position } = parsed.data
 
-    // Owners are the members of the role with this name (requireProjectOwner,
-    // the last-Owner checks): renamed, the project would have none
-    if (name !== undefined && name !== existingRole.name && existingRole.name === OWNER_ROLE) {
-      return NextResponse.json({ error: 'The Owner role cannot be renamed' }, { status: 400 })
-    }
-
-    // Check if new name conflicts with existing role
-    if (name && name !== existingRole.name) {
-      const conflictingRole = await db.role.findFirst({
-        where: { projectId, name },
-      })
-      if (conflictingRole) {
-        return NextResponse.json({ error: 'A role with this name already exists' }, { status: 400 })
-      }
-    }
-
     // Validate permissions if provided
     let validPermissions: string[] | undefined
     if (permissions) {
@@ -150,74 +124,129 @@ export async function PATCH(
       }
     }
 
-    // Only a permission the holder has themselves can be added. What the role
-    // already had may stay, and anything may be taken away.
-    if (validPermissions) {
-      const ungrantable = ungrantablePermissions(
-        manager,
-        parsePermissions(existingRole.permissions),
-        validPermissions,
-      )
-      if (ungrantable.length > 0) {
-        return NextResponse.json(
-          {
-            error: 'You can only grant permissions that you hold yourself',
-            permissions: ungrantable,
-          },
-          { status: 403 },
-        )
-      }
-    }
-
-    // A role is moved only to a place strictly below the holder's own rank
-    if (
-      position !== undefined &&
-      position !== existingRole.position &&
-      !manager.isSystemAdmin &&
-      !(manager.rolePosition !== null && manager.rolePosition < position)
-    ) {
-      return NextResponse.json(
-        { error: 'Cannot move a role to your own rank or above it' },
-        { status: 403 },
-      )
-    }
-
-    // Build update data
-    const updateData: Record<string, unknown> = {}
-    if (name !== undefined) updateData.name = name
-    if (color !== undefined) updateData.color = color
-    if (description !== undefined) updateData.description = description
-    if (validPermissions !== undefined) {
-      updateData.permissions = validPermissions
-    }
-    if (position !== undefined) updateData.position = position
-
-    // Update the role
+    // Everything below depends on the roles as they are: decided and written
+    // under the project's lock
     const role = await uniqueConflictToNull(
-      db.role.update({
-        where: { id: roleId },
-        data: updateData,
-        select: {
-          id: true,
-          name: true,
-          color: true,
-          description: true,
-          permissions: true,
-          isDefault: true,
-          position: true,
-          createdAt: true,
-          updatedAt: true,
-          _count: {
-            select: { members: true },
+      changeUnderProjectLock(projectId, async (tx) => {
+        await requirePermission(user.id, projectId, PERMISSIONS.MEMBERS_ADMIN, tx)
+
+        // Get existing role
+        const existingRole = await tx.role.findFirst({
+          where: { id: roleId, projectId },
+        })
+
+        if (!existingRole) {
+          return notFoundError('Role')
+        }
+
+        // Only a role that ranks below the holder's own; an Owner also the Owner
+        // role (role-rank.ts)
+        const manager = await getRoleManager(user.id, projectId, tx)
+        if (!canManageRolePosition(manager, existingRole.position)) {
+          return NextResponse.json({ error: ROLE_OUT_OF_REACH }, { status: 403 })
+        }
+
+        // Owners are the members of the role with this name (requireProjectOwner,
+        // the last-Owner checks): renamed, the project would have none
+        if (name !== undefined && name !== existingRole.name && existingRole.name === OWNER_ROLE) {
+          return NextResponse.json({ error: 'The Owner role cannot be renamed' }, { status: 400 })
+        }
+
+        // And no other role can take the name. A built-in role that lost it (renamed
+        // by an earlier version) can have it back.
+        if (name !== undefined && name !== existingRole.name && isOwnerRoleName(name)) {
+          const renamedOwner = findRenamedOwnerRole(
+            (await tx.role.findMany({ where: { projectId } })).map((role) => ({
+              ...role,
+              permissions: parsePermissions(role.permissions),
+            })),
+          )
+          if (name !== OWNER_ROLE || renamedOwner?.id !== existingRole.id) {
+            return NextResponse.json({ error: OWNER_NAME_RESERVED }, { status: 400 })
+          }
+        }
+
+        // Check if new name conflicts with existing role
+        if (name && name !== existingRole.name) {
+          const conflictingRole = await tx.role.findFirst({
+            where: { projectId, name },
+          })
+          if (conflictingRole) {
+            return NextResponse.json(
+              { error: 'A role with this name already exists' },
+              { status: 400 },
+            )
+          }
+        }
+
+        // Only a permission the holder has themselves can be added. What the role
+        // already had may stay, and anything may be taken away.
+        if (validPermissions) {
+          const ungrantable = ungrantablePermissions(
+            manager,
+            parsePermissions(existingRole.permissions),
+            validPermissions,
+          )
+          if (ungrantable.length > 0) {
+            return NextResponse.json(
+              {
+                error: 'You can only grant permissions that you hold yourself',
+                permissions: ungrantable,
+              },
+              { status: 403 },
+            )
+          }
+        }
+
+        // A role is moved only to a place strictly below the holder's own rank
+        if (
+          position !== undefined &&
+          position !== existingRole.position &&
+          !manager.isSystemAdmin &&
+          !(manager.rolePosition !== null && manager.rolePosition < position)
+        ) {
+          return NextResponse.json(
+            { error: 'Cannot move a role to your own rank or above it' },
+            { status: 403 },
+          )
+        }
+
+        // Build update data
+        const updateData: Record<string, unknown> = {}
+        if (name !== undefined) updateData.name = name
+        if (color !== undefined) updateData.color = color
+        if (description !== undefined) updateData.description = description
+        if (validPermissions !== undefined) {
+          updateData.permissions = validPermissions
+        }
+        if (position !== undefined) updateData.position = position
+
+        return tx.role.update({
+          where: { id: roleId },
+          data: updateData,
+          select: {
+            id: true,
+            name: true,
+            color: true,
+            description: true,
+            permissions: true,
+            isDefault: true,
+            position: true,
+            createdAt: true,
+            updatedAt: true,
+            _count: {
+              select: { members: true },
+            },
           },
-        },
+        })
       }),
     )
 
     if (!role) {
-      // A concurrent request took the name between the check above and this update
+      // Another writer took the name between the check above and this update
       return NextResponse.json({ error: 'A role with this name already exists' }, { status: 400 })
     }
+    if (role instanceof NextResponse) return role
 
     // Emit SSE event for real-time updates
     const tabId = request.headers.get('X-Tab-Id') || undefined
@@ -264,57 +293,50 @@ export async function DELETE(
     // Require permission to manage roles
     await requirePermission(user.id, projectId, PERMISSIONS.MEMBERS_ADMIN)
 
-    // Get the role with member count
-    const role = await db.role.findFirst({
-      where: { id: roleId, projectId },
-      select: {
-        id: true,
-        name: true,
-        isDefault: true,
-        position: true,
-        _count: {
-          select: { members: true },
+    // Checked and deleted under the project's lock: nobody changes the roles or
+    // adds a member meanwhile. (The role has onDelete: Cascade, which would
+    // delete its members if it had any.)
+    const refused = await changeUnderProjectLock(projectId, async (tx) => {
+      await requirePermission(user.id, projectId, PERMISSIONS.MEMBERS_ADMIN, tx)
+
+      // Get the role with member count
+      const role = await tx.role.findFirst({
+        where: { id: roleId, projectId },
+        select: {
+          id: true,
+          name: true,
+          isDefault: true,
+          position: true,
+          _count: {
+            select: { members: true },
+          },
         },
-      },
-    })
-
-    if (!role) {
-      return notFoundError('Role')
-    }
-
-    // Only a role that ranks below the holder's own (role-rank.ts)
-    const manager = await getRoleManager(user.id, projectId)
-    if (!canManageRolePosition(manager, role.position)) {
-      return NextResponse.json({ error: ROLE_OUT_OF_REACH }, { status: 403 })
-    }
-
-    // Cannot delete default roles
-    if (role.isDefault) {
-      return NextResponse.json({ error: 'Cannot delete default roles' }, { status: 400 })
-    }
-
-    // Cannot delete roles that have members
-    if (role._count.members > 0) {
-      return NextResponse.json(
-        {
-          error: 'Cannot delete role with members. Reassign members first.',
-          memberCount: role._count.members,
-        },
-        { status: 400 },
-      )
-    }
-
-    // Use a transaction to prevent race condition where members could be added
-    // between the check above and the delete. The role has onDelete: Cascade
-    // which would delete all members if we didn't have this safety check.
-    await db.$transaction(async (tx) => {
-      // Re-check member count inside transaction to prevent race condition
-      const memberCount = await tx.projectMember.count({
-        where: { roleId },
       })
 
-      if (memberCount > 0) {
-        throw new Error('ROLE_HAS_MEMBERS')
+      if (!role) {
+        return notFoundError('Role')
+      }
+
+      // Only a role that ranks below the holder's own (role-rank.ts)
+      const manager = await getRoleManager(user.id, projectId, tx)
+      if (!canManageRolePosition(manager, role.position)) {
+        return NextResponse.json({ error: ROLE_OUT_OF_REACH }, { status: 403 })
+      }
+
+      // Cannot delete default roles, nor the role that owns the project
+      if (role.isDefault || role.name === OWNER_ROLE) {
+        return NextResponse.json({ error: 'Cannot delete default roles' }, { status: 400 })
+      }
+
+      // Cannot delete roles that have members
+      if (role._count.members > 0) {
+        return NextResponse.json(
+          {
+            error: 'Cannot delete role with members. Reassign members first.',
+            memberCount: role._count.members,
+          },
+          { status: 400 },
+        )
       }
 
       await tx.role.delete({
@@ -336,7 +358,9 @@ export async function DELETE(
           })
         }
       }
+      return null
     })
+    if (refused) return refused
 
     // Emit SSE event for real-time updates
     const tabId = request.headers.get('X-Tab-Id') || undefined
@@ -351,15 +375,6 @@ export async function DELETE(
 
     return NextResponse.json({ success: true })
   } catch (error) {
-    // Handle the specific error from our transaction
-    if (error instanceof Error && error.message === 'ROLE_HAS_MEMBERS') {
-      return NextResponse.json(
-        {
-          error: 'Cannot delete role with members. Reassign members first.',
-        },
-        { status: 400 },
-      )
-    }
     return handleApiError(error, 'delete role')
   }
 }

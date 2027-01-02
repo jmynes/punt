@@ -7,7 +7,9 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { requestDuringChange } from '@/__tests__/utils/interleave'
 import { db } from '@/lib/db'
+import { lockProjectMemberships } from '@/lib/project-owners'
 
 const ACTOR_ID = 'admin-memberships-actor'
 const TARGET_ID = 'admin-memberships-target'
@@ -23,6 +25,7 @@ vi.mock('@/lib/auth-helpers', () => ({
   }),
 }))
 
+import { deleteUserAccount } from '@/lib/account-deletion'
 import { encodeReauthGrant, reauthGrantCookieName } from '@/lib/reauth'
 import { PATCH } from '../route'
 
@@ -288,6 +291,114 @@ describe('PATCH /api/admin/users/[username]: system admin memberships', () => {
       expect(user?.isSystemAdmin).toBe(true)
       expect(user?.name).toBe('Target')
       expect(await targetMemberships()).toEqual(asAdmin)
+    })
+  })
+
+  describe('undo of "Make admin" and the last Owner of a project', () => {
+    const [P1, P2] = PROJECT_IDS
+    const ownersOf = (projectId: string) =>
+      db.projectMember.findMany({
+        where: { projectId, role: { name: 'Owner' } },
+        select: { userId: true },
+      })
+    const makeOwner = (userId: string, projectId: string) =>
+      db.projectMember.upsert({
+        where: { userId_projectId: { userId, projectId } },
+        update: { roleId: roleId(projectId, 'Owner') },
+        create: { userId, projectId, roleId: roleId(projectId, 'Owner') },
+      })
+
+    /** The target was made an admin, and then an Owner of p1 (joined) and p2 (raised). */
+    async function promotedToOwner() {
+      const { body } = await patchUser({ isSystemAdmin: true })
+      await makeOwner(TARGET_ID, P1)
+      await makeOwner(TARGET_ID, P2)
+      return { isSystemAdmin: false, revertMemberships: body.membershipChanges }
+    }
+
+    it('leaves the only Owner of a project their role, and says so', async () => {
+      const undo = await promotedToOwner()
+
+      const { status, body } = await patchUser(undo)
+
+      expect(status).toBe(200)
+      expect(body.isSystemAdmin).toBe(false)
+      expect(body.ownedProjectsKept).toEqual(['ADMM1', 'ADMM2'])
+      expect(await ownersOf(P1)).toEqual([{ userId: TARGET_ID }])
+      expect(await ownersOf(P2)).toEqual([{ userId: TARGET_ID }])
+    })
+
+    it('takes the role back where another Owner is there', async () => {
+      const undo = await promotedToOwner()
+      await makeOwner(OTHER_ID, P1)
+      await makeOwner(OTHER_ID, P2)
+
+      const { body } = await patchUser(undo)
+
+      expect(body.ownedProjectsKept).toBeUndefined()
+      expect(await ownersOf(P1)).toEqual([{ userId: OTHER_ID }])
+      expect(await ownersOf(P2)).toEqual([{ userId: OTHER_ID }])
+    })
+
+    it('waits for the other Owner who is stepping down, and then keeps this one', async () => {
+      const undo = await promotedToOwner()
+      await makeOwner(OTHER_ID, P1)
+      await makeOwner(OTHER_ID, P2)
+
+      const { body } = await requestDuringChange(
+        P2,
+        async (tx) => {
+          await lockProjectMemberships(tx, [P2])
+          await tx.projectMember.updateMany({
+            where: { userId: OTHER_ID, projectId: P2 },
+            data: { roleId: roleId(P2, 'Member') },
+          })
+        },
+        () => patchUser(undo),
+      )
+
+      expect(body.ownedProjectsKept).toEqual(['ADMM2'])
+      expect(await ownersOf(P2)).toEqual([{ userId: TARGET_ID }])
+    })
+
+    it('an account deleted or a role given up at the same moment never leaves a project ownerless', async () => {
+      for (let round = 0; round < 6; round++) {
+        await db.user.upsert({
+          where: { id: OTHER_ID },
+          update: {},
+          create: {
+            id: OTHER_ID,
+            username: 'admin-memberships-other',
+            name: 'Other',
+            passwordHash: 'x',
+          },
+        })
+        await db.projectMember.deleteMany({ where: { projectId: { in: [P1, P2] } } })
+        await db.user.update({ where: { id: TARGET_ID }, data: { isSystemAdmin: false } })
+        const undo = await promotedToOwner()
+        await makeOwner(OTHER_ID, P1)
+        await makeOwner(OTHER_ID, P2)
+
+        await Promise.all([patchUser(undo), deleteUserAccount(OTHER_ID, OTHER_ID)])
+
+        expect(await ownersOf(P1)).toHaveLength(1)
+        expect(await ownersOf(P2)).toHaveLength(1)
+      }
+    })
+
+    it('a promotion never lowers somebody who is being made an Owner', async () => {
+      const { body } = await requestDuringChange(
+        P2,
+        (tx) =>
+          tx.projectMember.updateMany({
+            where: { userId: TARGET_ID, projectId: P2 },
+            data: { roleId: roleId(P2, 'Owner') },
+          }),
+        () => patchUser({ isSystemAdmin: true }),
+      )
+
+      expect(body.membershipChanges.promoted).toEqual([])
+      expect(await ownersOf(P2)).toEqual([{ userId: TARGET_ID }])
     })
   })
 })

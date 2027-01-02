@@ -27,7 +27,9 @@ export type ResolveUserResult =
  * members instead: `resolveMemberUserId` in tools/members.ts.
  */
 export function resolveUserAmong(users: UserData[], identifier: string): ResolveUserResult {
-  const input = identifier.toLowerCase()
+  const input = identifier.trim().toLowerCase()
+  // As a part of a name, nothing would match everybody
+  if (!input) return { error: errorResponse('No user given: the name is empty') }
 
   const matches = users.filter((u) => {
     const name = u.name.toLowerCase()

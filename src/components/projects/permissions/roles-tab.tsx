@@ -97,11 +97,11 @@ import { LABEL_COLORS } from '@/lib/constants'
 import { getDataProvider } from '@/lib/data-provider'
 import { serverMessage } from '@/lib/http-error'
 import { ALL_PERMISSIONS, PERMISSIONS } from '@/lib/permissions'
+import { matchDefaultRoles } from '@/lib/permissions/default-role-settings'
 import {
   type DefaultRoleName,
   ROLE_COLORS,
   ROLE_DESCRIPTIONS,
-  ROLE_POSITIONS,
   ROLE_PRESETS,
 } from '@/lib/permissions/presets'
 import {
@@ -184,6 +184,19 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
     return roles.filter((role) => userIsAdmin || role.position >= userPosition)
   }, [roles, realPermissions])
 
+  // Which role is which built-in one, as "Reset to defaults" sees it: by what
+  // it is, not by its place in the list
+  const presetNames = useMemo(
+    () =>
+      new Map<string, DefaultRoleName>(
+        [...matchDefaultRoles(roles ?? [], roleDefaults?.defaults)].map(([preset, role]) => [
+          role.id,
+          preset,
+        ]),
+      ),
+    [roles, roleDefaults],
+  )
+
   // Check if all roles already match the system admin defaults
   const allRolesAtDefaults = useMemo(() => {
     if (!roles || !roleDefaults) return false
@@ -195,9 +208,9 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
       const defaultConfig = defaults[presetName]
       if (!defaultConfig) return false
 
-      // Find the matching role by position (same approach as the reset endpoint)
-      const role = roles.find((r) => r.isDefault && r.position === ROLE_POSITIONS[presetName])
+      const role = roles.find((r) => presetNames.get(r.id) === presetName)
       if (!role) return false
+      if (role.position !== defaultConfig.position) return false
 
       // Compare name, color, description
       if (role.name !== defaultConfig.name) return false
@@ -212,7 +225,7 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
     }
 
     // Check custom roles: no extra custom roles should exist that aren't in defaults
-    const currentCustomRoles = roles.filter((r) => !r.isDefault)
+    const currentCustomRoles = roles.filter((r) => !presetNames.has(r.id))
     const defaultCustomNames = new Set(
       (defaultCustomRoles ?? []).map((r: { name: string }) => r.name),
     )
@@ -226,6 +239,7 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
     for (const defaultCustom of defaultCustomRoles ?? []) {
       const match = currentCustomRoles.find((r) => r.name === defaultCustom.name)
       if (!match) return false
+      if (match.position !== defaultCustom.position) return false
       if (match.color !== defaultCustom.color) return false
       if ((match.description ?? '') !== (defaultCustom.description ?? '')) return false
       const matchPerms = [...match.permissions].sort()
@@ -235,7 +249,7 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
     }
 
     return true
-  }, [roles, roleDefaults])
+  }, [roles, roleDefaults, presetNames])
 
   const handleStartSimulation = useCallback(
     (role: RoleWithPermissions) => {
@@ -326,28 +340,22 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
     return roles.find((r) => r.id === selectedRoleId) || null
   }, [selectedRoleId, roles])
 
-  // Map a default role's position to its preset name for permission lookup
-  const getPresetNameByPosition = useCallback((position: number): DefaultRoleName | null => {
-    const entry = Object.entries(ROLE_POSITIONS).find(([, pos]) => pos === position)
-    return entry ? (entry[0] as DefaultRoleName) : null
-  }, [])
-
   // The permissions a default role has after "Reset to Defaults"
   const defaultPermissionsOf = useCallback(
-    (role: { isDefault: boolean; position: number }): Permission[] | undefined => {
+    (role: { id: string; isDefault: boolean }): Permission[] | undefined => {
       if (!role.isDefault) return undefined
-      const presetName = getPresetNameByPosition(role.position)
+      const presetName = presetNames.get(role.id)
       if (!presetName) return undefined
       return (roleDefaults?.defaults?.[presetName]?.permissions ??
         ROLE_PRESETS[presetName]) as Permission[]
     },
-    [getPresetNameByPosition, roleDefaults],
+    [presetNames, roleDefaults],
   )
 
   // Check if the selected role matches the preset defaults (name, color, description, permissions)
   const isAtDefaults = useMemo(() => {
     if (isCreating || !selectedRole?.isDefault) return true
-    const presetName = getPresetNameByPosition(selectedRole.position)
+    const presetName = presetNames.get(selectedRole.id)
     if (!presetName) return true
     // Use admin defaults if available, fall back to hardcoded presets
     const adminDefault = roleDefaults?.defaults?.[presetName]
@@ -370,18 +378,18 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
     editDescription,
     editPermissions,
     selectedRole?.isDefault,
-    selectedRole?.position,
+    selectedRole?.id,
     isCreating,
-    getPresetNameByPosition,
+    presetNames,
     roleDefaults,
   ])
 
   // Get preset permissions for the selected role (for Reset to Defaults)
   const presetPermissions = useMemo(() => {
     if (!selectedRole?.isDefault) return undefined
-    const presetName = getPresetNameByPosition(selectedRole.position)
+    const presetName = presetNames.get(selectedRole.id)
     return presetName ? ROLE_PRESETS[presetName] : undefined
-  }, [selectedRole?.isDefault, selectedRole?.position, getPresetNameByPosition])
+  }, [selectedRole?.isDefault, selectedRole?.id, presetNames])
 
   // What the user may do to the role in the editor: a new role is theirs to
   // make; an existing one only when it ranks below their own
@@ -965,7 +973,7 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
   // Reset the selected role to its preset defaults (name, color, description, permissions)
   const handleResetRoleToDefaults = useCallback(() => {
     if (!selectedRole?.isDefault) return
-    const presetName = getPresetNameByPosition(selectedRole.position)
+    const presetName = presetNames.get(selectedRole.id)
     if (!presetName) return
     // Use admin defaults if available, fall back to hardcoded presets
     const adminDefault = roleDefaults?.defaults?.[presetName]
@@ -987,7 +995,7 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
       defaultPerms.length !== selectedRole.permissions.length ||
       defaultPerms.some((p) => !selectedRole.permissions.includes(p))
     setHasChanges(nameChanged || colorChanged || descChanged || permsChanged)
-  }, [selectedRole, getPresetNameByPosition, roleDefaults])
+  }, [selectedRole, presetNames, roleDefaults])
 
   // Clone a role
   const handleCloneRole = async (role: RoleWithPermissions) => {
@@ -1047,7 +1055,7 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
   const isRoleAtDefaults = useCallback(
     (role: RoleWithPermissions) => {
       if (!role.isDefault) return true
-      const presetName = getPresetNameByPosition(role.position)
+      const presetName = presetNames.get(role.id)
       if (!presetName) return true
       const adminDefault = roleDefaults?.defaults?.[presetName]
       const defaultName = adminDefault?.name ?? presetName
@@ -1064,14 +1072,14 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
         permsMatch
       )
     },
-    [getPresetNameByPosition, roleDefaults],
+    [presetNames, roleDefaults],
   )
 
   // Reset a specific role to its admin defaults and save immediately
   const handleResetSingleRole = useCallback(
     async (role: RoleWithPermissions) => {
       if (!role.isDefault) return
-      const presetName = getPresetNameByPosition(role.position)
+      const presetName = presetNames.get(role.id)
       if (!presetName) return
       const adminDefault = roleDefaults?.defaults?.[presetName]
       const defaultName = adminDefault?.name ?? presetName
@@ -1094,7 +1102,7 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
         setHasChanges(false)
       }
     },
-    [getPresetNameByPosition, roleDefaults, updateRole, selectedRoleId],
+    [presetNames, roleDefaults, updateRole, selectedRoleId],
   )
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: handleCloneRole is intentionally excluded to avoid unnecessary rerenders

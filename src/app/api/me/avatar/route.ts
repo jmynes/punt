@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { NextResponse } from 'next/server'
-import { isRecordNotFoundError, recordNotFoundResponse } from '@/lib/api-utils'
+import { handleApiError } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
 import { removeAvatarFile } from '@/lib/avatar-file'
 import { db } from '@/lib/db'
@@ -149,17 +149,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ success: true, avatar: user.avatar })
   } catch (error) {
-    // The row was deleted by another request after it was looked up
-    if (isRecordNotFoundError(error)) return recordNotFoundResponse()
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message === 'Account disabled') {
-        return NextResponse.json({ error: 'Account disabled' }, { status: 403 })
-      }
-    }
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'update avatar')
   }
 }
 
@@ -203,16 +193,6 @@ export async function DELETE(request: Request) {
 
     return NextResponse.json({ success: true })
   } catch (error) {
-    if (error instanceof Error) {
-      if (error.message === 'Unauthorized') {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-      }
-      if (error.message === 'Account disabled') {
-        return NextResponse.json({ error: 'Account disabled' }, { status: 403 })
-      }
-    }
-    // The row was deleted by another request after it was looked up
-    if (isRecordNotFoundError(error)) return recordNotFoundResponse()
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return handleApiError(error, 'remove avatar')
   }
 }

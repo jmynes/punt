@@ -3,133 +3,23 @@ import { z } from 'zod'
 import type { Prisma } from '@/generated/prisma/client'
 import { handleApiError } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
-import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
-import { ALL_PERMISSIONS, isValidPermission, type Permission } from '@/lib/permissions/constants'
+import { ALL_PERMISSIONS, isValidPermission } from '@/lib/permissions/constants'
+import { loadDefaultRoleSettings } from '@/lib/permissions/create-default-roles'
 import {
-  DEFAULT_ROLE_NAMES,
-  type DefaultRoleName,
-  ROLE_COLORS,
-  ROLE_DESCRIPTIONS,
-  ROLE_POSITIONS,
-  ROLE_PRESETS,
-} from '@/lib/permissions/presets'
+  DEFAULT_ROLES,
+  getDefaultRoleSettings,
+  isOwnerRoleName,
+  normalizeRoleSettings,
+  OWNER_NAME_RESERVED,
+} from '@/lib/permissions/default-role-settings'
+import { DEFAULT_ROLE_NAMES } from '@/lib/permissions/presets'
+import { OWNER_ROLE } from '@/lib/project-owners'
 import { updateSystemSettingsRow } from '@/lib/system-settings'
-
-/** Full role config stored in DB */
-interface RoleConfig {
-  name: string
-  permissions: Permission[]
-  color: string
-  description: string
-  position: number
-}
-
-export interface CustomRoleConfig {
-  id: string
-  name: string
-  permissions: Permission[]
-  color: string
-  description: string
-  position: number
-}
-
-export type DefaultRoleSettings = Record<DefaultRoleName, RoleConfig>
-
-/** Get default role settings, reading from DB or falling back to hardcoded defaults */
-function getDefaultSettings(): DefaultRoleSettings {
-  return {
-    Owner: {
-      name: 'Owner',
-      permissions: [...ROLE_PRESETS.Owner],
-      color: ROLE_COLORS.Owner,
-      description: ROLE_DESCRIPTIONS.Owner,
-      position: ROLE_POSITIONS.Owner,
-    },
-    Admin: {
-      name: 'Admin',
-      permissions: [...ROLE_PRESETS.Admin],
-      color: ROLE_COLORS.Admin,
-      description: ROLE_DESCRIPTIONS.Admin,
-      position: ROLE_POSITIONS.Admin,
-    },
-    Member: {
-      name: 'Member',
-      permissions: [...ROLE_PRESETS.Member],
-      color: ROLE_COLORS.Member,
-      description: ROLE_DESCRIPTIONS.Member,
-      position: ROLE_POSITIONS.Member,
-    },
-  }
-}
-
-/** Parse stored settings, handling both native JSON (PostgreSQL) and legacy string formats */
-function parseStoredSettings(value: unknown): {
-  defaults: DefaultRoleSettings
-  customRoles: CustomRoleConfig[]
-} {
-  const defaults = getDefaultSettings()
-  let customRoles: CustomRoleConfig[] = []
-  try {
-    const parsed = typeof value === 'string' ? JSON.parse(value) : value
-
-    for (const role of Object.values(DEFAULT_ROLE_NAMES)) {
-      const value = parsed[role]
-      if (!value) continue
-
-      if (Array.isArray(value)) {
-        // Old format: { "Owner": ["perm1", "perm2"] }
-        defaults[role].permissions = value.filter(isValidPermission)
-      } else if (typeof value === 'object') {
-        // New format: { "Owner": { permissions: [...], color: "...", ... } }
-        if (Array.isArray(value.permissions)) {
-          defaults[role].permissions = value.permissions.filter(isValidPermission)
-        }
-        if (typeof value.color === 'string') {
-          defaults[role].color = value.color
-        }
-        if (typeof value.description === 'string') {
-          defaults[role].description = value.description
-        }
-        if (typeof value.position === 'number') {
-          defaults[role].position = value.position
-        }
-        if (typeof value.name === 'string' && value.name.trim()) {
-          defaults[role].name = value.name.trim()
-        }
-      }
-    }
-
-    // Parse custom roles
-    if (Array.isArray(parsed._customRoles)) {
-      customRoles = parsed._customRoles
-        .filter(
-          (r: unknown) =>
-            typeof r === 'object' &&
-            r !== null &&
-            typeof (r as Record<string, unknown>).id === 'string' &&
-            typeof (r as Record<string, unknown>).name === 'string',
-        )
-        .map((r: Record<string, unknown>) => ({
-          id: r.id as string,
-          name: (r.name as string).trim(),
-          permissions: Array.isArray(r.permissions)
-            ? (r.permissions as string[]).filter(isValidPermission)
-            : [],
-          color: typeof r.color === 'string' ? r.color : '#6b7280',
-          description: typeof r.description === 'string' ? r.description : '',
-          position: typeof r.position === 'number' ? r.position : 100,
-        }))
-    }
-  } catch {
-    // Return defaults on parse error
-  }
-  return { defaults, customRoles }
-}
 
 // Schema for updating role settings
 const roleConfigSchema = z.object({
-  name: z.string().min(1).max(50).optional(),
+  name: z.string().trim().min(1).max(50).optional(),
   permissions: z.array(z.string()).optional(),
   color: z.string().optional(),
   description: z.string().optional(),
@@ -138,7 +28,7 @@ const roleConfigSchema = z.object({
 
 const customRoleSchema = z.object({
   id: z.string(),
-  name: z.string().min(1).max(50),
+  name: z.string().trim().min(1).max(50),
   permissions: z.array(z.string()),
   color: z.string(),
   description: z.string(),
@@ -159,17 +49,7 @@ export async function GET() {
   try {
     await requireSystemAdmin()
 
-    const settings = await db.systemSettings.findUnique({
-      where: { id: 'system-settings' },
-      select: { defaultRolePermissions: true },
-    })
-
-    const { defaults: roleSettings, customRoles } = settings?.defaultRolePermissions
-      ? parseStoredSettings(settings.defaultRolePermissions)
-      : { defaults: getDefaultSettings(), customRoles: [] }
-
-    // Owner always has all permissions
-    roleSettings.Owner.permissions = [...ALL_PERMISSIONS]
+    const { defaults: roleSettings, customRoles } = await loadDefaultRoleSettings()
 
     return NextResponse.json({
       roleSettings,
@@ -197,54 +77,45 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: 'Invalid request data' }, { status: 400 })
     }
 
-    // Get current settings
-    const currentDbSettings = await db.systemSettings.findUnique({
-      where: { id: 'system-settings' },
-      select: { defaultRolePermissions: true },
-    })
+    const updates = parsed.data
 
-    const { defaults: currentSettings } = currentDbSettings?.defaultRolePermissions
-      ? parseStoredSettings(currentDbSettings.defaultRolePermissions)
-      : { defaults: getDefaultSettings() }
+    // The role that owns a project is found by its name (see
+    // `default-role-settings.ts`): it keeps it, and no other role has it
+    if (updates.Owner?.name !== undefined && updates.Owner.name !== OWNER_ROLE) {
+      return NextResponse.json({ error: 'The Owner role cannot be renamed' }, { status: 400 })
+    }
+
+    const { defaults, customRoles } = await loadDefaultRoleSettings()
 
     // Merge updates for default roles
-    const updates = parsed.data
-    for (const role of Object.values(DEFAULT_ROLE_NAMES)) {
-      const update = updates[role]
-      if (!update) continue
+    for (const role of DEFAULT_ROLES) {
+      const { permissions, ...fields } = updates[role] ?? {}
+      Object.assign(defaults[role], fields)
+      if (permissions) defaults[role].permissions = permissions.filter(isValidPermission)
+    }
+    // The custom roles are sent as a whole list, or left out and kept
+    const updatedCustomRoles =
+      updates.customRoles?.map((role) => ({
+        ...role,
+        permissions: role.permissions.filter(isValidPermission),
+      })) ?? customRoles
 
-      if (update.name !== undefined) {
-        currentSettings[role].name = update.name.trim()
-      }
-      if (update.permissions) {
-        currentSettings[role].permissions = update.permissions.filter(isValidPermission)
-      }
-      if (update.color !== undefined) {
-        currentSettings[role].color = update.color
-      }
-      if (update.description !== undefined) {
-        currentSettings[role].description = update.description
-      }
-      if (update.position !== undefined) {
-        currentSettings[role].position = update.position
-      }
+    const names = [defaults.Admin, defaults.Member, ...updatedCustomRoles].map((role) => role.name)
+    if (names.some(isOwnerRoleName)) {
+      return NextResponse.json({ error: OWNER_NAME_RESERVED }, { status: 400 })
+    }
+    if (new Set(names).size !== names.length) {
+      return NextResponse.json({ error: 'Each role needs a name of its own' }, { status: 400 })
     }
 
-    // Owner must always have all permissions
-    currentSettings.Owner.permissions = [...ALL_PERMISSIONS]
-
-    // Build storage object with custom roles
-    const storageObj: Record<string, unknown> = { ...currentSettings }
-    if (updates.customRoles) {
-      storageObj._customRoles = updates.customRoles.map((r) => ({
-        ...r,
-        permissions: r.permissions.filter(isValidPermission),
-      }))
-    }
+    const settings = normalizeRoleSettings({ defaults, customRoles: updatedCustomRoles })
 
     // Save to database
     await updateSystemSettingsRow({
-      defaultRolePermissions: storageObj as Prisma.InputJsonValue,
+      defaultRolePermissions: {
+        ...settings.defaults,
+        _customRoles: settings.customRoles,
+      } as unknown as Prisma.InputJsonValue,
     })
 
     // Emit SSE event for real-time updates
@@ -256,7 +127,8 @@ export async function PATCH(request: Request) {
     })
 
     return NextResponse.json({
-      roleSettings: currentSettings,
+      roleSettings: settings.defaults,
+      customRoles: settings.customRoles,
       message: 'Default role settings updated successfully',
     })
   } catch (error) {
@@ -272,7 +144,7 @@ export async function POST(request: Request) {
     const currentUser = await requireSystemAdmin()
     const tabId = request.headers.get('X-Tab-Id') || undefined
 
-    const defaults = getDefaultSettings()
+    const defaults = getDefaultRoleSettings()
 
     // Reset to default presets
     await updateSystemSettingsRow({

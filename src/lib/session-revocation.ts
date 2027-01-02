@@ -54,7 +54,16 @@ export interface SessionIdentity {
   signedInAt: number
 }
 
-/** The session a decoded token belongs to, or null when the token names none. */
+/**
+ * The session a decoded token belongs to, or null when the token names none.
+ *
+ * A token names none when it was issued before the `signedInAt` claim existed.
+ * Signing out of such a session clears its cookie but records nothing, and a
+ * copy of it stays valid until it expires. That is left as it is: the tokens
+ * run out within `SESSION_MAX_AGE_SECONDS` (30 days) of the update that added
+ * the claim, and refusing them would sign everybody out once. A password
+ * change ends them like any other session.
+ */
 export function sessionIdentityOf(
   token: Record<string, unknown> | null | undefined,
 ): SessionIdentity | null {

@@ -1,126 +1,100 @@
 import { NextResponse } from 'next/server'
+import type { Prisma } from '@/generated/prisma/client'
 import { handleApiError } from '@/lib/api-utils'
 import { requireAuth, requirePermission, requireProjectByKey } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
-import {
-  ALL_PERMISSIONS,
-  isValidPermission,
-  PERMISSIONS,
-  type Permission,
-  parsePermissions,
-} from '@/lib/permissions'
+import { PERMISSIONS, parsePermissions } from '@/lib/permissions'
 import { getRoleManager } from '@/lib/permissions/check'
+import { loadDefaultRoleSettings } from '@/lib/permissions/create-default-roles'
 import {
-  type DefaultRoleName,
-  ROLE_COLORS,
-  ROLE_DESCRIPTIONS,
-  ROLE_POSITIONS,
-  ROLE_PRESETS,
-} from '@/lib/permissions/presets'
+  DEFAULT_ROLES,
+  freeRoleName,
+  matchDefaultRoles,
+  type RoleConfig,
+} from '@/lib/permissions/default-role-settings'
+import { changeUnderProjectLock } from '@/lib/permissions/locked-change'
 import { canManageRolePosition, TOP_ROLE_POSITION } from '@/lib/permissions/role-rank'
 
-/** Full role config stored in admin settings DB */
-interface RoleConfig {
-  name: string
-  permissions: Permission[]
-  color: string
-  description: string
-  position: number
-}
+/**
+ * Give a project the default roles: names, permissions, colours and order.
+ *
+ * A role is recognised by what it is, not by where it stands
+ * (`matchDefaultRoles`), so the members of each role keep the role they have,
+ * whatever order the roles were put in. A built-in role that is missing is
+ * created. Custom roles that are not among the defaults are deleted, except
+ * those with members, which are kept below the default roles (under another
+ * name if theirs is taken).
+ */
+async function applyDefaultRoles(tx: Prisma.TransactionClient, projectId: string): Promise<void> {
+  const { defaults, customRoles } = await loadDefaultRoleSettings(tx)
+  const roles = (
+    await tx.role.findMany({
+      where: { projectId },
+      select: {
+        id: true,
+        name: true,
+        isDefault: true,
+        position: true,
+        permissions: true,
+        _count: { select: { members: true } },
+      },
+      orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
+    })
+  ).map((role) => ({ ...role, permissions: parsePermissions(role.permissions) }))
 
-interface CustomRoleConfig {
-  id: string
-  name: string
-  permissions: Permission[]
-  color: string
-  description: string
-  position: number
-}
-
-type DefaultRoleSettings = Record<DefaultRoleName, RoleConfig>
-
-/** Get hardcoded default role settings */
-function getHardcodedDefaults(): DefaultRoleSettings {
-  return {
-    Owner: {
-      name: 'Owner',
-      permissions: [...ROLE_PRESETS.Owner],
-      color: ROLE_COLORS.Owner,
-      description: ROLE_DESCRIPTIONS.Owner,
-      position: ROLE_POSITIONS.Owner,
-    },
-    Admin: {
-      name: 'Admin',
-      permissions: [...ROLE_PRESETS.Admin],
-      color: ROLE_COLORS.Admin,
-      description: ROLE_DESCRIPTIONS.Admin,
-      position: ROLE_POSITIONS.Admin,
-    },
-    Member: {
-      name: 'Member',
-      permissions: [...ROLE_PRESETS.Member],
-      color: ROLE_COLORS.Member,
-      description: ROLE_DESCRIPTIONS.Member,
-      position: ROLE_POSITIONS.Member,
-    },
+  const builtIn = matchDefaultRoles(roles, defaults)
+  const used = new Set([...builtIn.values()].map((role) => role.id))
+  const targets: Array<{ roleId?: string; isDefault: boolean; config: RoleConfig }> = []
+  for (const preset of DEFAULT_ROLES) {
+    targets.push({
+      roleId: builtIn.get(preset)?.id,
+      isDefault: true,
+      config: defaults[preset],
+    })
   }
-}
-
-/** Parse admin system settings to get default role configs */
-function parseAdminRoleSettings(value: unknown): {
-  defaults: DefaultRoleSettings
-  customRoles: CustomRoleConfig[]
-} {
-  const defaults = getHardcodedDefaults()
-  let customRoles: CustomRoleConfig[] = []
-
-  try {
-    const parsed = typeof value === 'string' ? JSON.parse(value) : value
-
-    for (const role of ['Owner', 'Admin', 'Member'] as DefaultRoleName[]) {
-      const val = parsed[role]
-      if (!val) continue
-
-      if (Array.isArray(val)) {
-        defaults[role].permissions = val.filter(isValidPermission)
-      } else if (typeof val === 'object') {
-        if (Array.isArray(val.permissions)) {
-          defaults[role].permissions = val.permissions.filter(isValidPermission)
-        }
-        if (typeof val.color === 'string') defaults[role].color = val.color
-        if (typeof val.description === 'string') defaults[role].description = val.description
-        if (typeof val.position === 'number') defaults[role].position = val.position
-        if (typeof val.name === 'string' && val.name.trim()) defaults[role].name = val.name.trim()
-      }
-    }
-
-    // Parse custom roles
-    if (Array.isArray(parsed._customRoles)) {
-      customRoles = parsed._customRoles
-        .filter(
-          (r: unknown) =>
-            typeof r === 'object' &&
-            r !== null &&
-            typeof (r as Record<string, unknown>).id === 'string' &&
-            typeof (r as Record<string, unknown>).name === 'string',
-        )
-        .map((r: Record<string, unknown>) => ({
-          id: r.id as string,
-          name: (r.name as string).trim(),
-          permissions: Array.isArray(r.permissions)
-            ? (r.permissions as string[]).filter(isValidPermission)
-            : [],
-          color: typeof r.color === 'string' ? r.color : '#6b7280',
-          description: typeof r.description === 'string' ? r.description : '',
-          position: typeof r.position === 'number' ? r.position : 100,
-        }))
-    }
-  } catch {
-    // Return defaults on parse error
+  for (const { id: _, ...config } of customRoles) {
+    const role = roles.find((r) => !r.isDefault && r.name === config.name && !used.has(r.id))
+    if (role) used.add(role.id)
+    targets.push({ roleId: role?.id, isDefault: false, config })
   }
 
-  return { defaults, customRoles }
+  const others = roles.filter((role) => !used.has(role.id))
+  const dropped = others.filter((role) => !role.isDefault && role._count.members === 0)
+  const kept = others.filter((role) => !dropped.includes(role))
+  await tx.role.deleteMany({ where: { id: { in: dropped.map((role) => role.id) } } })
+
+  // Names are unique at every moment, also between two statements: a role that
+  // gets another name lets go of its own first (Admin and Member can swap)
+  const names = new Map(roles.map((role) => [role.id, role.name]))
+  const taken = new Set(targets.map(({ config }) => config.name))
+  const keptNames = new Map<string, string>()
+  for (const role of kept) {
+    const name = freeRoleName(role.name, taken)
+    taken.add(name)
+    keptNames.set(role.id, name)
+  }
+  const renamed = [
+    ...targets.flatMap(({ roleId, config }) =>
+      roleId && names.get(roleId) !== config.name ? [roleId] : [],
+    ),
+    ...kept.filter((role) => keptNames.get(role.id) !== role.name).map((role) => role.id),
+  ]
+  for (const id of renamed) {
+    await tx.role.update({ where: { id }, data: { name: `role-${id}` } })
+  }
+
+  for (const { roleId, isDefault, config } of targets) {
+    const data = { ...config, isDefault }
+    if (roleId) await tx.role.update({ where: { id: roleId }, data })
+    else await tx.role.create({ data: { ...data, projectId } })
+  }
+  for (const [index, role] of kept.entries()) {
+    await tx.role.update({
+      where: { id: role.id },
+      data: { name: keptNames.get(role.id), position: targets.length + index },
+    })
+  }
 }
 
 /**
@@ -139,18 +113,7 @@ export async function GET(
 
     await requirePermission(user.id, projectId, PERMISSIONS.MEMBERS_ADMIN)
 
-    // Fetch admin default role settings
-    const systemSettings = await db.systemSettings.findUnique({
-      where: { id: 'system-settings' },
-      select: { defaultRolePermissions: true },
-    })
-
-    const { defaults, customRoles } = systemSettings?.defaultRolePermissions
-      ? parseAdminRoleSettings(systemSettings.defaultRolePermissions)
-      : { defaults: getHardcodedDefaults(), customRoles: [] }
-
-    // Owner always has all permissions
-    defaults.Owner.permissions = [...ALL_PERMISSIONS]
+    const { defaults, customRoles } = await loadDefaultRoleSettings()
 
     return NextResponse.json({ defaults, customRoles })
   } catch (error) {
@@ -175,105 +138,23 @@ export async function POST(
 
     await requirePermission(user.id, projectId, PERMISSIONS.MEMBERS_ADMIN)
 
-    // The reset rewrites every role, the top one included: only someone who
-    // may edit the top role (an Owner, a system admin) may run it
-    const manager = await getRoleManager(user.id, projectId)
-    if (!canManageRolePosition(manager, TOP_ROLE_POSITION)) {
-      return NextResponse.json(
-        { error: 'Only an Owner can reset the roles of a project' },
-        { status: 403 },
-      )
-    }
+    const refused = await changeUnderProjectLock(projectId, async (tx) => {
+      await requirePermission(user.id, projectId, PERMISSIONS.MEMBERS_ADMIN, tx)
 
-    // Fetch admin default role settings
-    const systemSettings = await db.systemSettings.findUnique({
-      where: { id: 'system-settings' },
-      select: { defaultRolePermissions: true },
-    })
-
-    const { defaults, customRoles: defaultCustomRoles } = systemSettings?.defaultRolePermissions
-      ? parseAdminRoleSettings(systemSettings.defaultRolePermissions)
-      : { defaults: getHardcodedDefaults(), customRoles: [] }
-
-    // Owner always has all permissions
-    defaults.Owner.permissions = [...ALL_PERMISSIONS]
-
-    // Update the 3 built-in default roles by position
-    for (const [presetName, config] of Object.entries(defaults)) {
-      const targetPosition = ROLE_POSITIONS[presetName as DefaultRoleName]
-
-      await db.role.updateMany({
-        where: {
-          projectId,
-          isDefault: true,
-          position: targetPosition,
-        },
-        data: {
-          name: config.name,
-          permissions: config.permissions,
-          color: config.color,
-          description: config.description,
-        },
-      })
-    }
-
-    // Delete existing non-default (custom) roles that are NOT in the system custom defaults
-    // We match by name to decide what to keep vs recreate
-    const existingCustomRoles = await db.role.findMany({
-      where: { projectId, isDefault: false },
-      select: { id: true, name: true },
-    })
-
-    const defaultCustomRoleNames = new Set(defaultCustomRoles.map((r) => r.name))
-
-    // Delete custom roles that don't match system defaults (only those without members)
-    for (const existing of existingCustomRoles) {
-      if (!defaultCustomRoleNames.has(existing.name)) {
-        // Check if role has members before deleting
-        const memberCount = await db.projectMember.count({
-          where: { roleId: existing.id },
-        })
-        if (memberCount === 0) {
-          await db.role.delete({ where: { id: existing.id } })
-        }
+      // The reset rewrites every role, the top one included: only someone who
+      // may edit the top role (an Owner, a system admin) may run it
+      const manager = await getRoleManager(user.id, projectId, tx)
+      if (!canManageRolePosition(manager, TOP_ROLE_POSITION)) {
+        return NextResponse.json(
+          { error: 'Only an Owner can reset the roles of a project' },
+          { status: 403 },
+        )
       }
-    }
 
-    // Refresh existing custom roles after deletions
-    const remainingCustomRoles = await db.role.findMany({
-      where: { projectId, isDefault: false },
-      select: { id: true, name: true },
+      await applyDefaultRoles(tx, projectId)
+      return null
     })
-    const remainingCustomRoleNames = new Set(remainingCustomRoles.map((r) => r.name))
-
-    // Create or update system default custom roles
-    for (const customRole of defaultCustomRoles) {
-      if (remainingCustomRoleNames.has(customRole.name)) {
-        // Update existing custom role to match system defaults
-        await db.role.updateMany({
-          where: { projectId, name: customRole.name, isDefault: false },
-          data: {
-            permissions: customRole.permissions.filter(isValidPermission),
-            color: customRole.color,
-            description: customRole.description,
-            position: customRole.position,
-          },
-        })
-      } else {
-        // Create the custom role from system defaults
-        await db.role.create({
-          data: {
-            name: customRole.name,
-            color: customRole.color,
-            description: customRole.description,
-            permissions: customRole.permissions.filter(isValidPermission),
-            isDefault: false,
-            position: customRole.position,
-            projectId,
-          },
-        })
-      }
-    }
+    if (refused) return refused
 
     // Fetch all roles to return
     const roles = await db.role.findMany({

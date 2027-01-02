@@ -2,8 +2,7 @@
 
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect } from 'react'
-import { availableUserKeys, memberKeys } from '@/hooks/queries/use-members'
-import { roleKeys } from '@/hooks/queries/use-roles'
+import { invalidateMembershipQueries } from '@/hooks/queries/use-members'
 import { getTabId } from '@/hooks/use-realtime'
 import {
   type AdminUndoDirection,
@@ -93,11 +92,11 @@ export function useAdminUndo(scope: AdminUndoScope | null, tabId?: string) {
         if (applied) {
           if ('users' in applied) {
             queryClient.invalidateQueries({ queryKey: ['admin', 'users'] })
+            // Making somebody an admin, and its undo, change memberships too
+            invalidateMembershipQueries(queryClient)
           } else {
             for (const projectId of projectIds) {
-              queryClient.invalidateQueries({ queryKey: memberKeys.byProject(projectId) })
-              queryClient.invalidateQueries({ queryKey: roleKeys.byProject(projectId) })
-              queryClient.invalidateQueries({ queryKey: availableUserKeys.byProject(projectId) })
+              invalidateMembershipQueries(queryClient, projectId)
             }
             // User pages: the user's memberships and the projects they can be added to
             queryClient.invalidateQueries({ queryKey: ['user'] })

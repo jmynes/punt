@@ -431,12 +431,12 @@ export async function startSprint(
 export async function completeSprint(
   projectKey: string,
   sprintId: string,
-  data?: { moveIncompleteTo?: 'backlog' | 'next' },
+  data: { action: 'close_to_backlog' | 'close_to_next' | 'close_keep' },
 ) {
   return apiRequest<SprintData>(
     'POST',
     `/api/projects/${projectKey}/sprints/${sprintId}/complete`,
-    data || {},
+    data,
   )
 }
 

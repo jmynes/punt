@@ -95,7 +95,9 @@ describe('upgrading a database that holds tied positions', () => {
       string
     >
 
-    expect(scripts['db:push']).toMatch(/prisma db push .*&& tsx prisma\/backfill-ticket-order\.ts$/)
+    expect(scripts['db:push']).toMatch(
+      /prisma db push .*&& tsx prisma\/backfill-ticket-order\.ts\b/,
+    )
     expect(scripts['db:backfill-ticket-order']).toBe('tsx prisma/backfill-ticket-order.ts')
   })
 })

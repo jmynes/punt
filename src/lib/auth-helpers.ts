@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { headers } from 'next/headers'
+import type { Prisma } from '@/generated/prisma/client'
 import { ForbiddenError, NotFoundError, UnauthorizedError } from '@/lib/api-errors'
 import { auth } from '@/lib/auth'
 import { db } from '@/lib/db'
@@ -163,6 +164,10 @@ export async function getCurrentUser(): Promise<AuthenticatedUser | null> {
     return null
   }
 
+  // The jwt callback has just read this row to accept the session. It is read
+  // again on purpose: a session says who somebody is, and this is where every
+  // request learns whether the account still exists, is active and is an admin.
+  // Nothing in between (a claim left out, a callback changed) can stand in.
   const user = await db.user.findUnique({
     where: { id: session.user.id },
     select: {
@@ -359,9 +364,22 @@ export async function requireProjectOwner(userId: string, projectId: string) {
 
 /**
  * Require a specific permission - throws if not authorized
+ *
+ * @param client - The transaction to read in, for a change that is decided
+ *   under the project's lock (`@/lib/permissions/locked-change`)
  */
-export async function requirePermission(userId: string, projectId: string, permission: Permission) {
-  const hasAccess = await checkPermission(userId, projectId, permission)
+export async function requirePermission(
+  userId: string,
+  projectId: string,
+  permission: Permission,
+  client?: Prisma.TransactionClient,
+) {
+  const hasAccess = await checkPermission(
+    userId,
+    projectId,
+    permission,
+    ...(client ? [client] : []),
+  )
   if (!hasAccess) {
     throw new ForbiddenError(`Forbidden: Missing permission ${permission}`)
   }

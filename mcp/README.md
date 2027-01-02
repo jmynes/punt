@@ -69,6 +69,24 @@ The member tools call the API with the configured key, so the server decides wha
 - `whoami` lists the projects the key's user is a member of, with the role in each.
 - `list_users` needs a system admin's key. `get_user` looks up anyone with a system admin's key, and only the key's own user (by username) otherwise.
 
+### Naming a label, column or sprint
+
+Every tool that takes the name of a label, column or sprint finds it the same
+way (`src/resolve-name.ts`):
+
+1. The name as written, ignoring case and spaces around it. "Sprint 1" is never
+   taken for "Sprint 10".
+2. Otherwise a part of a name, when it fits exactly one.
+3. Otherwise nothing is changed: the answer lists the candidates, with the
+   number and status of sprints and the position of columns.
+
+An empty name matches nothing. Sprints can share a name, and then the name alone
+is not enough: give the sprint's number as `#5`. Two columns of one name have to
+be told apart by renaming one on the board. Labels cannot share a name.
+
+A filter of `list_tickets` may cover several: the part of a name selects every
+label, column or sprint it fits, and the answer says which.
+
 ### Attachments and uploaded files
 
 `add_attachment` uploads the file for the ticket's project (`projectId` form field of `POST /api/upload`): only members of that project, and system admins, can open it afterwards. Uploaded files are not public: `GET /uploads/<file>` needs a session or the `X-MCP-API-Key` header of a user who can see the file's project, and answers `401` without credentials and `404` for a file that user may not see. The tools return attachment ids and names, not file URLs.
@@ -214,6 +232,7 @@ mcp/
 │   ├── api-client.ts     # HTTP client for PUNT API calls
 │   ├── config.ts         # Cross-platform config directory resolution
 │   ├── credentials.ts    # Credential file reading and server resolution
+│   ├── resolve-name.ts   # Which label, column or sprint a name means
 │   ├── utils.ts          # Formatting helpers (markdown output)
 │   └── tools/
 │       ├── tickets.ts    # Ticket CRUD tools

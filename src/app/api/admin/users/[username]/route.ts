@@ -9,12 +9,15 @@ import { DEMO_TEAM_MEMBERS, DEMO_USER, isDemoMode } from '@/lib/demo/demo-config
 import { DEMO_PROJECTS, DEMO_ROLES, getDemoMembersForProject } from '@/lib/demo/demo-data'
 import { projectEvents } from '@/lib/events'
 import { hashPassword, validatePasswordStrength } from '@/lib/password'
+import { changeUnderProjectLock } from '@/lib/permissions/locked-change'
+import { keepsAnOwner, lockProjectMemberships, OWNER_ROLE } from '@/lib/project-owners'
 import { requireReauth } from '@/lib/reauth'
 import {
   isLastActiveSystemAdmin,
   LAST_ADMIN_ERROR,
   lockActiveSystemAdmins,
 } from '@/lib/system-admins'
+import { lockProjects, TICKET_ALLOCATION_TRANSACTION_OPTIONS } from '@/lib/ticket-number'
 
 /**
  * The project memberships that promoting a user to system admin touched.
@@ -51,38 +54,117 @@ const updateUserSchema = z
   })
 
 /**
+ * Give a new system admin the Admin role in every project: add them where they
+ * are no member, raise them where they rank below Admin. Owners stay Owners.
+ *
+ * One project at a time, each under its lock and decided by the membership as
+ * it is then: another request may have added the user, or made them an Owner,
+ * since the list of projects was read.
+ *
+ * @returns what was changed, so that the client can undo exactly this
+ */
+async function grantAdminMemberships(userId: string): Promise<MembershipChanges> {
+  const changes: MembershipChanges = { created: [], promoted: [] }
+  // Get all projects with their Admin role
+  const projects = await db.project.findMany({
+    select: {
+      id: true,
+      roles: {
+        where: { name: 'Admin', isDefault: true },
+        select: { id: true },
+        take: 1,
+      },
+    },
+  })
+
+  for (const { id: projectId, roles } of projects) {
+    const adminRoleId = roles[0]?.id
+    if (!adminRoleId) continue
+
+    // null: another request added the user to this project in the meantime.
+    // That membership is not this promotion's to undo, so it is not reported.
+    await uniqueConflictToNull(
+      changeUnderProjectLock(projectId, async (tx) => {
+        const existing = await tx.projectMember.findUnique({
+          where: { userId_projectId: { userId, projectId } },
+          select: { id: true, roleId: true, role: { select: { name: true } } },
+        })
+        if (!existing) {
+          const { id } = await tx.projectMember.create({
+            data: { userId, projectId, roleId: adminRoleId },
+            select: { id: true },
+          })
+          return () => changes.created.push(id)
+        }
+        if (existing.role.name === 'Admin' || existing.role.name === OWNER_ROLE) return null
+        await tx.projectMember.update({
+          where: { id: existing.id },
+          data: { roleId: adminRoleId },
+        })
+        return () =>
+          changes.promoted.push({ membershipId: existing.id, previousRoleId: existing.roleId })
+      }),
+      // Reported once it is committed
+    ).then((report) => report?.())
+  }
+  return changes
+}
+
+/**
  * Undo the membership side effects of a promotion to system admin: delete the
  * memberships it created and give back the roles it replaced. Only rows that
  * belong to the user are touched, and a role is only restored within the
  * membership's own project.
+ *
+ * The user may have become an Owner of one of the projects since. Both steps
+ * would end that, so they are checked like any change of a member's role: a
+ * membership that is the last Owner of its project is left as it is.
+ *
+ * @returns the keys of the projects whose membership was left
  */
-async function revertAdminMemberships(userId: string, changes: MembershipChanges) {
-  await db.$transaction(async (tx) => {
-    if (changes.created.length > 0) {
-      await tx.projectMember.deleteMany({
-        where: { id: { in: changes.created }, userId },
-      })
+async function revertAdminMemberships(
+  userId: string,
+  changes: MembershipChanges,
+): Promise<string[]> {
+  return db.$transaction(async (tx) => {
+    const previousRoles = new Map(
+      changes.promoted.map(({ membershipId, previousRoleId }) => [membershipId, previousRoleId]),
+    )
+    const memberships = await tx.projectMember.findMany({
+      where: { id: { in: [...changes.created, ...previousRoles.keys()] }, userId },
+      select: { id: true, projectId: true, project: { select: { key: true } } },
+      orderBy: { project: { key: 'asc' } },
+    })
+    // Every project lock, then every membership lock: the order of all others
+    const projectIds = memberships.map((membership) => membership.projectId)
+    await lockProjects(tx, projectIds)
+    await lockProjectMemberships(tx, projectIds)
+
+    const kept: string[] = []
+    for (const { id, projectId, project } of memberships) {
+      const previousRoleId = previousRoles.get(id)
+      if (previousRoleId !== undefined) {
+        const previousRole = await tx.role.findFirst({
+          where: { id: previousRoleId, projectId },
+          select: { name: true },
+        })
+        if (!previousRole) continue
+        if (previousRole.name !== OWNER_ROLE && !(await keepsAnOwner(tx, projectId, id))) {
+          kept.push(project.key)
+          continue
+        }
+        await tx.projectMember.updateMany({
+          where: { id, projectId },
+          data: { roleId: previousRoleId },
+        })
+      } else if (await keepsAnOwner(tx, projectId, id)) {
+        await tx.projectMember.deleteMany({ where: { id, projectId } })
+      } else {
+        kept.push(project.key)
+      }
     }
-
-    for (const { membershipId, previousRoleId } of changes.promoted) {
-      const membership = await tx.projectMember.findFirst({
-        where: { id: membershipId, userId },
-        select: { id: true, projectId: true },
-      })
-      if (!membership) continue
-
-      const previousRole = await tx.role.findFirst({
-        where: { id: previousRoleId, projectId: membership.projectId },
-        select: { id: true },
-      })
-      if (!previousRole) continue
-
-      await tx.projectMember.update({
-        where: { id: membership.id },
-        data: { roleId: previousRole.id },
-      })
-    }
-  })
+    return kept
+  }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
 }
 
 /**
@@ -375,64 +457,15 @@ export async function PATCH(
     // restores the flag, since removing admin did not touch the memberships.
     let membershipChanges: MembershipChanges | undefined
     if (becomingSystemAdmin && !updates.keepMemberships) {
-      membershipChanges = { created: [], promoted: [] }
-      // Get existing memberships with their role info
-      const existingMemberships = await db.projectMember.findMany({
-        where: { userId: existingUser.id },
-        select: { id: true, projectId: true, roleId: true, role: { select: { name: true } } },
-      })
-      // Get all projects with their Admin role
-      const allProjects = await db.project.findMany({
-        select: {
-          id: true,
-          roles: {
-            where: { name: 'Admin', isDefault: true },
-            select: { id: true },
-            take: 1,
-          },
-        },
-      })
-
-      for (const project of allProjects) {
-        const adminRole = project.roles[0]
-        if (!adminRole) continue
-
-        const existing = existingMemberships.find((m) => m.projectId === project.id)
-        if (!existing) {
-          // Add user to projects they're not in
-          // null: another request added the user to this project since the
-          // memberships were read above. That membership is not this
-          // promotion's to undo, so it is not reported.
-          const created = await uniqueConflictToNull(
-            db.projectMember.create({
-              data: {
-                userId: existingUser.id,
-                projectId: project.id,
-                roleId: adminRole.id,
-              },
-              select: { id: true },
-            }),
-          )
-          if (created) membershipChanges.created.push(created.id)
-        } else if (existing.role.name !== 'Admin' && existing.role.name !== 'Owner') {
-          // Promote existing members below Admin to Admin
-          await db.projectMember.update({
-            where: { id: existing.id },
-            data: { roleId: adminRole.id },
-          })
-          membershipChanges.promoted.push({
-            membershipId: existing.id,
-            previousRoleId: existing.roleId,
-          })
-        }
-      }
+      membershipChanges = await grantAdminMemberships(existingUser.id)
     }
 
     // Undo of "Make admin": restore the memberships the promotion changed.
     // A plain "Remove admin" sends no revertMemberships and keeps them.
-    if (isRemovingAdmin && updates.revertMemberships) {
-      await revertAdminMemberships(existingUser.id, updates.revertMemberships)
-    }
+    const ownedProjectsKept =
+      isRemovingAdmin && updates.revertMemberships
+        ? await revertAdminMemberships(existingUser.id, updates.revertMemberships)
+        : []
 
     // Emit user event for real-time updates
     const tabId = request.headers.get('X-Tab-Id') || undefined
@@ -450,7 +483,13 @@ export async function PATCH(
       },
     })
 
-    return NextResponse.json(membershipChanges ? { ...user, membershipChanges } : user)
+    return NextResponse.json({
+      ...user,
+      ...(membershipChanges && { membershipChanges }),
+      // Projects that would have been left without an Owner: the user keeps
+      // that role there
+      ...(ownedProjectsKept.length > 0 && { ownedProjectsKept }),
+    })
   } catch (error) {
     return handleApiError(error, 'update user')
   }

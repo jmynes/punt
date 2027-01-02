@@ -1,6 +1,6 @@
 'use client'
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { type AddMemberInput, getDataProvider } from '@/lib/data-provider'
@@ -120,6 +120,29 @@ export function useRemoveMember(projectId: string) {
 export const availableUserKeys = {
   all: ['available-users'] as const,
   byProject: (projectId: string) => ['available-users', 'project', projectId] as const,
+}
+
+/**
+ * Refetch what shows who is a member of a project: its members, its roles
+ * (they count their members) and the people who can be added.
+ *
+ * For a change made outside the project's own pages (a user's page, the admin
+ * Users page, undo): the event of the change is not applied by the tab that
+ * made it, so that tab has to do this itself.
+ *
+ * @param projectId - Left out when memberships changed in every project (a
+ *   user became a system admin, or that was undone)
+ */
+export function invalidateMembershipQueries(queryClient: QueryClient, projectId?: string): void {
+  const keys =
+    projectId === undefined
+      ? [memberKeys.all, ['roles', 'project'], availableUserKeys.all]
+      : [
+          memberKeys.byProject(projectId),
+          ['roles', 'project', projectId],
+          availableUserKeys.byProject(projectId),
+        ]
+  for (const queryKey of keys) queryClient.invalidateQueries({ queryKey })
 }
 
 /**
