@@ -547,11 +547,18 @@ class DemoStorage {
       ),
     )
 
-    // Comments are stored per project and ticket
-    const comments = localStorage.getItem(KEYS.comments(sourceProjectId, ticketId))
-    if (comments !== null) {
-      localStorage.setItem(KEYS.comments(targetProjectId, ticketId), comments)
-      localStorage.removeItem(KEYS.comments(sourceProjectId, ticketId))
+    // Comments are stored per project and ticket, the project named as the page
+    // that wrote them names it: by key or by id
+    const source = this.getProject(sourceProjectId)
+    const target = this.getProject(targetProjectId)
+    for (const [from, to] of [
+      [sourceProjectId, targetProjectId],
+      [source?.key, target?.key],
+    ]) {
+      const comments = from && to ? localStorage.getItem(KEYS.comments(from, ticketId)) : null
+      if (!from || !to || comments === null) continue
+      localStorage.setItem(KEYS.comments(to, ticketId), comments)
+      localStorage.removeItem(KEYS.comments(from, ticketId))
     }
     return moved
   }

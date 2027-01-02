@@ -609,6 +609,17 @@ describe('moveTicketToProject', () => {
     expect(demoStorage.getComments(PROJECT_ID, ticket.id)).toEqual([])
   })
 
+  it('takes along comments written on a page that names the project by its key', () => {
+    const [ticket] = demoStorage.getTickets(PROJECT_ID)
+    const [from, to] = [PROJECT_ID, OTHER].map((id) => demoStorage.getProject(id)?.key as string)
+    demoStorage.createComment(from, ticket.id, { content: 'By key' })
+
+    demoStorage.moveTicketToProject(PROJECT_ID, ticket.id, OTHER)
+
+    expect(demoStorage.getComments(to, ticket.id).map((c) => c.content)).toEqual(['By key'])
+    expect(demoStorage.getComments(from, ticket.id)).toEqual([])
+  })
+
   it('never gives the number it leaves behind to another ticket', () => {
     const highest = demoStorage
       .getTickets(PROJECT_ID)
