@@ -73,14 +73,23 @@ export async function POST(request: Request) {
     // Wipe and recreate in a transaction
     await db.$transaction(
       async (tx) => {
-        // Delete in reverse FK order
+        // Delete in reverse FK order. Every model is named, also the ones a
+        // cascade would take: a model that is missing here fails
+        // src/lib/__tests__/backup-model-coverage.test.ts.
+        await tx.chatMessage.deleteMany()
+        await tx.chatSession.deleteMany()
         await tx.ticketSprintHistory.deleteMany()
         await tx.attachment.deleteMany()
+        // The records of uploaded files: no cascade takes them (their user
+        // and project are set to null), so they would outlive the wipe
+        await tx.upload.deleteMany()
+        await tx.ticketActivity.deleteMany()
         await tx.ticketEdit.deleteMany()
         await tx.comment.deleteMany()
         await tx.ticketWatcher.deleteMany()
         await tx.ticketLink.deleteMany()
         await tx.ticket.deleteMany()
+        await tx.agent.deleteMany()
         await tx.projectSprintSettings.deleteMany()
         await tx.projectMember.deleteMany()
         await tx.sprint.deleteMany()

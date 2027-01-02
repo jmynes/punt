@@ -253,11 +253,22 @@ export function DatabaseExportDialog({
                       </>
                     ) : (
                       <>
-                        <Lock className="h-4 w-4" />
-                        <span>Not encrypted</span>
+                        <Lock className="h-4 w-4 text-red-400" />
+                        <span className="text-red-400">Not encrypted</span>
                       </>
                     )}
                   </div>
+                  {exportOptions.password && willBeZip && (
+                    <p className="pl-6 text-xs text-zinc-500">
+                      Files in the ZIP are not encrypted: the password protects the data only.
+                    </p>
+                  )}
+                  {!exportOptions.password && (
+                    <p data-testid="export-summary-plain-warning" className="text-xs text-red-400">
+                      The file will hold every account&apos;s password hash and email address, and
+                      the stored API keys and webhook secrets, readable by anyone who has it.
+                    </p>
+                  )}
                   {exportOptions.password && usersWithTotp > 0 && (
                     <div className="flex items-center gap-2 text-zinc-400">
                       <ShieldCheck className="h-4 w-4 text-green-400" />

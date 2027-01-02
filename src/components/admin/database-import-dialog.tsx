@@ -519,7 +519,7 @@ export function DatabaseImportDialog({
               </div>
 
               {/* Files Summary */}
-              {(totalFilesRestored > 0 || totalFilesMissing > 0) && (
+              {(totalFilesRestored > 0 || totalFilesMissing > 0 || result.files.logoRestored) && (
                 <div className="bg-zinc-800 rounded-lg p-4 space-y-2">
                   <p className="text-sm font-medium text-zinc-300">Files:</p>
                   <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
@@ -539,6 +539,12 @@ export function DatabaseImportDialog({
                       <>
                         <span className="text-zinc-400">Avatars restored:</span>
                         <span className="text-green-400">{result.files.avatarsRestored}</span>
+                      </>
+                    )}
+                    {result.files.logoRestored && (
+                      <>
+                        <span className="text-zinc-400">Logo restored:</span>
+                        <span className="text-green-400">Yes</span>
                       </>
                     )}
                   </div>
@@ -574,6 +580,22 @@ export function DatabaseImportDialog({
                           And {result.files.missingFiles.length - 5} more...
                         </p>
                       )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* The custom logo was nowhere to be found */}
+              {result.files.logoMissing && (
+                <div className="p-3 bg-amber-900/20 border border-amber-800 rounded-lg">
+                  <div className="flex items-start gap-2">
+                    <FileWarning className="h-4 w-4 text-amber-400 flex-shrink-0 mt-0.5" />
+                    <div className="text-sm">
+                      <p className="font-medium text-amber-400">Custom logo not restored</p>
+                      <p className="text-amber-300/70 mt-1">
+                        The logo file is not in the backup and not on this server, so the default
+                        logo is shown. Upload the logo again under Branding.
+                      </p>
                     </div>
                   </div>
                 </div>
