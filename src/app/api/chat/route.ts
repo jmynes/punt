@@ -33,6 +33,9 @@ const chatRequestSchema = z.object({
   sessionId: z.string().nullish(), // Allow null, undefined, or string
 })
 
+/** Silence on the stream for no longer than this: proxies often cut it at 60 seconds. */
+const KEEPALIVE_INTERVAL_MS = 20_000
+
 /**
  * Generate a session name from the first message
  */
@@ -149,6 +152,7 @@ export async function POST(request: Request) {
     // Collect assistant response for persistence
     let assistantContent = ''
     const toolCalls: ChatToolCall[] = []
+    let failure: string | undefined
 
     const stream = new ReadableStream({
       async start(controller) {
@@ -171,6 +175,8 @@ export async function POST(request: Request) {
               tool.result = event.result
               tool.success = event.success
             }
+          } else if (event.type === 'error') {
+            failure = event.error
           }
 
           // Also include sessionId in the response for the client
@@ -183,6 +189,16 @@ export async function POST(request: Request) {
             // Controller may have been closed
           }
         }
+
+        // The model can think for longer than a proxy keeps a silent connection
+        // open. The client skips lines that are not `data:`.
+        const keepalive = setInterval(() => {
+          try {
+            controller.enqueue(encoder.encode(': keepalive\n\n'))
+          } catch {
+            // Controller may have been closed
+          }
+        }, KEEPALIVE_INTERVAL_MS)
 
         try {
           await provider.sendMessage({
@@ -197,14 +213,18 @@ export async function POST(request: Request) {
           })
 
           // Persist assistant message after completion
-          if (assistantContent || toolCalls.length > 0) {
+          if (assistantContent || toolCalls.length > 0 || failure) {
             await db.chatMessage.create({
               data: {
                 role: 'assistant',
                 content: assistantContent,
                 metadata:
-                  toolCalls.length > 0
-                    ? ({ toolCalls } as unknown as Prisma.InputJsonValue)
+                  toolCalls.length > 0 || failure
+                    ? ({
+                        ...(toolCalls.length > 0 && { toolCalls }),
+                        // Not part of `content`, which goes back to the model
+                        ...(failure && { error: failure }),
+                      } as unknown as Prisma.InputJsonValue)
                     : Prisma.DbNull,
                 sessionId: sessionId,
               },
@@ -217,8 +237,10 @@ export async function POST(request: Request) {
             })
           }
         } catch (error) {
-          const errorMessage = error instanceof Error ? error.message : 'An error occurred'
-          onEvent({ type: 'error', error: errorMessage })
+          console.error('[Claude Chat] Chat failed:', error)
+          onEvent({ type: 'error', error: 'Something went wrong. Please try again.' })
+        } finally {
+          clearInterval(keepalive)
         }
 
         controllerClosed = true

@@ -8,6 +8,7 @@ export interface LocalChatMessage {
   role: 'user' | 'assistant'
   content: string
   toolCalls?: ChatToolCall[]
+  error?: string // Why the answer failed or is incomplete; not part of the conversation
   sentAt?: Date // When message was sent/initiated
   completedAt?: Date // When assistant response finished
 }
