@@ -550,10 +550,12 @@ Demo mode env vars: `NEXT_PUBLIC_DEMO_MODE=true`, `AUTH_SECRET`, `AUTH_TRUST_HOS
 
 ### Releasing
 
+`main` takes commits only through a pull request, so a release takes two runs, both on an up-to-date `main`:
+
 ```bash
-pnpm release patch   # 0.1.0 -> 0.1.1
-pnpm release minor   # 0.1.0 -> 0.2.0
-pnpm release major   # 0.1.0 -> 1.0.0
+pnpm release patch   # 0.1.0 -> 0.1.1 (or minor, major, an explicit version)
+# open the pull request it names, merge it once CI has passed, git pull, then:
+pnpm release tag
 ```
 
-The script validates branch, updates `package.json`, commits, tags, and pushes. GitHub Actions then runs lint/tests, builds, and creates the release.
+The first puts the new version in `package.json` on the branch `chore/release-v<version>` and pushes it. The second tags the commit on `main` with the version in its `package.json` and pushes the tag. GitHub Actions then runs lint/tests, builds, and creates the release.

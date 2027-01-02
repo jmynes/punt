@@ -424,6 +424,35 @@ of the exported projects, the profile pictures and the custom logo.
 Things an existing installation has to do, or will notice, after updating.
 Run `pnpm db:push` after every update; it only adds what is missing.
 
+### From 0.9.6 to 1.0.0
+
+Follow the [update process](/deployment/self-hosted#update-process): back up the
+database and `public/uploads/`, then `pnpm install`, `pnpm db:push` and
+`pnpm build`. `pnpm db:push` adds tables and columns, numbers the sprints, gives
+tickets that shared a position one of their own, and records which project each
+uploaded file belongs to. It can be run again at any time.
+
+Check these before you start the new version:
+
+- **`DATABASE_URL`**: the database driver changed. A server that requires TLS
+  needs `?sslmode=verify-full` (or `no-verify`) in the URL, and `schema` has to
+  be taken out of it. See [PostgreSQL](#postgresql-required).
+- **`AUTH_TRUST_HOST` or `AUTH_URL`**: `pnpm start` signs nobody in without one
+  of them. Links in emails use `AUTH_URL` when it is set.
+- **One server process**: see [Run a Single Process](#run-a-single-process).
+- **MCP server**: update it together with PUNT and restart the clients that use
+  it.
+
+What users will notice:
+
+- **The Claude CLI chat provider is off** until a system administrator switches
+  it on under Admin > System > Chat. It stays experimental; read
+  [Claude Chat](/user-guide/admin#claude-chat) first. Chat with an Anthropic API
+  key keeps working.
+- The **Console** email provider no longer prints or sends anything on a
+  production server. Choose SMTP or Resend.
+- The sections below describe the other changes.
+
 ### The Owner role is always called "Owner"
 
 **Run `pnpm db:push`.** The schema does not change. It gives the Owner role its
