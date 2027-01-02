@@ -309,7 +309,7 @@ src/
 
 Vitest + React Testing Library + MSW. Tests in `__tests__/` subdirectories. See `docs/TESTING.md` for detailed guide.
 
-Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vitest.config.ts` (currently lines 67 / statements 66 / functions 65 / branches 52). The floor sits just below actual coverage and should only ever be raised, never lowered — bumping it up as coverage improves prevents backsliding. The aspirational target remains 80% global / 90% for stores/API/utils; the gap is tracked for follow-up work. Database tests run in a separate vitest project to prevent race conditions. Tests require a PostgreSQL test database (see `.env.test`).
+Coverage is enforced in CI via `pnpm test:ci` against a **ratchet floor** in `vitest.config.ts` (currently lines 67 / statements 66 / functions 65 / branches 52). The floor sits just below actual coverage and should only ever be raised, never lowered — bumping it up as coverage improves prevents backsliding. The aspirational target remains 80% global / 90% for stores/API/utils; the gap is tracked for follow-up work. Database tests run in a separate vitest project to prevent race conditions. Tests require a PostgreSQL test database (see `.env.test`; a machine with another test database URL sets `DATABASE_URL` in the gitignored `.env.test.local`, which is loaded first, instead of editing the tracked file).
 
 ### Security
 
@@ -500,7 +500,14 @@ git checkout main && git pull && git branch -d <branch-name>
 
 Railway config in `railway.toml`. Node.js >= 22.22.1 required (enforced in `package.json` and `.node-version`). Requires PostgreSQL 16+.
 
-**Guided installer:** `pnpm run setup` walks through PostgreSQL detection, database creation, `.env` configuration, Prisma setup, and admin user creation. Also supports a demo mode path (no database). Script lives at `scripts/setup.ts`.
+**Guided installer:** `pnpm run setup` walks through PostgreSQL detection, database creation, `.env` configuration, Prisma setup, and admin user creation. Also supports a demo mode path (no database). `scripts/setup.ts` is only the terminal side; every decision is a pure function in `scripts/installer/` with tests in `scripts/installer/__tests__/` (part of `pnpm test`). Rules to keep when changing it:
+- Anything that runs with `sudo` or changes the system (installing PostgreSQL, `sudo -u postgres psql`, `pg_hba.conf`) goes through the privilege gate (`createPrivilegeGate()` in `scripts/installer/privilege.ts`): it prints the exact commands, needs an explicit yes (default no), and runs only the commands it showed. Express setup never asks and never runs them: it prints them and the run ends as "Setup Not Finished" (exit code 1). Never call `sudo` outside the gate, and never let `setAutoAccept` answer for it.
+- What the role can do itself is done over its own connection with no privilege (`psqlAsRole()`): sign-in check, database check, `CREATE DATABASE`. `decideDatabaseStep()` (`plan.ts`) decides from the sign-in error (`classifyConnectionError()`) whether the superuser is needed at all; never for a remote host.
+- An existing `.env` is never replaced. `planEnvFile()` (`env-file.ts`) edits the installer's own keys in place (`DATABASE_URL`, `NEXT_PUBLIC_DEMO_MODE`; `AUTH_SECRET` only when there is none; `AUTH_TRUST_HOST=true` in a full install only when there is no active `AUTH_TRUST_HOST`, `AUTH_URL` or `NEXTAUTH_URL` line, because `pnpm start` signs nobody in without it) and `decideEnvUpdate()` says whether to ask. A re-run offers the database settings already in `.env` (`reusableDatabaseSettings()`). `AUTH_SECRET` is never regenerated: TOTP secrets are encrypted with a key derived from it.
+- The database URL is built by `buildDatabaseUrl()` (user, password and database percent-encoded).
+- The tracked `.env.test` is never written. A test database with another URL goes to `.env.test.local` (gitignored), which `vitest.config.ts` loads first.
+- The hidden password prompt handles input per character (`feedHiddenInput()` in `input.ts`), so a pasted line with its Enter works.
+- Script paths come from `fileURLToPath(import.meta.url)`, never `new URL(...).pathname` (percent-encoded: breaks in a checkout path with a space). `scripts/installer/__tests__/paths.test.ts` checks `scripts/`, `prisma/`, `mcp/src` and the root config files.
 
 **Prerequisites:** PostgreSQL 16+. Set `DATABASE_URL` in `.env` to your PostgreSQL connection string.
 
