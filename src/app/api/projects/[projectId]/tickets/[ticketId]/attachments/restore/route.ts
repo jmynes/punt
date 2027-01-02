@@ -16,6 +16,7 @@ import {
   verifyUndoToken,
 } from '@/lib/undo-token'
 import { claimUndoTokens } from '@/lib/undo-token-store'
+import { keepUploads } from '@/lib/upload-access'
 
 /** Most attachments one request may put back: more than a ticket can hold. */
 const MAX_TOKENS = 100
@@ -107,11 +108,10 @@ export async function POST(
     const alreadyRestored = await db.$transaction(async (tx) => {
       // One request at a time per ticket and per file, as for attaching: the
       // limit and "a file is attached once" are checked below, then written
-      await lockAttachmentChanges(
-        tx,
-        ticketId,
-        tokens.flatMap((token) => storedUploadName(token.data.attachment.url) ?? []),
-      )
+      const filenames = tokens.flatMap((token) => storedUploadName(token.data.attachment.url) ?? [])
+      await lockAttachmentChanges(tx, ticketId, filenames)
+      // In use again, as far as the sweep of unreferenced files is concerned
+      await keepUploads(tx, filenames)
 
       // Each token works once. Recorded here, in the transaction that
       // restores: both happen or neither does.

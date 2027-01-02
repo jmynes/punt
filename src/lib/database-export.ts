@@ -311,7 +311,9 @@ export async function exportDatabase(options: ExportOptions = {}): Promise<Expor
       joinedAt: d.joinedAt.toISOString(),
       deletedAt: d.deletedAt.toISOString(),
     })),
-    uploads: uploads.map((u) => ({
+    // Not since when a file is unreferenced: the server that restores the
+    // backup finds that out itself and gives every file the whole grace period
+    uploads: uploads.map(({ unreferencedSince: _, ...u }) => ({
       ...u,
       createdAt: u.createdAt.toISOString(),
     })),

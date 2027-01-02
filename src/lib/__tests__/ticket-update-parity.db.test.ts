@@ -101,7 +101,7 @@ async function commit(ticketId: string, verb: string) {
   return { status: response.status, update: body.updates[0] as Record<string, unknown> }
 }
 
-const WEBHOOK_SECRET = 'whsec_tupd_0123456789abcdef0123456789'
+const WEBHOOK_SECRET = 'puntwh_tupd-test-secret'
 const REPOSITORY = 'tupd/repository'
 
 /** GitHub delivers a push with one commit that names the ticket. */

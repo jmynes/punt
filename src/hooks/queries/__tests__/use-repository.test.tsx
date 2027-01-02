@@ -137,7 +137,7 @@ describe('useWebhookSecret', () => {
     const { result } = renderHook(() => useWebhookSecret(KEY), { wrapper })
     result.current.mutate('generate')
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(result.current.data?.webhookSecret).toContain('demo-whsec-')
+    expect(result.current.data?.webhookSecret).toContain('demo-puntwh-')
     expect(mockApiFetch).not.toHaveBeenCalled()
   })
 })

@@ -149,6 +149,9 @@ Ensure `public/uploads/` is:
 2. Backed up regularly
 3. Has sufficient disk space
 
+PUNT deletes files that nothing has referred to for 7 days; see
+[Unused Files](/api-reference/upload#unused-files).
+
 ## Reverse Proxy
 
 When running behind a reverse proxy (nginx, Caddy, etc.):
@@ -399,6 +402,10 @@ Backup the uploads directory:
 tar -czhf uploads-backup.tar.gz /path/to/punt/public/uploads/
 ```
 
+Keep it together with the database backup of the same time. PUNT deletes files
+that have been unused for 7 days, so an older database can refer to files that
+are no longer in the current directory.
+
 A PUNT export made in the web interface already contains the uploaded files
 of the exported projects, the profile pictures and the custom logo.
 
@@ -406,6 +413,22 @@ of the exported projects, the profile pictures and the custom logo.
 
 Things an existing installation has to do, or will notice, after updating.
 Run `pnpm db:push` after every update; it only adds what is missing.
+
+### Files of removed attachments are deleted
+
+**Run `pnpm db:push` before starting the new version.** It adds one nullable
+column (`Upload.unreferencedSince`); nothing is changed or removed.
+
+Files of removed attachments and deleted tickets used to stay in
+`public/uploads/` forever. They are now deleted once nothing has referred to
+them for 7 days ([Unused Files](/api-reference/upload#unused-files)). The 7
+days start at the earliest with the update, so files that became unused long
+ago are deleted a week after it. Files without a record (the ones the upgrade
+to private uploads could not place) are not touched. If you want to keep the
+unused files, copy `public/uploads/` within that week.
+
+Webhook secrets generated from now on start with `puntwh_` instead of
+`whsec_`. Existing secrets keep working; there is nothing to change.
 
 ### Deleted users keep their name on what they wrote
 

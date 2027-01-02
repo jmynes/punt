@@ -94,6 +94,7 @@ Add files to tickets:
 - Videos (MP4, WebM, OGG, QuickTime)
 - Documents (PDF, Word, Excel, TXT, CSV)
 - Maximum 20 attachments per ticket
+- The file of a removed attachment is deleted from the server once nothing has used it for 7 days. Until then its link still works for project members
 
 :::note
 SVG files are not allowed for security reasons.
