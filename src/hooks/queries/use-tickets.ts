@@ -676,3 +676,27 @@ export function useTicketSprintHistory(projectId: string, ticketId: string | und
     staleTime: 1000 * 60 * 5, // 5 minutes - history changes rarely
   })
 }
+
+// ============================================================================
+// Move to another project
+// ============================================================================
+
+/**
+ * Move a ticket to another project. Both boards are refetched: the ticket
+ * arrives on one, and subtasks it leaves behind on the other lose their
+ * parent. The caller takes the ticket off the board it is on.
+ *
+ * @param projectKey - Key (or id) of the project the ticket is in
+ */
+export function useMoveTicketToProject(projectKey: string) {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: ({ ticketId, targetProjectId }: { ticketId: string; targetProjectId: string }) =>
+      getDataProvider(getTabId()).moveTicketToProject(projectKey, ticketId, targetProjectId),
+    onSuccess: ({ sourceProjectId, targetProjectId }) => {
+      queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(sourceProjectId) })
+      queryClient.invalidateQueries({ queryKey: ticketKeys.byProject(targetProjectId) })
+    },
+  })
+}

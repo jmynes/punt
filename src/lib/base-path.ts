@@ -19,6 +19,9 @@
  *   - new URL() with path-only first argument
  */
 
+import { isDemoMode } from '@/lib/demo/demo-config'
+import { HttpError } from '@/lib/http-error'
+
 /**
  * The configured base path, or empty string if none.
  * Reads from the NEXT_PUBLIC_BASE_PATH environment variable at build time.
@@ -106,6 +109,30 @@ function reportUnauthorized(target: string | URL | Request): void {
   }
 }
 
+/** What the user is told when something demo mode does not serve is used anyway. */
+export const NOT_IN_DEMO_MODE = 'This is not available in demo mode'
+
+/**
+ * Demo mode has no server data: a request to the app's own API can only fail,
+ * or reach a server that knows nothing of what is on the screen. Everything
+ * the demo offers is served from the browser (`DemoDataProvider`), so a
+ * request that gets here is a missing demo branch. It is refused before it is
+ * sent, and named in the console so that it is noticed.
+ *
+ * The status is a 4xx that repeating cannot change: queries are not retried
+ * and undo entries are not kept for another try.
+ */
+function refuseInDemoMode(target: string | URL | Request, init?: RequestInit): void {
+  if (!isDemoMode()) return
+  const path = getAppRelativePath(target)
+  if (path === null || !path.startsWith('/api/')) return
+  const method = init?.method ?? (target instanceof Request ? target.method : 'GET')
+  console.error(
+    `Demo mode must not call the API: ${method} ${path} was not sent. Serve it from DemoDataProvider, or do not offer it.`,
+  )
+  throw new HttpError(403, NOT_IN_DEMO_MODE)
+}
+
 /**
  * Fetch wrapper that automatically prepends basePath to relative URLs.
  * Use this instead of `fetch()` for API calls with path-only URLs.
@@ -116,6 +143,9 @@ function reportUnauthorized(target: string | URL | Request): void {
  * `setUnauthorizedListener` (which signs the user out when the session really
  * is gone). The response is returned to the caller unchanged either way.
  *
+ * In demo mode a request to the app's own API is not sent: the call rejects
+ * (see `refuseInDemoMode`).
+ *
  * @example
  * apiFetch('/api/projects')           // => fetch('/punt/api/projects')
  * apiFetch('https://example.com/api') // => fetch('https://example.com/api')
@@ -125,6 +155,7 @@ export async function apiFetch(
   init?: RequestInit,
 ): Promise<Response> {
   const target = typeof input === 'string' && input.startsWith('/') ? withBasePath(input) : input
+  refuseInDemoMode(target, init)
   const response = await fetch(target, init)
   if (response.status === 401) reportUnauthorized(target)
   return response

@@ -13,7 +13,7 @@ import { useCtrlSave } from '@/hooks/use-ctrl-save'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
 import { showToast } from '@/lib/toast'
-import { getAvatarColor, getInitials } from '@/lib/utils'
+import { cn, getAvatarColor, getInitials } from '@/lib/utils'
 
 interface UserData {
   id: string
@@ -31,12 +31,7 @@ interface ProfileTabProps {
   onSessionUpdate: () => Promise<void>
 }
 
-export function ProfileTab({
-  user,
-  isDemo: _isDemo,
-  onUserUpdate,
-  onSessionUpdate,
-}: ProfileTabProps) {
+export function ProfileTab({ user, isDemo, onUserUpdate, onSessionUpdate }: ProfileTabProps) {
   // Profile form state
   const [name, setName] = useState(user.name)
   const [profileLoading, setProfileLoading] = useState(false)
@@ -99,6 +94,12 @@ export function ProfileTab({
 
   const handleProfileUpdate = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (isDemo) {
+      // Shown until the page is reloaded: the demo keeps no account data
+      onUserUpdate({ name })
+      showToast.success('Display name updated')
+      return
+    }
     setProfileLoading(true)
 
     try {
@@ -325,10 +326,13 @@ export function ProfileTab({
                   variant="outline"
                   size="sm"
                   className="border-zinc-700 hover:bg-zinc-800 hover:border-amber-500/50"
-                  disabled={avatarLoading}
+                  disabled={avatarLoading || isDemo}
                   asChild
                 >
-                  <label className="cursor-pointer">
+                  <label
+                    aria-disabled={isDemo}
+                    className={cn('cursor-pointer', isDemo && 'pointer-events-none opacity-50')}
+                  >
                     <Camera className="h-4 w-4 mr-2" />
                     Upload
                     <input
@@ -336,7 +340,7 @@ export function ProfileTab({
                       accept="image/jpeg,image/png,image/gif,image/webp"
                       className="hidden"
                       onChange={handleAvatarSelect}
-                      disabled={avatarLoading}
+                      disabled={avatarLoading || isDemo}
                     />
                   </label>
                 </Button>
@@ -352,7 +356,11 @@ export function ProfileTab({
                   </Button>
                 )}
               </div>
-              <p className="text-xs text-zinc-500">JPG, PNG, GIF or WebP. Max 5MB.</p>
+              <p className="text-xs text-zinc-500">
+                {isDemo
+                  ? 'Uploading a picture is not available in demo mode.'
+                  : 'JPG, PNG, GIF or WebP. Max 5MB.'}
+              </p>
             </div>
           </div>
         </CardContent>
@@ -362,6 +370,7 @@ export function ProfileTab({
       <AvatarColorCard
         user={user}
         displayName={displayName}
+        isDemo={isDemo}
         onUserUpdate={onUserUpdate}
         onSessionUpdate={onSessionUpdate}
       />

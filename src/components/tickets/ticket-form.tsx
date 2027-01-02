@@ -15,6 +15,7 @@ import {
 import { Separator } from '@/components/ui/separator'
 import { useProjects } from '@/hooks/queries/use-projects'
 import { useCurrentUser, useProjectMembers } from '@/hooks/use-current-user'
+import { isDemoMode } from '@/lib/demo/demo-config'
 import { getStatusIcon } from '@/lib/status-icons'
 import { useBoardStore } from '@/stores/board-store'
 import { useUIStore } from '@/stores/ui-store'
@@ -459,9 +460,11 @@ export function TicketForm({
           disabled={disabled}
           projectKey={projectKey || undefined}
         />
-        <p className="text-xs text-zinc-500">
-          Upload images, videos, PDFs, or documents. Max 10 files.
-        </p>
+        {!isDemoMode() && (
+          <p className="text-xs text-zinc-500">
+            Upload images, videos, PDFs, or documents. Max 10 files.
+          </p>
+        )}
       </div>
     </div>
   )

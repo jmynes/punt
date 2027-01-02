@@ -19,6 +19,7 @@ import {
 } from '@/lib/actions'
 import { deleteTickets } from '@/lib/actions/delete-tickets'
 import { runRedo, runUndo } from '@/lib/actions/undo-dispatch'
+import { isDemoMode } from '@/lib/demo/demo-config'
 import { isEditableTarget } from '@/lib/keyboard-utils'
 import { formatTicketId, formatTicketIds } from '@/lib/ticket-format'
 import { getEffectiveDuration, showToast } from '@/lib/toast'
@@ -363,8 +364,8 @@ export function KeyboardShortcuts() {
         return
       }
 
-      // Ctrl/Cmd + I: Toggle Claude Chat panel
-      if ((e.ctrlKey || e.metaKey) && (e.key === 'i' || e.key === 'I')) {
+      // Ctrl/Cmd + I: Toggle Claude Chat panel (demo mode has no chat)
+      if (!isDemoMode() && (e.ctrlKey || e.metaKey) && (e.key === 'i' || e.key === 'I')) {
         e.preventDefault()
         useUIStore.getState().toggleChatPanel()
         return

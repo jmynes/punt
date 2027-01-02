@@ -5,6 +5,7 @@ import { useCallback, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { useUploadConfig } from '@/hooks/queries/use-attachments'
 import { apiFetch, withBasePath } from '@/lib/base-path'
+import { isDemoMode } from '@/lib/demo/demo-config'
 import { cn } from '@/lib/utils'
 
 export interface UploadedFile {
@@ -94,7 +95,20 @@ function getFileIcon(category: 'image' | 'video' | 'document') {
   }
 }
 
-export function FileUpload({
+/** Demo mode has no server to keep files on, so it does not take any. */
+export function FileUpload(props: FileUploadProps) {
+  return isDemoMode() ? <UploadsUnavailable /> : <FileUploadZone {...props} />
+}
+
+function UploadsUnavailable() {
+  return (
+    <p className="rounded-lg border border-dashed border-zinc-800 p-4 text-sm text-zinc-500">
+      File uploads are not available in demo mode.
+    </p>
+  )
+}
+
+function FileUploadZone({
   value,
   onChange,
   maxFiles: maxFilesProp,

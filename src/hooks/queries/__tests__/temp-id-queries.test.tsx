@@ -15,7 +15,6 @@ import { useProjectMembers } from '@/hooks/use-current-user'
 import { useMyPermissions, useMyRealPermissions } from '@/hooks/use-permissions'
 import { apiFetch } from '@/lib/base-path'
 import { useTicketActivity } from '../use-activity'
-import { useTicketAttachments } from '../use-attachments'
 import { useTicketComments } from '../use-comments'
 import { useTicketLinks } from '../use-ticket-links'
 import { useTicketSprintHistory } from '../use-tickets'
@@ -65,7 +64,6 @@ const TICKET_HOOKS: Array<[string, TicketHook]> = [
   ['useTicketComments', (p, t) => useTicketComments(p, t)],
   ['useTicketSprintHistory', (p, t) => useTicketSprintHistory(p, t)],
   ['useTicketActivity', (p, t) => useTicketActivity(p, t)],
-  ['useTicketAttachments', (p, t) => useTicketAttachments(p, t)],
   ['useTicketLinks', (p, t) => useTicketLinks(p, t)],
 ]
 

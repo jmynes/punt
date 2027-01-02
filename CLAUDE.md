@@ -56,17 +56,20 @@ When `NEXT_PUBLIC_DEMO_MODE=true`, the app runs entirely client-side:
 - All data stored in localStorage (prefixed with `punt-demo-`)
 - Auto-authenticated as a demo user with admin privileges
 - Uses `DemoDataProvider` instead of `APIDataProvider`
+- **Never calls the app's API.** What the demo offers is served from the browser; what needs a server is not offered: file and avatar uploads (`FileUpload` shows a note, the image dialog takes URLs only), the Claude chat (not mounted, no Ctrl+I, no preference), MCP keys, agents, "Log out" and the auth pages (`(auth)/layout.tsx` redirects to `/`). User accounts are read-only (`refuseUserManagementInDemo()` before a dialog opens or a request is made); name, email and avatar colour changes last until the page is reloaded
+- Guard: in demo mode `apiFetch()` does not send a request to `/api/*`. It logs which call was attempted and throws an `HttpError` (403, so neither a query nor an undo is retried). If you see that message, add the missing demo branch: a method of `DataProvider` first, `isDemoMode()` in a component only to leave something out. `src/__tests__/demo-mode-api-calls.test.tsx` runs the demo against the real storage and fails on any request
 
 **Key files:**
 - `src/lib/demo/demo-config.ts` - Demo mode detection (`isDemoMode()`) and demo user definitions
 - `src/lib/demo/demo-storage.ts` - localStorage-based data storage
 - `src/lib/demo/demo-data.ts` - Initial demo data (projects, tickets, sprints)
+- `src/lib/demo/read-only-users.ts` - `refuseUserManagementInDemo()`
 - `src/lib/data-provider/demo-provider.ts` - DataProvider implementation for demo mode
 - `src/lib/data-provider/api-provider.ts` - DataProvider implementation for production (API calls)
 - `src/lib/data-provider/index.ts` - Factory function `getDataProvider()` that returns the appropriate provider
 
 **Data Provider Pattern:**
-All data operations go through the `DataProvider` interface, which abstracts whether data comes from the API or localStorage. Components use React Query hooks (`src/hooks/queries/`) that internally call `getDataProvider()`.
+All data operations go through the `DataProvider` interface, which abstracts whether data comes from the API or localStorage. Components use React Query hooks (`src/hooks/queries/`) that internally call `getDataProvider()`. Adding, changing and removing project members goes through it as well (`addMember`, `updateMember`, `removeMember`), from the Members and Roles tabs, the user page and the admin undo alike.
 
 ### Authentication (NextAuth.js v5)
 
