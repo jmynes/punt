@@ -11,6 +11,7 @@ import {
 import { recordUploads } from '@/lib/upload-access'
 import { checkUploadContent } from '@/lib/upload-content'
 import { getFileStorage } from '@/lib/upload-storage'
+import { sweepUploadsIfDue } from '@/lib/upload-sweep'
 
 // Allowed extensions mapped from MIME types - prevents dual extension attacks
 const SAFE_EXTENSIONS: Record<string, string> = {
@@ -193,6 +194,8 @@ export async function POST(request: Request) {
       await Promise.allSettled(writtenPaths.map((filepath) => storage.deleteFile(filepath)))
       throw error
     }
+
+    sweepUploadsIfDue()
 
     logger.info('All files uploaded successfully', { count: uploadedFiles.length })
     return NextResponse.json({

@@ -72,6 +72,8 @@ export { APIDataProvider } from './api-provider'
 export { DemoDataProvider } from './demo-provider'
 // Re-export types
 export type {
+  AddMemberInput,
+  AvailableProject,
   BrandingSettings,
   CompleteSprintInput,
   CreatedTickets,
@@ -85,6 +87,8 @@ export type {
   DeletedTicketReceipt,
   ExtendSprintInput,
   MemberSummary,
+  MembershipResult,
+  MovedTicket,
   ProjectDetail,
   ProjectSummary,
   ProjectWithDetails,
@@ -96,10 +100,15 @@ export type {
   TicketCreateNote,
   TicketFileInput,
   TicketRestoreNote,
+  TwoFactorStatus,
   UpdateLabelInput,
+  UpdateMemberInput,
   UpdateProjectInput,
   UpdateSprintInput,
   UpdateTicketInput,
+  UploadConfig,
+  UserMembership,
+  UserProfile,
   UserSummary,
 } from './types'
 export { TicketBatchError } from './types'

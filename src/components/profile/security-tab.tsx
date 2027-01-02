@@ -58,6 +58,14 @@ export function SecurityTab({ user, isDemo, onUserUpdate, onSessionUpdate }: Sec
     totpCode?: string,
     isRecoveryCode?: boolean,
   ) => {
+    if (isDemo) {
+      // Shown until the page is reloaded: the demo keeps no account data
+      onUserUpdate({ email: newEmail })
+      setNewEmail('')
+      showToast.success('Email address updated')
+      return
+    }
+
     const res = await apiFetch('/api/me/email', {
       method: 'PATCH',
       headers: {
@@ -93,6 +101,19 @@ export function SecurityTab({ user, isDemo, onUserUpdate, onSessionUpdate }: Sec
     totpCode?: string,
     isRecoveryCode?: boolean,
   ) => {
+    if (isDemo) {
+      // The demo user has no password: only the rules are checked
+      // (loaded here only: the module brings the hashing library along)
+      const { validatePasswordStrength } = await import('@/lib/password')
+      if (!validatePasswordStrength(newPassword).valid) {
+        throw new Error('Password does not meet requirements')
+      }
+      setNewPassword('')
+      setConfirmPassword('')
+      showToast.success('Password changed successfully')
+      return
+    }
+
     const res = await apiFetch('/api/me/password', {
       method: 'PATCH',
       headers: {
@@ -110,12 +131,6 @@ export function SecurityTab({ user, isDemo, onUserUpdate, onSessionUpdate }: Sec
 
     setNewPassword('')
     setConfirmPassword('')
-
-    // Demo mode has no sessions to invalidate
-    if (isDemo) {
-      showToast.success('Password changed successfully')
-      return
-    }
 
     // Changing the password invalidates every session, this one included:
     // sign out to clear the session cookie, then redirect to login

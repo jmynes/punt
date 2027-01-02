@@ -14,6 +14,7 @@ import {
   Sidebar,
 } from '@/components/layout'
 import { SelectionIndicator } from '@/components/selection-indicator'
+import { isDemoMode } from '@/lib/demo/demo-config'
 
 export default function AppLayout({ children }: { children: ReactNode }) {
   return (
@@ -32,8 +33,13 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       <Dialogs />
       <KeyboardShortcuts />
       <SelectionIndicator />
-      <ChatPanel />
-      <ChatFAB />
+      {/* The chat needs a server and an API key: demo mode has neither */}
+      {!isDemoMode() && (
+        <>
+          <ChatPanel />
+          <ChatFAB />
+        </>
+      )}
       <SearchClearOnLeave />
       <MobileNotice />
     </ClickToDeselectWrapper>

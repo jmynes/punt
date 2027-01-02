@@ -32,6 +32,8 @@ import type {
 import { claimTicketNumbers } from '@/lib/ticket-number'
 import { placeTickets } from '@/lib/ticket-positions'
 import { restoredRankPlacements } from '@/lib/ticket-restore-rank'
+import { keepUploads } from '@/lib/upload-access'
+import { extractUploadPaths } from '@/lib/upload-paths'
 
 type Tx = Prisma.TransactionClient
 
@@ -585,6 +587,10 @@ export async function restoreTicketSnapshots(
       where: { id: { in: blockedTicketActivityIds }, ticket: { projectId } },
     })
   }
+
+  // Files the tickets use are in use again: attached, or embedded in a
+  // description, a comment or the history
+  await keepUploads(tx, extractUploadPaths(JSON.stringify(snapshots)))
 
   const notes: TicketRestoreNote[] = []
   for (const snapshot of snapshots) {

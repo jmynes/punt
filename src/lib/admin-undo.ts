@@ -16,6 +16,8 @@
  */
 
 import { apiFetch } from '@/lib/base-path'
+import { type DataProvider, getDataProvider, type MembershipResult } from '@/lib/data-provider'
+import { serverMessage, statusOfError } from '@/lib/http-error'
 import { isReauthRequired } from '@/lib/reauth-client'
 import {
   type AdminMembershipChanges,
@@ -158,6 +160,32 @@ async function send(
   return { ok: true, data }
 }
 
+/**
+ * Carry out one change of a membership through the data provider (the API, or
+ * the browser's storage in demo mode) and report the outcome like `send`.
+ */
+async function change(
+  run: (provider: DataProvider) => Promise<MembershipResult | undefined>,
+  tabId: string,
+): Promise<RequestResult> {
+  try {
+    const membership = await run(getDataProvider(tabId))
+    return { ok: true, data: membership ? { ...membership } : null }
+  } catch (error) {
+    const status = statusOfError(error)
+    return {
+      ok: false,
+      error:
+        status === undefined
+          ? 'could not reach the server'
+          : (serverMessage(error) ?? `request failed (${status})`),
+      final: status !== undefined && isFinalFailure(status),
+      // A change of a membership never waits for the password
+      reauthRequired: false,
+    }
+  }
+}
+
 /** How one request of an action ended: its part was applied, is kept for a retry, or is dropped. */
 type Fate = 'applied' | 'retry' | 'removed'
 
@@ -293,10 +321,6 @@ async function applyUserAction(
 // Member actions (project Members and Roles tabs, user page)
 // ============================================================================
 
-const membersUrl = (projectId: string) => `/api/projects/${projectId}/members`
-const memberUrl = (projectId: string, membershipId: string) =>
-  `${membersUrl(projectId)}/${membershipId}`
-
 /** Keep the members at the positions where `keep` is true; null when none are. */
 function pickMembers<A extends Exclude<MemberUndoAction, { type: 'memberRoleChange' }>>(
   action: A,
@@ -321,9 +345,10 @@ async function applyMemberAction(
       direction === 'undo'
         ? [member.previousRoleId, member.previousRoleName]
         : [member.newRoleId, member.newRoleName]
-    const result = await send(memberUrl(projectId, member.membershipId), 'PATCH', tabId, {
-      roleId,
-    })
+    const result = await change(
+      (provider) => provider.updateMember(projectId, member.membershipId, { roleId }),
+      tabId,
+    )
     const fate = fateOf(result)
     return {
       applied: fate === 'applied' ? action : null,
@@ -340,9 +365,13 @@ async function applyMemberAction(
   if (action.type === 'bulkMemberRoleChange') {
     const results = await Promise.all(
       action.members.map((member) =>
-        send(memberUrl(projectId, member.membershipId), 'PATCH', tabId, {
-          roleId: direction === 'undo' ? member.previousRoleId : member.newRoleId,
-        }),
+        change(
+          (provider) =>
+            provider.updateMember(projectId, member.membershipId, {
+              roleId: direction === 'undo' ? member.previousRoleId : member.newRoleId,
+            }),
+          tabId,
+        ),
       ),
     )
     const verb = direction === 'undo' ? 'Restored roles for' : 'Updated roles for'
@@ -365,11 +394,15 @@ async function applyMemberAction(
   const results = await Promise.all(
     action.members.map((member) =>
       adds
-        ? send(membersUrl(projectId), 'POST', tabId, {
-            userId: member.userId,
-            roleId: member.roleId,
-          })
-        : send(memberUrl(projectId, member.membershipId), 'DELETE', tabId),
+        ? change(
+            (provider) =>
+              provider.addMember(projectId, { userId: member.userId, roleId: member.roleId }),
+            tabId,
+          )
+        : change(async (provider) => {
+            await provider.removeMember(projectId, member.membershipId)
+            return undefined
+          }, tabId),
     ),
   )
   // A member that was added again has a new membership id: the next undo or

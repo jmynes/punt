@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getTabId } from '@/hooks/use-realtime'
 import { apiFetch } from '@/lib/base-path'
+import { type AddMemberInput, getDataProvider } from '@/lib/data-provider'
 import { demoStorage, isDemoMode } from '@/lib/demo'
 import { HttpError } from '@/lib/http-error'
 import { showToast } from '@/lib/toast'
@@ -16,11 +17,6 @@ export const memberKeys = {
     ['members', 'project', projectId, memberId] as const,
 }
 
-// Extended member type with effective permissions
-export interface MemberDetails extends ProjectMemberWithRole {
-  effectivePermissions: Permission[]
-}
-
 /**
  * Fetch all members for a project
  * Note: Not using DataProvider because the members-tab needs full ProjectMemberWithRole data,
@@ -32,20 +28,7 @@ export function useProjectMembers(projectId: string) {
     queryFn: async () => {
       // Demo mode: return demo member
       if (isDemoMode()) {
-        const members = demoStorage.getMembers(projectId) as Array<{
-          id: string
-          roleId: string
-          userId: string
-          user: {
-            id: string
-            name: string
-            email: string | null
-            avatar: string | null
-            avatarColor: string | null
-          }
-          role: { id: string; name: string; position: number }
-        }>
-        return members.map((m) => ({
+        return demoStorage.getMembers(projectId).map((m) => ({
           id: m.id,
           roleId: m.roleId,
           overrides: null,
@@ -67,25 +50,6 @@ export function useProjectMembers(projectId: string) {
     },
     enabled: !!projectId,
     staleTime: 1000 * 60, // 1 minute
-  })
-}
-
-/**
- * Fetch a single member with details
- */
-export function useMember(projectId: string, memberId: string) {
-  return useQuery<MemberDetails>({
-    queryKey: memberKeys.single(projectId, memberId),
-    queryFn: async () => {
-      const res = await apiFetch(`/api/projects/${projectId}/members/${memberId}`)
-      if (!res.ok) {
-        const error = await res.json()
-        throw new HttpError(res.status, error.error || 'Failed to fetch member')
-      }
-      return res.json()
-    },
-    enabled: !!projectId && !!memberId,
-    staleTime: 1000 * 60,
   })
 }
 
@@ -113,25 +77,8 @@ export function useUpdateMember(
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async ({ memberId, ...data }: UpdateMemberData) => {
-      if (isDemoMode()) {
-        demoStorage.updateMember(projectId, memberId, data as { roleId: string })
-        return {} as MemberDetails
-      }
-      const res = await apiFetch(`/api/projects/${projectId}/members/${memberId}`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Tab-Id': getTabId(),
-        },
-        body: JSON.stringify(data),
-      })
-      if (!res.ok) {
-        const error = await res.json()
-        throw new Error(error.error || 'Failed to update member')
-      }
-      return res.json() as Promise<MemberDetails>
-    },
+    mutationFn: ({ memberId, ...data }: UpdateMemberData) =>
+      getDataProvider(getTabId()).updateMember(projectId, memberId, data),
     onSuccess: (_data, variables) => {
       if (successToast) showToast.success('Member updated')
       queryClient.invalidateQueries({ queryKey: memberKeys.byProject(projectId) })
@@ -154,23 +101,7 @@ export function useRemoveMember(projectId: string) {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async (memberId: string) => {
-      if (isDemoMode()) {
-        demoStorage.removeMember(projectId, memberId)
-        return {}
-      }
-      const res = await apiFetch(`/api/projects/${projectId}/members/${memberId}`, {
-        method: 'DELETE',
-        headers: {
-          'X-Tab-Id': getTabId(),
-        },
-      })
-      if (!res.ok) {
-        const error = await res.json()
-        throw new Error(error.error || 'Failed to remove member')
-      }
-      return res.json()
-    },
+    mutationFn: (memberId: string) => getDataProvider(getTabId()).removeMember(projectId, memberId),
     onSuccess: () => {
       showToast.success('Member removed')
       queryClient.invalidateQueries({ queryKey: memberKeys.byProject(projectId) })
@@ -192,42 +123,13 @@ export const availableUserKeys = {
 }
 
 /**
- * The person is named by `userId` (picked from a list, or an undo) or by
- * `identifier`: their exact username or exact email address.
- */
-type AddMemberData = { roleId: string } & (
-  | { userId: string; identifier?: never }
-  | { identifier: string; userId?: never }
-)
-
-/**
  * Add a new member to the project
  */
 export function useAddMember(projectId: string) {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async (data: AddMemberData) => {
-      if (isDemoMode()) {
-        // The demo has a fixed team, picked from a list
-        if (data.userId)
-          demoStorage.addMember(projectId, { userId: data.userId, roleId: data.roleId })
-        return {} as ProjectMemberWithRole
-      }
-      const res = await apiFetch(`/api/projects/${projectId}/members`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Tab-Id': getTabId(),
-        },
-        body: JSON.stringify(data),
-      })
-      if (!res.ok) {
-        const error = await res.json()
-        throw new Error(error.error || 'Failed to add member')
-      }
-      return res.json() as Promise<ProjectMemberWithRole>
-    },
+    mutationFn: (data: AddMemberInput) => getDataProvider(getTabId()).addMember(projectId, data),
     onSuccess: () => {
       showToast.success('Member added')
       queryClient.invalidateQueries({ queryKey: memberKeys.byProject(projectId) })
@@ -269,9 +171,25 @@ export function useAvailableUsers(projectId: string, search = '') {
   return useQuery<AvailableUsers>({
     queryKey: [...availableUserKeys.byProject(projectId), search],
     queryFn: async () => {
-      // Demo mode: no available users
+      // Demo mode: the people of the demo who are not members (any more)
       if (isDemoMode()) {
-        return { mode: 'browse', users: [] }
+        const members = new Set(demoStorage.getMembers(projectId).map((m) => m.userId))
+        const text = search.trim().toLowerCase()
+        const users = demoStorage
+          .getUsers()
+          .filter((user) => !members.has(user.id))
+          .filter((user) =>
+            [user.name, user.username, user.email].some((v) => v.toLowerCase().includes(text)),
+          )
+          .map(({ id, username, name, email, avatar, avatarColor }) => ({
+            id,
+            username,
+            name,
+            email,
+            avatar,
+            avatarColor,
+          }))
+        return { mode: 'browse', users }
       }
 
       // apiFetch adds the base path itself

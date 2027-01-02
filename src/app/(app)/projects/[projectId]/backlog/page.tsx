@@ -389,9 +389,6 @@ export default function BacklogPage() {
     sprintId: string | null | undefined
   }>({ type: undefined, sprintId: undefined })
 
-  // URL ↔ drawer sync for shareable ticket links
-  const { hasTicketParam } = useTicketUrlSync(projectKey)
-
   // DnD sensors - shared across sprint sections and backlog table
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -416,9 +413,13 @@ export default function BacklogPage() {
   })
 
   // Fetch tickets from API (only after columns are loaded)
-  const { isLoading: ticketsLoading } = useTicketsByProject(projectId, {
+  const ticketsQuery = useTicketsByProject(projectId, {
     enabled: _hasHydrated && columnsLoaded,
   })
+  const { isLoading: ticketsLoading } = ticketsQuery
+
+  // URL ↔ drawer sync for shareable ticket links
+  const { hasTicketParam } = useTicketUrlSync(projectKey, ticketsQuery)
 
   // Connect to real-time updates (after initial load)
   useRealtime(projectId, _hasHydrated && columnsLoaded && !ticketsLoading)

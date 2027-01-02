@@ -14,6 +14,7 @@ import { getAvatarColor, getInitials } from '@/lib/utils'
 interface AvatarColorCardProps {
   user: { id: string; avatarColor: string | null }
   displayName: string
+  isDemo?: boolean
   onUserUpdate: (updates: { avatarColor: string | null }) => void
   onSessionUpdate: () => Promise<void>
 }
@@ -25,6 +26,7 @@ interface AvatarColorCardProps {
 export function AvatarColorCard({
   user,
   displayName,
+  isDemo = false,
   onUserUpdate,
   onSessionUpdate,
 }: AvatarColorCardProps) {
@@ -38,8 +40,14 @@ export function AvatarColorCard({
 
   const handleAvatarColorChange = async (color: string | null) => {
     const previousColor = user.avatarColor
-    setAvatarColorLoading(true)
     onUserUpdate({ avatarColor: color })
+    const done = color ? 'Avatar color updated' : 'Avatar color reset to default'
+    if (isDemo) {
+      // Shown until the page is reloaded: the demo keeps no account data
+      showToast.success(done)
+      return
+    }
+    setAvatarColorLoading(true)
 
     try {
       const res = await apiFetch('/api/me', {
@@ -59,7 +67,7 @@ export function AvatarColorCard({
       }
 
       await onSessionUpdate()
-      showToast.success(color ? 'Avatar color updated' : 'Avatar color reset to default')
+      showToast.success(done)
     } catch (error) {
       showToast.error(error instanceof Error ? error.message : 'Failed to update avatar color')
     } finally {

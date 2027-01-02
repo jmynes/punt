@@ -15,6 +15,9 @@ vi.mock('@/lib/auth', () => ({ handlers: authjs }))
 // reauth.ts reaches the session through the auth helpers; not used here
 vi.mock('@/lib/auth-helpers', () => ({ getSessionBinding: vi.fn() }))
 
+const sweepUploadsIfDue = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/upload-sweep', () => ({ sweepUploadsIfDue }))
+
 import { GET, POST } from '../route'
 
 const SESSION_CLEARED = 'authjs.session-token=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax'
@@ -132,5 +135,23 @@ describe('/api/auth/session', () => {
     authjs.GET.mockResolvedValue(fromAuthjs)
 
     expect(await call('GET', '/api/auth/csrf')).toBe(fromAuthjs)
+  })
+})
+
+describe('the cleanup of unreferenced uploads', () => {
+  beforeEach(() => {
+    sweepUploadsIfDue.mockClear()
+    authjs.GET.mockReset()
+    authjs.GET.mockImplementation(async () => new Response('null', { status: 200 }))
+  })
+
+  it.each([
+    ['/api/auth/session', 1],
+    ['/punt/api/auth/session', 1],
+    ['/api/auth/csrf', 0],
+  ])('is kept going by the session requests of open tabs (%s)', async (path, calls) => {
+    await GET(new NextRequest(`http://localhost:3000${path}`))
+
+    expect(sweepUploadsIfDue).toHaveBeenCalledTimes(calls)
   })
 })

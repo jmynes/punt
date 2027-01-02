@@ -16,10 +16,14 @@ import { REPO_PROVIDERS, type RepoProvider } from '@/types'
 
 /**
  * Generate a secure random webhook secret.
- * Format: whsec_<32 random hex chars> (36 chars total)
+ * Format: puntwh_<32 random hex chars>
+ *
+ * The prefix only says where the secret comes from, so that secret scanners do
+ * not take it for another provider's. Nothing checks it: secrets generated
+ * before (`whsec_...`) and ones set by hand work the same.
  */
 function generateWebhookSecret(): string {
-  return `whsec_${randomBytes(16).toString('hex')}`
+  return `puntwh_${randomBytes(16).toString('hex')}`
 }
 
 const environmentBranchSchema = z.object({

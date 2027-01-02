@@ -284,7 +284,9 @@ SVG files are not allowed for security reasons.
 DELETE /api/projects/[projectId]/tickets/[ticketId]/attachments/[attachmentId]
 ```
 
-Requires the right to edit the ticket for an attachment you added, or `attachments.manage_any` for any attachment. The stored file is kept.
+Requires the right to edit the ticket for an attachment you added, or `attachments.manage_any` for any attachment.
+
+The stored file is kept for a while, so that the removal can be undone, and deleted once nothing has referred to it for 7 days. Until then its URL still works for the members of the project. See [Unused Files](/api-reference/upload#unused-files).
 
 ## Bulk Operations
 
