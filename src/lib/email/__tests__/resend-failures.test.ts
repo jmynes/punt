@@ -31,7 +31,6 @@ function send(baseUrl: string) {
       smtpUsername: '',
       smtpSecure: true,
       emailPasswordReset: true,
-      emailWelcome: false,
       emailVerification: false,
     },
     1500,

@@ -26,7 +26,6 @@ function settings(overrides: Partial<EmailSettings> = {}): EmailSettings {
     smtpUsername: '',
     smtpSecure: true,
     emailPasswordReset: true,
-    emailWelcome: false,
     emailVerification: false,
     ...overrides,
   }

@@ -53,13 +53,6 @@ export interface PasswordResetEmailProps extends BaseEmailProps {
 }
 
 /**
- * Welcome email props
- */
-export interface WelcomeEmailProps extends BaseEmailProps {
-  userName: string
-}
-
-/**
  * Email verification props
  */
 export interface EmailVerificationProps extends BaseEmailProps {
@@ -109,7 +102,6 @@ export interface EmailSettings {
 
   // Feature toggles
   emailPasswordReset: boolean
-  emailWelcome: boolean
   emailVerification: boolean
 }
 

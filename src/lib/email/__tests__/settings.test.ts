@@ -26,7 +26,6 @@ function settings(overrides: Record<string, unknown> = {}) {
     smtpUsername: 'user',
     smtpSecure: true,
     emailPasswordReset: true,
-    emailWelcome: false,
     emailVerification: false,
     ...overrides,
   }
@@ -73,12 +72,29 @@ describe('isEmailFeatureEnabled', () => {
   })
 
   it('reflects the per-feature flags', async () => {
-    mockFindUnique.mockResolvedValue(
-      settings({ emailPasswordReset: true, emailWelcome: false }) as never,
-    )
+    mockFindUnique.mockResolvedValue(settings({ emailPasswordReset: true }) as never)
     expect(await isEmailFeatureEnabled('passwordReset')).toBe(true)
-    expect(await isEmailFeatureEnabled('welcome')).toBe(false)
     expect(await isEmailFeatureEnabled('verification')).toBe(false)
+  })
+})
+
+describe('the console provider', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  const features = ['passwordReset', 'verification'] as const
+  const all = { emailProvider: 'console', emailPasswordReset: true, emailVerification: true }
+
+  it('counts as email in development', async () => {
+    mockFindUnique.mockResolvedValue(settings(all) as never)
+    expect(await isEmailEnabled()).toBe(true)
+    for (const feature of features) expect(await isEmailFeatureEnabled(feature)).toBe(true)
+  })
+
+  it('counts as no email in production: nothing may wait for a mail it does not send', async () => {
+    vi.stubEnv('NODE_ENV', 'production')
+    mockFindUnique.mockResolvedValue(settings(all) as never)
+    expect(await isEmailEnabled()).toBe(false)
+    for (const feature of features) expect(await isEmailFeatureEnabled(feature)).toBe(false)
   })
 })
 

@@ -33,6 +33,7 @@ const post = () =>
 
 beforeEach(async () => {
   vi.stubEnv('EMAIL_SMTP_PASSWORD', 'secret-password')
+  settings.emailProvider = 'smtp'
   settings.smtpPort = await closedPort()
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
@@ -52,6 +53,24 @@ describe('POST /api/admin/settings/email/test', () => {
       cause: 'connection_refused',
     })
     expect(JSON.stringify(body)).not.toContain('ECONNREFUSED')
+  })
+
+  it('refuses the console provider in production, and prints nothing of the mail', async () => {
+    vi.mocked(requireSystemAdmin).mockResolvedValue({ id: 'admin' } as never)
+    vi.stubEnv('NODE_ENV', 'production')
+    settings.emailProvider = 'console'
+    const printed = (['log', 'info', 'warn', 'debug'] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => {}),
+    )
+    const response = await post()
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({
+      error: expect.stringContaining('development only'),
+      cause: 'development_only',
+    })
+    const lines = [...printed, vi.mocked(console.error)].flatMap((spy) => spy.mock.calls.flat())
+    expect(lines.join()).toContain('development_only')
+    expect(lines.join()).not.toMatch(/ada@example\.com|<html/)
   })
 
   it('tells nobody else anything', async () => {

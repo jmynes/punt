@@ -17,6 +17,7 @@ import {
 } from '@/lib/chat/encryption'
 import { CLAUDE_CLI_DISABLED } from '@/lib/chat/providers/claude-cli'
 import { db } from '@/lib/db'
+import { loggableError } from '@/lib/loggable-error'
 import { requireReauth } from '@/lib/reauth'
 import { isClaudeCliChatEnabled } from '@/lib/system-settings'
 
@@ -165,7 +166,7 @@ export async function POST(request: Request) {
   } catch (error) {
     if (isApiError(error)) return handleApiError(error, 'handle Claude session request')
 
-    console.error('Error uploading Claude session:', error)
+    console.error('Error uploading Claude session:', loggableError(error))
     return Response.json({ error: 'Failed to save session' }, { status: 500 })
   }
 }

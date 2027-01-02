@@ -179,9 +179,12 @@ SVG files are blocked for security reasons (potential XSS via embedded scripts).
 | No encrypted connection | **Use TLS/SSL** is for port 465. Switch it off for 587 and 25, where the connection is encrypted after it is opened, if the server offers it |
 | Timed out | A firewall, a wrong port, or **Use TLS/SSL** switched off for port 465 |
 | Sender refused | The From address: the server or your Resend account does not allow it |
+| Not sent: the Console provider is for development only | Choose SMTP or Resend |
 | Could not be sent | Anything else: see the server log |
 
 The server log has what the mail server answered, without passwords, email addresses or the links in the message.
+
+The **Console (Development)** provider prints emails to the console of a development server. A production server prints and sends nothing with it, and behaves as if email were switched off: no password reset links, no email verification.
 
 ### Claude Chat
 

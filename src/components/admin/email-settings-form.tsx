@@ -38,7 +38,6 @@ export function EmailSettingsForm() {
   const [smtpUsername, setSmtpUsername] = useState('')
   const [smtpSecure, setSmtpSecure] = useState(true)
   const [emailPasswordReset, setEmailPasswordReset] = useState(true)
-  const [emailWelcome, setEmailWelcome] = useState(false)
   const [emailVerification, setEmailVerification] = useState(false)
   const [testEmailAddress, setTestEmailAddress] = useState('')
 
@@ -54,7 +53,6 @@ export function EmailSettingsForm() {
       setSmtpUsername(settings.smtpUsername)
       setSmtpSecure(settings.smtpSecure)
       setEmailPasswordReset(settings.emailPasswordReset)
-      setEmailWelcome(settings.emailWelcome)
       setEmailVerification(settings.emailVerification)
     }
   }, [settings])
@@ -70,7 +68,6 @@ export function EmailSettingsForm() {
       smtpUsername !== settings.smtpUsername ||
       smtpSecure !== settings.smtpSecure ||
       emailPasswordReset !== settings.emailPasswordReset ||
-      emailWelcome !== settings.emailWelcome ||
       emailVerification !== settings.emailVerification)
 
   const handleSave = () => {
@@ -86,7 +83,6 @@ export function EmailSettingsForm() {
       smtpUsername,
       smtpSecure,
       emailPasswordReset,
-      emailWelcome,
       emailVerification,
     })
   }
@@ -191,10 +187,14 @@ export function EmailSettingsForm() {
                     'Use your own mail server. Set SMTP password via EMAIL_SMTP_PASSWORD env var.'}
                   {emailProvider === 'resend' &&
                     'Use Resend API. Set API key via EMAIL_RESEND_API_KEY env var.'}
-                  {emailProvider === 'console' &&
-                    'Logs emails to server console. For development only.'}
                   {emailProvider === 'none' && 'Email functionality is disabled.'}
                 </p>
+                {emailProvider === 'console' && (
+                  <p role="note" className="text-xs text-amber-400">
+                    For development only. A production server sends nothing with this provider and
+                    behaves as if email were switched off.
+                  </p>
+                )}
               </div>
 
               {/* Sender Information */}
@@ -343,21 +343,6 @@ export function EmailSettingsForm() {
                   id="emailPasswordReset"
                   checked={emailPasswordReset}
                   onCheckedChange={(checked) => setEmailPasswordReset(checked === true)}
-                  className="data-[state=checked]:bg-amber-600"
-                />
-              </div>
-
-              <div className="flex items-center justify-between">
-                <div>
-                  <Label htmlFor="emailWelcome" className="text-zinc-300 cursor-pointer">
-                    Welcome Emails
-                  </Label>
-                  <p className="text-xs text-zinc-500">Send welcome emails to new users</p>
-                </div>
-                <Switch
-                  id="emailWelcome"
-                  checked={emailWelcome}
-                  onCheckedChange={(checked) => setEmailWelcome(checked === true)}
                   className="data-[state=checked]:bg-amber-600"
                 />
               </div>

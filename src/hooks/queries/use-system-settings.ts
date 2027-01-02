@@ -62,7 +62,6 @@ const DEMO_SYSTEM_SETTINGS: CombinedSystemSettings = {
   smtpUsername: '',
   smtpSecure: true,
   emailPasswordReset: true,
-  emailWelcome: false,
   emailVerification: false,
   // Repository configuration
   canonicalRepoUrl: 'https://github.com/jmynes/punt/',
@@ -139,7 +138,6 @@ export interface UpdateSystemSettingsParams {
   smtpUsername?: string
   smtpSecure?: boolean
   emailPasswordReset?: boolean
-  emailWelcome?: boolean
   emailVerification?: boolean
 
   // Repository configuration

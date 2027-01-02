@@ -715,10 +715,11 @@ model SystemSettings {
 
   // Email feature toggles
   emailPasswordReset Boolean @default(true)
-  emailWelcome       Boolean @default(false)
   emailVerification  Boolean @default(false)
-  // Not read or shown anywhere: no invitation email exists yet (PUNT-472). The
-  // column stays so that backups that carry it import and no data is dropped.
+  // Not read or shown anywhere: no welcome or invitation email exists
+  // (invitations: PUNT-472). The columns stay so that backups that carry them
+  // import and no data is dropped.
+  emailWelcome       Boolean @default(false)
   emailInvitations   Boolean @default(true)
 
   // Board settings

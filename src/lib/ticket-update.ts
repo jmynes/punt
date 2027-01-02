@@ -36,6 +36,7 @@ import {
 } from '@/lib/audit'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
+import { loggableError } from '@/lib/loggable-error'
 import { TICKET_SELECT_FULL } from '@/lib/prisma-selects'
 import {
   getTicketUpdateEventType,
@@ -495,8 +496,11 @@ export async function updateTicket(
     }, TICKET_ALLOCATION_TRANSACTION_OPTIONS)
     .catch((dbError) => {
       if (!isApiError(dbError)) {
-        console.error('Prisma update error:', dbError)
-        console.error('Update data was:', JSON.stringify(dbUpdateData, null, 2))
+        // The names of the fields only: their values are the users' text
+        console.error('Ticket update failed in the database:', {
+          fields: Object.keys(dbUpdateData),
+          error: loggableError(dbError),
+        })
       }
       throw dbError
     })

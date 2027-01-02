@@ -32,7 +32,6 @@ function provider(port: number, overrides: Partial<EmailSettings> = {}) {
       smtpUsername: 'mailer@example.com',
       smtpSecure: false,
       emailPasswordReset: true,
-      emailWelcome: false,
       emailVerification: false,
       ...overrides,
     },

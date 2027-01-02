@@ -50,7 +50,6 @@ const UpdateSettingsSchema = z.object({
   smtpUsername: z.string().max(255).optional(),
   smtpSecure: z.boolean().optional(),
   emailPasswordReset: z.boolean().optional(),
-  emailWelcome: z.boolean().optional(),
   emailVerification: z.boolean().optional(),
 
   // Repository configuration
@@ -229,9 +228,6 @@ export async function PATCH(request: Request) {
     }
     if (updates.emailPasswordReset !== undefined) {
       updateData.emailPasswordReset = updates.emailPasswordReset
-    }
-    if (updates.emailWelcome !== undefined) {
-      updateData.emailWelcome = updates.emailWelcome
     }
     if (updates.emailVerification !== undefined) {
       updateData.emailVerification = updates.emailVerification

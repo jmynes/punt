@@ -13,6 +13,7 @@ import { handleApiError } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
+import { loggableError } from '@/lib/loggable-error'
 import { validatePasswordStrength } from '@/lib/password'
 import { requireReauth } from '@/lib/reauth'
 
@@ -139,7 +140,7 @@ export async function POST(request: Request) {
     })
   } catch (error) {
     if (isApiError(error)) return handleApiError(error, 'wipe database')
-    console.error('Database wipe error:', error)
+    console.error('Database wipe error:', loggableError(error))
     return Response.json({ error: 'Failed to wipe database' }, { status: 500 })
   }
 }

@@ -1,14 +1,21 @@
 import { logger } from '@/lib/logger'
+import { logEmailFailure } from '../failure'
 import type { EmailMessage, EmailProvider, ProviderResult } from '../types'
 
 /**
- * Console email provider - logs emails to console
- * Useful for development and testing
+ * Console email provider - logs emails to console. For development and tests
+ * only: in production it refuses, and prints nothing, because a mail holds
+ * addresses and links that work (a password reset).
  */
 export class ConsoleProvider implements EmailProvider {
   readonly name = 'console'
 
   async send(message: EmailMessage): Promise<ProviderResult> {
+    if (process.env.NODE_ENV === 'production') {
+      logEmailFailure(this.name, 'development_only', {}, [])
+      return { success: false, error: 'development_only' }
+    }
+
     const recipients = Array.isArray(message.to) ? message.to.join(', ') : message.to
 
     logger.info('='.repeat(60))

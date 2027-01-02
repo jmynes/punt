@@ -417,8 +417,9 @@ sentence for the admin and the cause:
 ```
 
 `cause` is one of `connection_refused`, `host_not_found`, `auth_failed`,
-`certificate_untrusted`, `tls_failed`, `timed_out`, `sender_refused` and
-`other`. What the mail server answered is in the server log only.
+`certificate_untrusted`, `tls_failed`, `timed_out`, `sender_refused`,
+`development_only` (the Console provider on a production server) and `other`.
+What the mail server answered is in the server log only.
 
 ## Database Operations
 

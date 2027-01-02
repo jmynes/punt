@@ -24,6 +24,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type ClaudeCredentials, extractOAuthCredentials } from '@/lib/chat/encryption'
+import { loggableError } from '@/lib/loggable-error'
 
 /** Maximum agentic turns before stopping */
 const MAX_TURNS = 20
@@ -256,7 +257,10 @@ export async function runClaudeCli(run: ClaudeCliRun): Promise<string | null> {
     )
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 3 }).catch((error) => {
-      console.error('[Claude CLI] Could not remove the directory of a chat run:', error)
+      console.error(
+        '[Claude CLI] Could not remove the directory of a chat run:',
+        loggableError(error),
+      )
     })
   }
 }

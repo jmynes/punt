@@ -12,6 +12,7 @@ import { handleApiError } from '@/lib/api-utils'
 import { requireSystemAdmin } from '@/lib/auth-helpers'
 import { db } from '@/lib/db'
 import { projectEvents } from '@/lib/events'
+import { loggableError } from '@/lib/loggable-error'
 import { requireReauth } from '@/lib/reauth'
 
 const WipeProjectsRequestSchema = z.object({
@@ -108,7 +109,7 @@ export async function POST(request: Request) {
     })
   } catch (error) {
     if (isApiError(error)) return handleApiError(error, 'wipe projects')
-    console.error('Project wipe error:', error)
+    console.error('Project wipe error:', loggableError(error))
     return Response.json({ error: 'Failed to wipe projects' }, { status: 500 })
   }
 }

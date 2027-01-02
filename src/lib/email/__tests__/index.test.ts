@@ -28,7 +28,6 @@ function settings(overrides: Record<string, unknown> = {}) {
     smtpUsername: '',
     smtpSecure: true,
     emailPasswordReset: true,
-    emailWelcome: false,
     emailVerification: true,
     ...overrides,
   }

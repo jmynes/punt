@@ -1,3 +1,5 @@
+import { loggableError } from './loggable-error'
+
 type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'performance'
 
 interface LogEntry {
@@ -16,10 +18,12 @@ function formatData(data: unknown): string {
     return JSON.stringify(
       data,
       (_key, value) => {
-        if (value instanceof Error) {
-          const { name, message, stack, cause } = value
-          return { ...value, name, message, stack, cause }
+        const safe = loggableError(value)
+        if (safe instanceof Error) {
+          const { name, message, stack, cause } = safe
+          return { ...safe, name, message, stack, cause }
         }
+        if (safe !== value) return safe
         return typeof value === 'bigint' ? String(value) : value
       },
       2,
@@ -63,9 +67,14 @@ class Logger {
     }
 
     if (error) {
-      logMessage += `\nError: ${error.message}`
-      if (error.stack) {
-        logMessage += `\nStack: ${error.stack}`
+      const safe = loggableError(error)
+      if (safe === error) {
+        logMessage += `\nError: ${error.message}`
+        if (error.stack) {
+          logMessage += `\nStack: ${error.stack}`
+        }
+      } else {
+        logMessage += `\nError: ${formatData(safe)}`
       }
     }
 

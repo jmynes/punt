@@ -9,28 +9,29 @@ const sendTest = vi.hoisted(() => ({
   error: null as Error | null,
 }))
 
-vi.mock('@/hooks/queries/use-system-settings', () => {
-  const data = {
-    emailEnabled: true,
-    emailProvider: 'smtp',
-    emailFromAddress: 'punt@example.com',
-    emailFromName: 'PUNT',
-    smtpHost: 'mail.example.com',
-    smtpPort: 587,
-    smtpUsername: '',
-    smtpSecure: false,
-    emailPasswordReset: true,
-    emailWelcome: false,
-    emailVerification: false,
-  }
-  return {
-    useSystemSettings: () => ({ data, isLoading: false, error: null }),
-    useUpdateSystemSettings: () => ({ mutate: vi.fn(), isPending: false }),
-    useSendTestEmail: () => sendTest,
-  }
-})
+const settings = vi.hoisted(() => ({
+  emailEnabled: true,
+  emailProvider: 'smtp',
+  emailFromAddress: 'punt@example.com',
+  emailFromName: 'PUNT',
+  smtpHost: 'mail.example.com',
+  smtpPort: 587,
+  smtpUsername: '',
+  smtpSecure: false,
+  emailPasswordReset: true,
+  emailVerification: false,
+}))
 
-beforeEach(() => Object.assign(sendTest, { isError: false, error: null }))
+vi.mock('@/hooks/queries/use-system-settings', () => ({
+  useSystemSettings: () => ({ data: settings, isLoading: false, error: null }),
+  useUpdateSystemSettings: () => ({ mutate: vi.fn(), isPending: false }),
+  useSendTestEmail: () => sendTest,
+}))
+
+beforeEach(() => {
+  Object.assign(sendTest, { isError: false, error: null })
+  settings.emailProvider = 'smtp'
+})
 
 describe('EmailSettingsForm', () => {
   it('shows why the test email failed, and keeps showing it', () => {
@@ -44,9 +45,17 @@ describe('EmailSettingsForm', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
-  it('offers no switch for invitation emails, which nothing sends', () => {
+  it('says that the console provider is for development only', () => {
+    settings.emailProvider = 'console'
+    render(<EmailSettingsForm />)
+    expect(screen.getByRole('note')).toHaveTextContent(
+      'For development only. A production server sends nothing',
+    )
+  })
+
+  it('offers no switch for invitation and welcome emails, which nothing sends', () => {
     render(<EmailSettingsForm />)
     expect(screen.getByLabelText('Password Reset')).toBeInTheDocument()
-    expect(screen.queryByText(/invitation/i)).not.toBeInTheDocument()
+    expect(screen.queryByText(/invitation|welcome/i)).not.toBeInTheDocument()
   })
 })

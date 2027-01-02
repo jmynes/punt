@@ -16,6 +16,7 @@ export type EmailFailureCause =
   | 'tls_failed'
   | 'timed_out'
   | 'sender_refused'
+  | 'development_only'
   | 'other'
 
 /** What the admin reads */
@@ -33,6 +34,8 @@ export const EMAIL_FAILURE_MESSAGES: Record<EmailFailureCause, string> = {
     'Timed out: the mail server did not answer in time. Check the host, the port, and "Use TLS/SSL" (on for port 465).',
   sender_refused:
     'Sender refused: the mail server does not accept mail from the From address. Use an address or domain it allows.',
+  development_only:
+    'Not sent: the Console provider is for development only and sends nothing on a production server. Choose SMTP or Resend.',
   other: 'The email could not be sent. The server log has the details.',
 }
 
