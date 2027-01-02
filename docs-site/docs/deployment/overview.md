@@ -63,7 +63,7 @@ All deployments need certain environment variables:
 
 Links in emails (password reset, email verification) cannot use the address of a request, because the client chooses it. They use the first of `AUTH_URL`, `NEXTAUTH_URL` and `NEXT_PUBLIC_APP_URL` that is set; an empty value counts as not set. Without any of them the links point at `http://localhost:3000`, so set one before you switch email on.
 
-Only the scheme, host and port are used. A path in the value is ignored; for a [subpath deployment](/deployment/self-hosted#subpath-deployment) the path comes from `NEXT_PUBLIC_BASE_PATH`.
+Links use only the scheme, host and port. Leave the path out of `AUTH_URL`: sign-in reads it, and on a subpath a value like `https://example.com/punt/api/auth` breaks it. For a [subpath deployment](/deployment/self-hosted#subpath-deployment) the path comes from `NEXT_PUBLIC_BASE_PATH`.
 
 ### Generating AUTH_SECRET
 
