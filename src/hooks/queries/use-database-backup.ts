@@ -58,12 +58,16 @@ export function useExportEstimate() {
           global: {
             userCount: 3,
             avatarSizeBytes: 150_000,
+            unassignedFileSizeBytes: 0,
+            logoSizeBytes: 0,
             systemSettingsBytes: 2000,
             estimatedBytes: 3200,
           },
           totals: {
             baseDataBytes: 10_000,
             attachmentBytes: 0,
+            embeddedFileBytes: 0,
+            logoBytes: 0,
             avatarBytes: 150_000,
             commentBytes: 0,
             activityBytes: 0,

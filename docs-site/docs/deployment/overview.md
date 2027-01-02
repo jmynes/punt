@@ -373,8 +373,17 @@ pg_dump $DATABASE_URL > backup.sql
 ```
 
 Or use PUNT's built-in export:
-1. Admin Panel → Database → Export
-2. Store the JSON backup securely
+1. Admin Panel → Database → Export, with an encryption password
+2. Store the backup file like a credential
+
+Either kind of backup contains every account's password hash and email
+address, API keys and webhook secrets. A `pg_dump` file and a PUNT export
+without a password hold them readable; see
+[What a backup contains](/user-guide/admin#what-a-backup-contains-and-encryption).
+
+Restore a PUNT export into a database prepared with `pnpm db:push`. The
+import also creates the indexes that `pnpm db:push` adds on top of the schema,
+so a database prepared with a plain `prisma db push` ends up with them too.
 
 ### File Backup
 
@@ -383,6 +392,9 @@ Backup the uploads directory:
 ```bash
 tar -czhf uploads-backup.tar.gz /path/to/punt/public/uploads/
 ```
+
+A PUNT export made in the web interface already contains the uploaded files
+of the exported projects, the profile pictures and the custom logo.
 
 ## Upgrade Notes
 

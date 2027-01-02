@@ -182,7 +182,9 @@ Increase volume size in Railway settings if needed:
 Use PUNT's built-in export:
 1. Log in as admin
 2. Go to Admin Panel → Database
-3. Click Export
+3. Enter an encryption password and click Export
+
+The file contains every account's password hash, encrypted or not: store it like a credential.
 
 ### Manual Backup
 
