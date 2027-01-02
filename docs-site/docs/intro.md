@@ -42,9 +42,15 @@ pnpm run setup
 The installer walks you through:
 1. **PostgreSQL detection** with platform-specific install instructions
 2. **Database setup** (user and database creation)
-3. **Environment configuration** (`.env` file with `AUTH_SECRET`)
+3. **Environment configuration** (`.env` file with `AUTH_SECRET`, and `AUTH_TRUST_HOST=true` so that `pnpm start` can sign people in)
 4. **Prisma schema push** and client generation
 5. **Admin user creation** with secure password
+
+What the installer does and does not do on its own:
+
+- **Nothing runs with `sudo` unasked.** Installing PostgreSQL, creating the role as the `postgres` superuser and changing `pg_hba.conf` are shown as the exact commands first and need a typed `yes`. Express setup never runs them: it prints them for you to run and stops there; run `pnpm run setup` again afterwards.
+- **An existing `.env` is kept.** A second run offers the database settings already in it. If you choose something else (another database, demo mode on or off), the installer shows the lines it would change and only changes those. `AUTH_SECRET` is never replaced: sessions and two-factor secrets depend on it.
+- **The tracked `.env.test` is not edited.** If your test database is not the default one, its URL goes to `.env.test.local`, which git ignores and the tests read first.
 
 Alternatively, set things up manually:
 

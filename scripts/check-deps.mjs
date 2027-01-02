@@ -1,8 +1,11 @@
 import { execSync } from 'node:child_process'
 import { existsSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const ROOT = new URL('..', import.meta.url).pathname
+// fileURLToPath, not URL.pathname: the pathname is percent-encoded, so a
+// checkout path with a space would name a directory that does not exist
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
 const yellow = (msg) => `\x1b[33m${msg}\x1b[0m`
 const green = (msg) => `\x1b[32m${msg}\x1b[0m`

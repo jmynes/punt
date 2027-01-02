@@ -34,6 +34,8 @@ pnpm run setup
 
 The guided installer walks you through PostgreSQL setup, environment configuration, and admin user creation. It also offers a demo mode that skips the database entirely.
 
+It is safe to run again: it keeps an existing `.env` (and always its `AUTH_SECRET`), and it never runs a command with `sudo` before showing it and getting a `yes`. Express setup runs none of those commands; it prints them for you.
+
 > **Note:** `pnpm setup` is a built-in pnpm command. Always use `pnpm run setup`.
 
 After setup completes:
@@ -43,6 +45,8 @@ pnpm dev
 ```
 
 Open [http://localhost:3000](http://localhost:3000) and log in with the credentials you created.
+
+For the faster production server, run `pnpm build` and `pnpm start` instead. `pnpm start` needs `AUTH_TRUST_HOST=true` or `AUTH_URL` in `.env` to sign people in; the installer sets the first in a full install.
 
 **Recommended for MCP / Claude Code workflow:**
 - [GitHub CLI (`gh`)](https://cli.github.com/) -- for PR creation, merging, and issue management from the terminal
