@@ -11,7 +11,6 @@ import {
   useProjectRoles,
   useReorderRoles,
   useResetRolesToDefaults,
-  useRole,
   useRoleDefaults,
   useUpdateRole,
 } from '../use-roles'
@@ -77,14 +76,7 @@ describe('useProjectRoles', () => {
   })
 })
 
-describe('useRole / useRoleDefaults', () => {
-  it('useRole fetches a single role', async () => {
-    mockApiFetch.mockResolvedValue(ok({ id: 'r1' }))
-    const { result } = renderHook(() => useRole(P, 'r1'), { wrapper })
-    await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(result.current.data).toMatchObject({ id: 'r1' })
-  })
-
+describe('useRoleDefaults', () => {
   it('useRoleDefaults fetches in production and is disabled in demo mode', async () => {
     mockApiFetch.mockResolvedValue(ok({ defaults: true }))
     const { result } = renderHook(() => useRoleDefaults(P), { wrapper })

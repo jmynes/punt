@@ -20,6 +20,7 @@ import { Label } from '@/components/ui/label'
 import { getTabId } from '@/hooks/use-realtime'
 import { useReauthGate } from '@/hooks/use-reauth-gate'
 import { apiFetch } from '@/lib/base-path'
+import { getDataProvider } from '@/lib/data-provider'
 import { isReauthRequired } from '@/lib/reauth-client'
 import { showToast } from '@/lib/toast'
 
@@ -52,12 +53,9 @@ export function TwoFactorSection({ isDemo }: TwoFactorSectionProps) {
   // Fetch 2FA status on mount
   const fetchStatus = useCallback(async () => {
     try {
-      const res = await apiFetch('/api/me/2fa/status')
-      if (res.ok) {
-        const data = await res.json()
-        setEnabled(data.enabled)
-        setRecoveryCodesRemaining(data.recoveryCodesRemaining)
-      }
+      const status = await getDataProvider().getTwoFactorStatus()
+      setEnabled(status.enabled)
+      setRecoveryCodesRemaining(status.recoveryCodesRemaining)
     } catch {
       // Silently fail - status will show as loading
     } finally {

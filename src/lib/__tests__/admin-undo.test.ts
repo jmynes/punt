@@ -151,7 +151,7 @@ describe('applyAdminAction: member actions', () => {
         method: 'DELETE',
         url: '/api/projects/p1/members/m-ada',
         body: undefined,
-        headers: { 'X-Tab-Id': 'tab-9' },
+        headers: { 'Content-Type': 'application/json', 'X-Tab-Id': 'tab-9' },
       },
     ])
     expect(outcome.message).toBe('Removed 1 member (Ctrl+Z to undo)')
@@ -253,7 +253,7 @@ describe('applyAdminAction: member actions', () => {
 
     mockApiFetch.mockResolvedValueOnce(new Response('<html>Bad gateway</html>', { status: 502 }))
     const gateway = await applyAdminAction(removeFrom('p1', 'ada'), 'undo', 't')
-    expect(gateway.message).toBe('Failed to undo: request failed (502)')
+    expect(gateway.message).toBe('Failed to undo: Request failed (502)')
   })
 
   it('keeps the old membership id when the server does not return a new one', async () => {

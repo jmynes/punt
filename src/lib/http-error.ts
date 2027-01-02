@@ -57,6 +57,14 @@ export function statusOfError(error: unknown): number | undefined {
   return typeof error.status === 'number' ? error.status : undefined
 }
 
+/**
+ * The server's own message when it refused a request; undefined when it did
+ * not answer (a network error), whose text means nothing to the user.
+ */
+export function serverMessage(error: unknown): string | undefined {
+  return error instanceof HttpError ? error.message : undefined
+}
+
 /** How many times a failed query is retried when the failure may be transient. */
 export const MAX_QUERY_RETRIES = 3
 

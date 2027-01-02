@@ -21,12 +21,7 @@ vi.mock('@/hooks/use-realtime', () => ({ getTabId: vi.fn(() => 'tab-1') }))
 vi.mock('@/lib/toast', () => ({ showToast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/lib/demo', () => ({
   isDemoMode: vi.fn(() => false),
-  demoStorage: {
-    getMembers: vi.fn(() => []),
-    updateMember: vi.fn(),
-    removeMember: vi.fn(),
-    addMember: vi.fn(),
-  },
+  demoStorage: { getMembers: vi.fn(() => []) },
 }))
 
 const mockApiFetch = vi.mocked(apiFetch)
@@ -103,15 +98,6 @@ describe('useUpdateMember', () => {
     expect(showToast.success).toHaveBeenCalledWith('Member updated')
   })
 
-  it('uses demoStorage in demo mode', async () => {
-    mockIsDemoMode.mockReturnValue(true)
-    const { result } = renderHook(() => useUpdateMember(P), { wrapper })
-    result.current.mutate({ memberId: 'm1', roleId: 'r2' })
-    await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(demoStorage.updateMember).toHaveBeenCalledWith(P, 'm1', { roleId: 'r2' })
-    expect(mockApiFetch).not.toHaveBeenCalled()
-  })
-
   it('toasts on error', async () => {
     mockApiFetch.mockResolvedValue(err('bad role'))
     const { result } = renderHook(() => useUpdateMember(P), { wrapper })
@@ -133,14 +119,6 @@ describe('useRemoveMember', () => {
     )
     expect(showToast.success).toHaveBeenCalledWith('Member removed')
   })
-
-  it('uses demoStorage in demo mode', async () => {
-    mockIsDemoMode.mockReturnValue(true)
-    const { result } = renderHook(() => useRemoveMember(P), { wrapper })
-    result.current.mutate('m1')
-    await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(demoStorage.removeMember).toHaveBeenCalledWith(P, 'm1')
-  })
 })
 
 describe('useAddMember', () => {
@@ -155,24 +133,9 @@ describe('useAddMember', () => {
     )
     expect(showToast.success).toHaveBeenCalledWith('Member added')
   })
-
-  it('uses demoStorage in demo mode', async () => {
-    mockIsDemoMode.mockReturnValue(true)
-    const { result } = renderHook(() => useAddMember(P), { wrapper })
-    result.current.mutate({ userId: 'u2', roleId: 'r1' })
-    await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(demoStorage.addMember).toHaveBeenCalledWith(P, { userId: 'u2', roleId: 'r1' })
-  })
 })
 
 describe('useAvailableUsers', () => {
-  it('returns an empty list in demo mode', async () => {
-    mockIsDemoMode.mockReturnValue(true)
-    const { result } = renderHook(() => useAvailableUsers(P), { wrapper })
-    await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(result.current.data).toEqual({ mode: 'browse', users: [] })
-  })
-
   it('passes on whether there is a list to browse or a person must be named exactly', async () => {
     mockApiFetch.mockResolvedValue(ok({ mode: 'exact', users: [] }))
     const { result } = renderHook(() => useAvailableUsers(P), { wrapper })

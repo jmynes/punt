@@ -10,9 +10,12 @@ import { effectiveTicketChanges } from '@/lib/ticket-coupling'
 import { applyPlacements } from '@/lib/ticket-order'
 import { rankAboveOf, restoredRankPlacements } from '@/lib/ticket-restore-rank'
 import type { ColumnWithTickets, LabelSummary, SprintSummary, TicketWithRelations } from '@/types'
-import { DEMO_TEAM_SUMMARIES, DEMO_USER_SUMMARY } from '../demo/demo-data'
+import { DEMO_TEAM_MEMBERS, DEMO_USER } from '../demo/demo-config'
+import { DEMO_TEAM_SUMMARIES, DEMO_UPLOAD_CONFIG, DEMO_USER_SUMMARY } from '../demo/demo-data'
 import { demoStorage } from '../demo/demo-storage'
 import {
+  type AddMemberInput,
+  type AvailableProject,
   type BrandingSettings,
   type BurndownData,
   type BurndownUnit,
@@ -26,6 +29,8 @@ import {
   type DataProvider,
   type DeletedTicketReceipt,
   type ExtendSprintInput,
+  type MembershipResult,
+  type MovedTicket,
   type ProjectDetail,
   type ProjectSummary,
   type ProjectWithDetails,
@@ -34,10 +39,14 @@ import {
   type SprintSettings,
   type StartSprintInput,
   TicketBatchError,
+  type TwoFactorStatus,
   type UpdateLabelInput,
+  type UpdateMemberInput,
   type UpdateProjectInput,
   type UpdateSprintInput,
   type UpdateTicketInput,
+  type UploadConfig,
+  type UserProfile,
   type UserSummary,
 } from './types'
 
@@ -72,14 +81,7 @@ export class DemoDataProvider implements DataProvider {
   }
 
   async getProjectDetail(projectKey: string): Promise<ProjectDetail> {
-    // By key, as pages name a project (keys are uppercase), or by id
-    const key = projectKey.toUpperCase()
-    const stored: Array<ProjectSummary & { showAddColumnButton?: boolean | null }> =
-      demoStorage.getProjects()
-    const project =
-      stored.find((candidate) => candidate.key === key) ??
-      stored.find((candidate) => candidate.id === projectKey)
-    if (!project) throw new HttpError(404, 'Project not found')
+    const project = this.requireProject(projectKey)
 
     // The project's own choice, as saved by the settings page; the demo's
     // system setting shows the button
@@ -101,6 +103,18 @@ export class DemoDataProvider implements DataProvider {
         members: demoStorage.getMembers(project.id).length,
       },
     }
+  }
+
+  /** A project by key, as pages name it (keys are uppercase), or by id */
+  private requireProject(keyOrId: string) {
+    const key = keyOrId.toUpperCase()
+    const stored: Array<ProjectSummary & { showAddColumnButton?: boolean | null }> =
+      demoStorage.getProjects()
+    const project =
+      stored.find((candidate) => candidate.key === key) ??
+      stored.find((candidate) => candidate.id === keyOrId)
+    if (!project) throw new HttpError(404, 'Project not found')
+    return project
   }
 
   async createProject(data: CreateProjectInput): Promise<ProjectSummary> {
@@ -395,6 +409,24 @@ export class DemoDataProvider implements DataProvider {
     return restored
   }
 
+  async moveTicketToProject(
+    projectId: string,
+    ticketId: string,
+    targetProjectId: string,
+  ): Promise<MovedTicket> {
+    const source = this.requireProject(projectId)
+    const target = this.requireProject(targetProjectId)
+    if (source.id === target.id) {
+      throw new HttpError(400, 'Cannot move ticket to the same project')
+    }
+    if (demoStorage.getColumns(target.id).length === 0) {
+      throw new HttpError(400, 'Target project has no columns')
+    }
+    const ticket = demoStorage.moveTicketToProject(source.id, ticketId, target.id)
+    if (!ticket) throw new HttpError(404, 'Ticket not found')
+    return { ticket, sourceProjectId: source.id, targetProjectId: target.id }
+  }
+
   // ============================================================================
   // Labels
   // ============================================================================
@@ -621,6 +653,150 @@ export class DemoDataProvider implements DataProvider {
 
   async getProjectMembers(_projectId: string): Promise<UserSummary[]> {
     return [DEMO_USER_SUMMARY, ...DEMO_TEAM_SUMMARIES]
+  }
+
+  async addMember(projectKey: string, data: AddMemberInput): Promise<MembershipResult> {
+    const { id: projectId } = this.requireProject(projectKey)
+    const wanted = (data.userId ?? data.identifier).toLowerCase()
+    const user = [DEMO_USER, ...DEMO_TEAM_MEMBERS].find((u) =>
+      data.userId !== undefined
+        ? u.id === data.userId
+        : u.username.toLowerCase() === wanted || u.email.toLowerCase() === wanted,
+    )
+    if (!user) throw new HttpError(404, 'User not found')
+    this.requireRole(projectId, data.roleId)
+    if (demoStorage.getMembers(projectId).some((m) => m.userId === user.id)) {
+      throw new HttpError(409, 'User is already a member of this project')
+    }
+    const member = demoStorage.addMember(projectId, { userId: user.id, roleId: data.roleId })
+    if (!member) throw new HttpError(404, 'User not found')
+    return member
+  }
+
+  async updateMember(
+    projectKey: string,
+    memberId: string,
+    data: UpdateMemberInput,
+  ): Promise<MembershipResult> {
+    const { id: projectId } = this.requireProject(projectKey)
+    const member = this.requireMember(projectId, memberId)
+    // Permission overrides have no meaning here: the demo user may do everything
+    if (data.roleId === undefined || data.roleId === member.roleId) return member
+    this.requireRole(projectId, data.roleId)
+    this.requireAnotherOwner(projectId, member)
+    return demoStorage.updateMember(projectId, memberId, { roleId: data.roleId }) ?? member
+  }
+
+  async removeMember(projectKey: string, memberId: string): Promise<void> {
+    const { id: projectId } = this.requireProject(projectKey)
+    this.requireAnotherOwner(projectId, this.requireMember(projectId, memberId))
+    demoStorage.removeMember(projectId, memberId)
+  }
+
+  private requireRole(projectId: string, roleId: string): void {
+    if (!demoStorage.getRoles(projectId).some((role) => role.id === roleId)) {
+      throw new HttpError(400, 'Invalid role for this project')
+    }
+  }
+
+  private requireMember(projectId: string, memberId: string) {
+    const member = demoStorage.getMembers(projectId).find((m) => m.id === memberId)
+    if (!member) throw new HttpError(404, 'Member not found')
+    return member
+  }
+
+  /** A project keeps an Owner, as on the server. */
+  private requireAnotherOwner(
+    projectId: string,
+    member: { id: string; role: { name: string } },
+  ): void {
+    if (member.role.name !== 'Owner') return
+    const another = demoStorage
+      .getMembers(projectId)
+      .some((m) => m.id !== member.id && m.role.name === 'Owner')
+    if (!another) {
+      throw new HttpError(400, 'Cannot remove the last Owner. Transfer ownership first.')
+    }
+  }
+
+  // ============================================================================
+  // Users
+  // ============================================================================
+
+  private requireUser(username: string) {
+    const wanted = username.toLowerCase()
+    const user = [DEMO_USER, ...DEMO_TEAM_MEMBERS].find(
+      (candidate) => candidate.username.toLowerCase() === wanted,
+    )
+    if (!user) throw new HttpError(404, 'User not found')
+    return user
+  }
+
+  private roleOptions(projectId: string) {
+    return demoStorage.getRoles(projectId).map(({ id, name, position }) => ({ id, name, position }))
+  }
+
+  async getUserProfile(username: string): Promise<UserProfile> {
+    const user = this.requireUser(username)
+    const projects = demoStorage
+      .getProjects()
+      .flatMap((project) =>
+        demoStorage
+          .getMembers(project.id)
+          .filter((member) => member.userId === user.id)
+          .map((member) => ({
+            id: member.id,
+            roleId: member.roleId,
+            role: { id: member.role.id, name: member.role.name },
+            project: {
+              id: project.id,
+              name: project.name,
+              key: project.key,
+              color: project.color,
+              roles: this.roleOptions(project.id),
+            },
+          })),
+      )
+      .sort((a, b) => a.project.name.localeCompare(b.project.name))
+
+    return {
+      id: user.id,
+      username: user.username,
+      email: user.email,
+      name: user.name,
+      avatar: user.avatar,
+      avatarColor: null,
+      isSystemAdmin: user.isSystemAdmin,
+      isActive: user.isActive,
+      createdAt: user.createdAt.toISOString(),
+      updatedAt: user.updatedAt.toISOString(),
+      projects,
+      _count: { projects: projects.length },
+      isSelf: user.id === DEMO_USER.id,
+      isViewerAdmin: DEMO_USER.isSystemAdmin,
+    }
+  }
+
+  async getAvailableProjects(username: string): Promise<AvailableProject[]> {
+    const user = this.requireUser(username)
+    return demoStorage
+      .getProjects()
+      .filter((project) => !demoStorage.getMembers(project.id).some((m) => m.userId === user.id))
+      .map(({ id, name, key, color }) => ({ id, name, key, color, roles: this.roleOptions(id) }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  /** The demo user has no two-factor authentication and cannot set it up. */
+  async getTwoFactorStatus(): Promise<TwoFactorStatus> {
+    return { enabled: false, recoveryCodesRemaining: 0 }
+  }
+
+  // ============================================================================
+  // Uploads
+  // ============================================================================
+
+  async getUploadConfig(): Promise<UploadConfig> {
+    return DEMO_UPLOAD_CONFIG
   }
 
   // ============================================================================

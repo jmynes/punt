@@ -21,6 +21,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { apiFetch } from '@/lib/base-path'
+import { isDemoMode } from '@/lib/demo/demo-config'
 import { displayImageUrl, parseImageUrl } from '@/lib/image-url'
 import { cn } from '@/lib/utils'
 
@@ -33,6 +34,8 @@ export const UploadProjectContext = React.createContext('')
 
 export function CustomImageDialog() {
   const projectKey = React.useContext(UploadProjectContext)
+  // Demo mode has no server to keep an image on: only an address can be given
+  const canUpload = !isDemoMode()
   const imageDialogState = useCellValue(imageDialogState$)
   const closeDialog = usePublisher(closeImageDialog$)
   const insertImage = usePublisher(insertImage$)
@@ -160,7 +163,11 @@ export function CustomImageDialog() {
             {isEditing ? 'Edit Image' : 'Insert Image'}
           </DialogTitle>
           <DialogDescription className="text-zinc-400">
-            {isEditing ? 'Update the image properties' : 'Upload an image or provide an image URL'}
+            {isEditing
+              ? 'Update the image properties'
+              : canUpload
+                ? 'Upload an image or provide an image URL'
+                : 'Provide an image URL (uploads are not available in demo mode)'}
           </DialogDescription>
         </DialogHeader>
 
@@ -171,64 +178,68 @@ export function CustomImageDialog() {
           }}
         >
           <div className="space-y-4 py-4">
-            {/* Upload Section */}
-            <div className="space-y-2">
-              <Label htmlFor="image-upload" className="text-zinc-300">
-                Upload Image
-              </Label>
-              <div
-                onClick={() => !isUploading && fileInputRef.current?.click()}
-                onKeyDown={(e) => {
-                  if ((e.key === 'Enter' || e.key === ' ') && !isUploading) {
-                    e.preventDefault()
-                    fileInputRef.current?.click()
-                  }
-                }}
-                role="button"
-                tabIndex={0}
-                className={cn(
-                  'relative flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-6 transition-colors cursor-pointer',
-                  isUploading
-                    ? 'border-amber-500 bg-amber-500/10 cursor-wait'
-                    : 'border-zinc-700 bg-zinc-800/50 hover:border-amber-500 hover:bg-amber-500/5',
-                )}
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleFileSelect}
-                  disabled={isUploading}
-                  className="sr-only"
-                  id="image-upload"
-                />
-                {isUploading ? (
-                  <>
-                    <Loader2 className="h-8 w-8 animate-spin text-amber-500" />
-                    <p className="mt-2 text-sm text-zinc-400">Uploading...</p>
-                  </>
-                ) : (
-                  <>
-                    <Upload className="h-8 w-8 text-zinc-500" />
-                    <p className="mt-2 text-sm text-zinc-400">
-                      Click to upload or{' '}
-                      <span className="text-amber-500 hover:text-amber-400">browse</span>
-                    </p>
-                    <p className="mt-1 text-xs text-zinc-500">PNG, JPG, GIF up to 10MB</p>
-                  </>
-                )}
-              </div>
-            </div>
+            {canUpload && (
+              <>
+                {/* Upload Section */}
+                <div className="space-y-2">
+                  <Label htmlFor="image-upload" className="text-zinc-300">
+                    Upload Image
+                  </Label>
+                  <div
+                    onClick={() => !isUploading && fileInputRef.current?.click()}
+                    onKeyDown={(e) => {
+                      if ((e.key === 'Enter' || e.key === ' ') && !isUploading) {
+                        e.preventDefault()
+                        fileInputRef.current?.click()
+                      }
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    className={cn(
+                      'relative flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-6 transition-colors cursor-pointer',
+                      isUploading
+                        ? 'border-amber-500 bg-amber-500/10 cursor-wait'
+                        : 'border-zinc-700 bg-zinc-800/50 hover:border-amber-500 hover:bg-amber-500/5',
+                    )}
+                  >
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleFileSelect}
+                      disabled={isUploading}
+                      className="sr-only"
+                      id="image-upload"
+                    />
+                    {isUploading ? (
+                      <>
+                        <Loader2 className="h-8 w-8 animate-spin text-amber-500" />
+                        <p className="mt-2 text-sm text-zinc-400">Uploading...</p>
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="h-8 w-8 text-zinc-500" />
+                        <p className="mt-2 text-sm text-zinc-400">
+                          Click to upload or{' '}
+                          <span className="text-amber-500 hover:text-amber-400">browse</span>
+                        </p>
+                        <p className="mt-1 text-xs text-zinc-500">PNG, JPG, GIF up to 10MB</p>
+                      </>
+                    )}
+                  </div>
+                </div>
 
-            {/* Divider */}
-            <div className="relative">
-              <div className="absolute inset-0 flex items-center">
-                <span className="w-full border-t border-zinc-700" />
-              </div>
-              <div className="relative flex justify-center text-xs uppercase">
-                <span className="bg-zinc-900 px-2 text-zinc-500">Or</span>
-              </div>
-            </div>
+                {/* Divider */}
+                <div className="relative">
+                  <div className="absolute inset-0 flex items-center">
+                    <span className="w-full border-t border-zinc-700" />
+                  </div>
+                  <div className="relative flex justify-center text-xs uppercase">
+                    <span className="bg-zinc-900 px-2 text-zinc-500">Or</span>
+                  </div>
+                </div>
+              </>
+            )}
 
             {/* URL Input */}
             <div className="space-y-2">

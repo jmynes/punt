@@ -79,6 +79,7 @@ import { type GatedAction, useReauthGate } from '@/hooks/use-reauth-gate'
 import { deleteAdminUsers, patchAdminUsers, trackAdminUserChange } from '@/lib/admin-user-requests'
 import { apiFetch, withBasePath } from '@/lib/base-path'
 import { demoStorage, isDemoMode } from '@/lib/demo'
+import { refuseUserManagementInDemo } from '@/lib/demo/read-only-users'
 import { HttpError } from '@/lib/http-error'
 import { isReauthRequired } from '@/lib/reauth-client'
 import { showToast } from '@/lib/toast'
@@ -636,6 +637,7 @@ export function UserList() {
   }
 
   const openBulkDeleteDialog = () => {
+    if (refuseUserManagementInDemo()) return
     setBulkDeleteOpen(true)
   }
 
@@ -1086,6 +1088,7 @@ export function UserList() {
                 <DropdownMenuSeparator className="bg-zinc-800" />
                 <DropdownMenuItem
                   onClick={() => {
+                    if (refuseUserManagementInDemo()) return
                     setResetPwError('')
                     setResetPwUsername(user.username)
                   }}
@@ -1096,6 +1099,7 @@ export function UserList() {
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   onClick={async () => {
+                    if (refuseUserManagementInDemo()) return
                     try {
                       const res = await apiFetch(`/api/admin/users/${user.username}/rate-limits`, {
                         method: 'DELETE',
@@ -1138,6 +1142,7 @@ export function UserList() {
   // Bulk action handlers
   const handleBulkAction = (action: BulkAction) => {
     if (!action || selectedIds.size === 0) return
+    if (refuseUserManagementInDemo()) return
     setBulkAction(action)
   }
 
@@ -1222,6 +1227,7 @@ export function UserList() {
             <DropdownMenuContent align="end" className="bg-zinc-900 border-zinc-800">
               <DropdownMenuItem
                 onClick={async () => {
+                  if (refuseUserManagementInDemo()) return
                   try {
                     const res = await apiFetch('/api/admin/rate-limits', {
                       method: 'DELETE',

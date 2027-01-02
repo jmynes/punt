@@ -93,8 +93,9 @@ import {
   useRoleManager,
 } from '@/hooks/use-permissions'
 import { getTabId } from '@/hooks/use-realtime'
-import { apiFetch } from '@/lib/base-path'
 import { LABEL_COLORS } from '@/lib/constants'
+import { getDataProvider } from '@/lib/data-provider'
+import { serverMessage } from '@/lib/http-error'
 import { ALL_PERMISSIONS, PERMISSIONS } from '@/lib/permissions'
 import {
   type DefaultRoleName,
@@ -523,16 +524,7 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
     async (userId: string, userName: string, roleId: string) => {
       const roleName = roles?.find((r) => r.id === roleId)?.name || 'role'
       try {
-        const res = await apiFetch(`/api/projects/${projectId}/members`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Tab-Id': getTabId(),
-          },
-          body: JSON.stringify({ userId, roleId }),
-        })
-        if (!res.ok) throw new Error('Failed to add member')
-        const data = await res.json()
+        const data = await getDataProvider(getTabId()).addMember(projectId, { userId, roleId })
         invalidateMemberQueries()
 
         const snapshot: MemberSnapshot = {
@@ -558,21 +550,8 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
     async (identifier: string, roleId: string) => {
       const roleName = roles?.find((r) => r.id === roleId)?.name || 'role'
       try {
-        const res = await apiFetch(`/api/projects/${projectId}/members`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Tab-Id': getTabId(),
-          },
-          body: JSON.stringify({ identifier, roleId }),
-        })
-        if (!res.ok) {
-          const error = await res.json().catch(() => ({}))
-          showToast.error(error.error || 'Failed to add member')
-          return false
-        }
-        const data = await res.json()
-        const userName: string = data.user?.name ?? identifier
+        const data = await getDataProvider(getTabId()).addMember(projectId, { identifier, roleId })
+        const userName = data.user?.name ?? identifier
         invalidateMemberQueries()
 
         pushMemberAdd(projectId, [
@@ -580,8 +559,8 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
         ])
         showToast.success(`Added ${userName} as ${roleName} (Ctrl+Z to undo)`)
         return true
-      } catch {
-        showToast.error('Failed to add member')
+      } catch (error) {
+        showToast.error(serverMessage(error) ?? 'Failed to add member')
         return false
       }
     },
@@ -599,15 +578,7 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
       const previousRoleName = roles?.find((r) => r.id === previousRoleId)?.name || 'role'
       const newRoleName = roles?.find((r) => r.id === newRoleId)?.name || 'role'
       try {
-        const res = await apiFetch(`/api/projects/${projectId}/members/${memberId}`, {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Tab-Id': getTabId(),
-          },
-          body: JSON.stringify({ roleId: newRoleId }),
-        })
-        if (!res.ok) throw new Error('Failed to update role')
+        await getDataProvider(getTabId()).updateMember(projectId, memberId, { roleId: newRoleId })
         invalidateMemberQueries()
 
         const snapshot: BulkMemberRoleSnapshot = {
@@ -632,11 +603,7 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
     async (memberId: string, userId: string, userName: string, roleId: string) => {
       const roleName = roles?.find((r) => r.id === roleId)?.name || 'role'
       try {
-        const res = await apiFetch(`/api/projects/${projectId}/members/${memberId}`, {
-          method: 'DELETE',
-          headers: { 'X-Tab-Id': getTabId() },
-        })
-        if (!res.ok) throw new Error('Failed to remove member')
+        await getDataProvider(getTabId()).removeMember(projectId, memberId)
         invalidateMemberQueries()
 
         const snapshot: MemberSnapshot = {
@@ -685,20 +652,9 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
 
       try {
         await Promise.all(
-          [...memberSelectedIds].map(async (memberId) => {
-            const res = await apiFetch(`/api/projects/${projectId}/members/${memberId}`, {
-              method: 'PATCH',
-              headers: {
-                'Content-Type': 'application/json',
-                'X-Tab-Id': getTabId(),
-              },
-              body: JSON.stringify({ roleId: newRoleId }),
-            })
-            if (!res.ok) {
-              const error = await res.json()
-              throw new Error(error.error || 'Failed to update role')
-            }
-          }),
+          [...memberSelectedIds].map((memberId) =>
+            getDataProvider(getTabId()).updateMember(projectId, memberId, { roleId: newRoleId }),
+          ),
         )
         invalidateMemberQueries()
 
@@ -752,16 +708,9 @@ export function RolesTab({ projectId, projectKey }: RolesTabProps) {
 
     try {
       await Promise.all(
-        [...memberSelectedIds].map(async (memberId) => {
-          const res = await apiFetch(`/api/projects/${projectId}/members/${memberId}`, {
-            method: 'DELETE',
-            headers: { 'X-Tab-Id': getTabId() },
-          })
-          if (!res.ok) {
-            const error = await res.json()
-            throw new Error(error.error || 'Failed to remove member')
-          }
-        }),
+        [...memberSelectedIds].map((memberId) =>
+          getDataProvider(getTabId()).removeMember(projectId, memberId),
+        ),
       )
       invalidateMemberQueries()
 
