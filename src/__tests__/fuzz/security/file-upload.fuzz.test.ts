@@ -44,6 +44,7 @@ function createMockSettings(overrides: Partial<SystemSettings> = {}): SystemSett
       'text/csv',
     ],
     showAddColumnButton: true,
+    claudeCliChatEnabled: false,
     storyPointScale: 'sequential',
     canonicalRepoUrl: null,
     repoHostingProvider: null,

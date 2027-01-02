@@ -4,6 +4,7 @@
  */
 
 import Anthropic from '@anthropic-ai/sdk'
+import { readAnthropicKey } from '@/lib/chat/anthropic-key'
 import { executeTool } from '@/lib/chat/executor'
 import { type ChatToolName, chatTools } from '@/lib/chat/tools'
 import { db } from '@/lib/db'
@@ -145,10 +146,13 @@ export class AnthropicProvider implements ChatProvider {
       select: { anthropicApiKey: true },
     })
 
-    if (!user?.anthropicApiKey) {
+    const apiKey = readAnthropicKey(user?.anthropicApiKey)
+    if (!apiKey) {
       onEvent({
         type: 'error',
-        error: 'No Anthropic API key configured. Add your key in Profile > Claude Chat.',
+        error: user?.anthropicApiKey
+          ? 'Your saved Anthropic API key cannot be read on this server. Enter it again in Profile > Claude Chat.'
+          : 'No Anthropic API key configured. Add your key in Profile > Claude Chat.',
       })
       return
     }
@@ -193,7 +197,7 @@ export class AnthropicProvider implements ChatProvider {
     }
 
     try {
-      const anthropic = new Anthropic({ apiKey: user.anthropicApiKey })
+      const anthropic = new Anthropic({ apiKey })
 
       for (let request = 0; request < MAX_MODEL_REQUESTS; request++) {
         const response = await anthropic.beta.messages.create({

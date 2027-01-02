@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod/v4'
 import { badRequestError, handleApiError, validationError } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
+import { encryptAnthropicKey, readAnthropicKey } from '@/lib/chat/anthropic-key'
 import { db } from '@/lib/db'
 import { requireReauth } from '@/lib/reauth'
 
@@ -34,9 +35,12 @@ export async function GET() {
       select: { anthropicApiKey: true },
     })
 
+    // A key this server cannot decrypt is as good as none: the form asks for it again
+    const apiKey = readAnthropicKey(user?.anthropicApiKey)
+
     return NextResponse.json({
-      hasKey: !!user?.anthropicApiKey,
-      keyHint: user?.anthropicApiKey ? user.anthropicApiKey.slice(-4) : null,
+      hasKey: apiKey !== null,
+      keyHint: apiKey?.slice(-4) ?? null,
     })
   } catch (error) {
     return handleApiError(error, 'get Anthropic key status')
@@ -73,7 +77,7 @@ export async function POST(request: Request) {
 
     await db.user.update({
       where: { id: currentUser.id },
-      data: { anthropicApiKey: apiKey },
+      data: { anthropicApiKey: encryptAnthropicKey(apiKey) },
     })
 
     return NextResponse.json({

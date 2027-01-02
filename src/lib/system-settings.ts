@@ -61,6 +61,8 @@ export interface SystemSettings {
   // Board settings
   showAddColumnButton: boolean
   storyPointScale: StoryPointScale
+  // Chat
+  claudeCliChatEnabled: boolean
   // Repository configuration
   canonicalRepoUrl: string | null
   repoHostingProvider: RepoHostingProvider | null
@@ -198,6 +200,8 @@ export async function getSystemSettings(): Promise<SystemSettings> {
     storyPointScale: isValidStoryPointScale(settings.storyPointScale)
       ? settings.storyPointScale
       : DEFAULT_STORY_POINT_SCALE,
+    // Chat
+    claudeCliChatEnabled: settings.claudeCliChatEnabled,
     // Repository configuration
     canonicalRepoUrl: settings.canonicalRepoUrl,
     repoHostingProvider: settings.repoHostingProvider as RepoHostingProvider | null,
@@ -219,6 +223,18 @@ export async function getSystemSettings(): Promise<SystemSettings> {
     defaultSprintStartTime: settings.defaultSprintStartTime,
     defaultSprintEndTime: settings.defaultSprintEndTime,
   }
+}
+
+/**
+ * Whether a system admin has switched the Claude CLI chat provider on. Every
+ * place that uses, stores or offers it asks here; off unless the row says so.
+ */
+export async function isClaudeCliChatEnabled(): Promise<boolean> {
+  const settings = await db.systemSettings.findUnique({
+    where: { id: SYSTEM_SETTINGS_ID },
+    select: { claudeCliChatEnabled: true },
+  })
+  return settings?.claudeCliChatEnabled ?? false
 }
 
 /**

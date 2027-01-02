@@ -19,6 +19,7 @@ import {
   type TicketType,
 } from '@/generated/prisma/client'
 import { type BackupFileKind, backupFileSegments } from '@/lib/backup-files'
+import { storedFormOfAnthropicKey } from '@/lib/chat/anthropic-key'
 import { decrypt } from '@/lib/crypto'
 import { ensureCustomIndexes } from '@/lib/custom-indexes'
 import { db } from '@/lib/db'
@@ -694,6 +695,7 @@ export async function importDatabase(
           defaultRolePermissions,
           showAddColumnButton: ssShowAddCol,
           storyPointScale: ssStoryPointScale,
+          claudeCliChatEnabled,
           canonicalRepoUrl,
           repoHostingProvider,
           forkRepoUrl,
@@ -716,6 +718,9 @@ export async function importDatabase(
         if (existingColumns.has('showAddColumnButton'))
           settingsData.showAddColumnButton = ssShowAddCol
         if (existingColumns.has('storyPointScale')) settingsData.storyPointScale = ssStoryPointScale
+        // Off unless the backup says on, whatever this server had
+        if (existingColumns.has('claudeCliChatEnabled'))
+          settingsData.claudeCliChatEnabled = claudeCliChatEnabled ?? false
         if (existingColumns.has('canonicalRepoUrl'))
           settingsData.canonicalRepoUrl = canonicalRepoUrl
         if (existingColumns.has('repoHostingProvider'))
@@ -780,7 +785,11 @@ export async function importDatabase(
           if (existingColumns.has('mcpApiKeyEncrypted'))
             createData.mcpApiKeyEncrypted = mcpApiKeyEncrypted
           if (existingColumns.has('mcpApiKeyHint')) createData.mcpApiKeyHint = mcpApiKeyHint
-          if (existingColumns.has('anthropicApiKey')) createData.anthropicApiKey = anthropicApiKey
+          // A backup from before the key was encrypted holds it in plain text. One
+          // encrypted on a server with another secret is kept, but cannot be read
+          // here, like the other encrypted credentials: the user enters it again.
+          if (existingColumns.has('anthropicApiKey'))
+            createData.anthropicApiKey = storedFormOfAnthropicKey(anthropicApiKey)
           if (existingColumns.has('chatProvider')) createData.chatProvider = chatProvider
           if (existingColumns.has('claudeSessionEncrypted'))
             createData.claudeSessionEncrypted = claudeSessionEncrypted

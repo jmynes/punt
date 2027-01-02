@@ -6,7 +6,7 @@
 
 import { z } from 'zod/v4'
 import { Prisma } from '@/generated/prisma/client'
-import { isApiError } from '@/lib/api-errors'
+import { ForbiddenError, isApiError } from '@/lib/api-errors'
 import { handleApiError } from '@/lib/api-utils'
 import { requireAuth } from '@/lib/auth-helpers'
 import { buildSystemPrompt } from '@/lib/chat/context'
@@ -87,6 +87,10 @@ export async function POST(request: Request) {
 
     // Get user's preferred provider
     const provider = await getUserProvider(currentUser.id)
+
+    // A provider can be switched off for the whole server
+    const unavailable = await provider.unavailableReason?.()
+    if (unavailable) throw new ForbiddenError(unavailable)
 
     // Check if provider is configured
     const isConfigured = await provider.isConfigured(currentUser.id)

@@ -25,6 +25,13 @@ const RECOVERY_CODES = ['AAAAA-00001', 'BBBBB-00002', 'CCCCC-00003', 'DDDDD-0000
 // The app hashes with 12 rounds; 4 keeps these tests fast and verifies the same way.
 const BCRYPT_TEST_ROUNDS = 4
 
+// The upload of Claude CLI credentials is refused before the password is asked
+// for, unless a system admin has switched that provider on
+vi.mock('@/lib/system-settings', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/system-settings')>()),
+  isClaudeCliChatEnabled: async () => true,
+}))
+
 vi.mock('@/lib/auth-helpers', () => {
   const user = {
     id: 'punt452-reauth-user',
